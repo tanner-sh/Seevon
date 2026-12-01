@@ -8,11 +8,11 @@ use seevon_domain::{
     AgentProfile, Approval, ApprovalStatus, Artifact, ArtifactKind, LinkRelation, ObjectLink,
     ProviderType, Task, TaskSourceKind, TaskSpec, TaskStatus,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::{Db, Workspace, new_id, now_ms};
+use crate::{AuditLogEntry, AuditLogInput, Db, Workspace, new_id, now_ms};
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskInput {
     pub title: Option<String>,
@@ -22,7 +22,7 @@ pub struct CreateTaskInput {
     pub submit: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveAgentProfileInput {
     pub id: Option<String>,
@@ -296,6 +296,75 @@ impl Workspace {
                 target_id: r.get(3)?,
                 relation: r.get(4)?,
                 created_at: r.get(5)?,
+            })
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()
+    }
+
+    pub fn record_audit_log(&self, input: AuditLogInput) -> Result<AuditLogEntry> {
+        let entry = AuditLogEntry {
+            id: new_id(),
+            at: now_ms(),
+            channel: input.channel,
+            actor: input.actor,
+            action: input.action,
+            resource: input.resource,
+            risk_level: input.risk_level,
+            allowed: input.allowed,
+            detail: input.detail,
+            error: input.error,
+        };
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO cli_mcp_audit_logs (id, at, channel, actor, action, resource, risk_level, allowed, detail, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                entry.id,
+                entry.at,
+                entry.channel,
+                entry.actor,
+                entry.action,
+                entry.resource,
+                entry.risk_level,
+                entry.allowed as i64,
+                entry.detail,
+                entry.error,
+            ],
+        )
+        .db()?;
+        // 仅保留最近 2000 条本地审计记录，防止无限增长
+        let _ = conn.execute(
+            "DELETE FROM cli_mcp_audit_logs WHERE id NOT IN (SELECT id FROM cli_mcp_audit_logs ORDER BY at DESC, rowid DESC LIMIT 2000)",
+            [],
+        );
+        Ok(entry)
+    }
+
+    pub fn list_audit_logs(&self, limit: usize) -> Result<Vec<AuditLogEntry>> {
+        let limit = limit.clamp(1, 500) as i64;
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, at, channel, actor, action, resource, risk_level, allowed, detail, error
+                   FROM cli_mcp_audit_logs
+                  ORDER BY at DESC, rowid DESC
+                  LIMIT ?1",
+            )
+            .db()?;
+        stmt.query_map(params![limit], |r| {
+            Ok(AuditLogEntry {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                channel: r.get(2)?,
+                actor: r.get(3)?,
+                action: r.get(4)?,
+                resource: r.get(5)?,
+                risk_level: r.get(6)?,
+                allowed: r.get::<_, i64>(7)? != 0,
+                detail: r.get(8)?,
+                error: r.get(9)?,
             })
         })
         .db()?

@@ -65,7 +65,7 @@ pub struct Todo {
     pub deleted: bool,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TodoInput {
     pub id: Option<String>,
@@ -125,7 +125,7 @@ pub struct Doc {
     pub deleted: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocSummary {
     pub id: String,
@@ -143,7 +143,7 @@ pub struct DocSummary {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DocInput {
     pub id: Option<String>,
@@ -160,7 +160,7 @@ pub struct DocInput {
 }
 
 /// 反向链接（包含待办、文档以及自主任务）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Backlink {
     pub item_type: String,
@@ -172,7 +172,7 @@ pub struct Backlink {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     pub item_type: String,
@@ -191,7 +191,7 @@ pub struct AssetMeta {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncReport {
     pub exported: usize,
@@ -201,7 +201,7 @@ pub struct SyncReport {
     pub finished_at: i64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JiraTodoSync {
     pub added: usize,
@@ -209,7 +209,7 @@ pub struct JiraTodoSync {
     pub reopened: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignedIssue {
     pub key: String,
@@ -217,7 +217,7 @@ pub struct AssignedIssue {
     pub due: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignedWikiTask {
     pub page_id: String,
@@ -225,4 +225,33 @@ pub struct AssignedWikiTask {
     pub task_id: String,
     pub text: String,
     pub due: Option<String>,
+}
+
+/// 外部入口（CLI / MCP / 本地 IPC）的操作审计记录，仅存储在本机库，不参与多设备同步。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    pub id: String,
+    pub at: i64,
+    pub channel: String,
+    pub actor: String,
+    pub action: String,
+    pub resource: String,
+    pub risk_level: String,
+    pub allowed: bool,
+    pub detail: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogInput {
+    pub channel: String,
+    pub actor: String,
+    pub action: String,
+    pub resource: String,
+    pub risk_level: String,
+    pub allowed: bool,
+    pub detail: String,
+    pub error: Option<String>,
 }

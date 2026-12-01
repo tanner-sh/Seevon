@@ -32,9 +32,15 @@ pub fn run() {
             } else {
                 Store::Keychain
             };
-            app.manage(state::AppState::load(app.handle().clone(), config_dir.join("config.json"), cache_dir, data_dir, store)?);
+            app.manage(state::AppState::load(app.handle().clone(), config_dir, cache_dir, data_dir, store)?);
             app.manage(viewer_window::ViewerWindows::default());
             appearance::setup(app.handle());
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    handle.state::<state::AppState>().start_ipc().await;
+                });
+            }
             tauri::async_runtime::spawn(session::keep_alive_loop(app.handle().clone()));
             tauri::async_runtime::spawn(workspace::sync_loop(app.handle().clone()));
             tauri::async_runtime::spawn(jira_index::sync_loop(app.handle().clone()));
@@ -59,6 +65,11 @@ pub fn run() {
             settings::save_settings,
             settings::clear_token,
             settings::test_connection,
+            settings::mcp_get_settings,
+            settings::mcp_save_settings,
+            settings::audit_logs,
+            settings::cli_mcp_status,
+            settings::cli_install_path,
             jira::jira_cached_search,
             jira::jira_search,
             jira::jira_lookup_issue,
@@ -219,6 +230,8 @@ pub fn run() {
             workspace::ws_sync,
             workspace::ws_wiki_page,
             workspace::ws_publish_to_wiki,
+            workspace::kb_clip_jira,
+            workspace::kb_clip_wiki,
             devbridge::dev_eval_result,
             workspace::ws_save_capture_shortcut,
             attention::today_attention,

@@ -226,7 +226,7 @@ impl WikiIndex {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path).db()?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").db()?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;").db()?;
         conn.execute_batch(SCHEMA).db()?;
         conn.execute_batch(FTS_SCHEMA).db()?;
         if Self::meta(&conn, "format")?.as_deref() != Some(FORMAT_VERSION) {

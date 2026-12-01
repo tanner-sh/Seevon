@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+seevon-application.workspace = true
 seevon-core.workspace = true
 seevon-domain.workspace = true
 seevon-document.workspace = true

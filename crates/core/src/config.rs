@@ -19,6 +19,7 @@ pub struct AppConfig {
     pub jira_tools: JiraToolsConfig,
     pub wiki_tools: WikiToolsConfig,
     pub tools: ToolsConfig,
+    pub mcp: McpAccessConfig,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -119,7 +120,41 @@ pub struct ToolsConfig {
     pub pinned_nav: Vec<String>,
 }
 
+/// CLI 与 MCP 外部接入控制策略。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpAccessConfig {
+    /// 为真时 MCP 退化为纯只读模式，禁止修改本地工作空间与任何外部系统。
+    pub read_only: bool,
+    /// 允许通过 MCP 执行外部写入的连接器列表（默认为空：外部连接器默认只读）。
+    pub allow_write_services: Vec<Service>,
+    /// 默认启用的 MCP 工具集（为空表示启用全部标准工具集）。
+    pub enabled_toolsets: Vec<String>,
+}
+
 impl AppConfig {
+    /// 应用当前进程环境变量中的地址与代理覆盖（不写回磁盘，供无头 CLI/CI 临时覆盖）。
+    pub fn with_env_overrides(mut self) -> Self {
+        if let Ok(proxy) = std::env::var("SEEVON_PROXY") {
+            let trimmed = proxy.trim();
+            self.proxy = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        }
+        for (env_keys, service) in [
+            (&["SEEVON_JIRA_URL"][..], Service::Jira),
+            (&["SEEVON_CONFLUENCE_URL", "SEEVON_WIKI_URL"][..], Service::Confluence),
+            (&["SEEVON_GITLAB_URL"][..], Service::Gitlab),
+        ] {
+            if let Some(raw) = env_keys
+                .iter()
+                .find_map(|k| std::env::var(k).ok())
+                .filter(|v| !v.trim().is_empty())
+                && let Ok(normalized) = normalize_base_url(&raw)
+            {
+                self.endpoint_mut(service).base_url = normalized;
+            }
+        }
+        self
+    }
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {
             Ok(text) => Ok(serde_json::from_str(&text)?),

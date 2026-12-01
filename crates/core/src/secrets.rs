@@ -30,12 +30,46 @@ pub fn key(service: Service, kind: Secret) -> String {
     }
 }
 
+#[derive(Clone, Debug)]
 pub enum Store {
     Keychain,
     File(PathBuf),
 }
 
+/// 读取进程环境变量中的临时凭据覆盖（供无头 CLI、CI 或容器运行态注入，不落盘）。
+pub fn env_secret(service: Service, kind: Secret) -> Option<String> {
+    if kind != Secret::Token {
+        return None;
+    }
+    let vars: &[&str] = match service {
+        Service::Jira => &["SEEVON_JIRA_TOKEN"],
+        Service::Confluence => &["SEEVON_CONFLUENCE_TOKEN", "SEEVON_WIKI_TOKEN"],
+        Service::Gitlab => &["SEEVON_GITLAB_TOKEN"],
+    };
+    vars.iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 impl Store {
+    /// 根据当前构建模式与环境变量选择默认凭据后端：
+    /// 1. 显式指定 `SEEVON_CREDENTIALS_FILE` 时使用指定 0600 文件；
+    /// 2. 开发构建默认使用 `<config_dir>/dev-credentials.json`；
+    /// 3. 正式构建若存在无头凭据文件 `<config_dir>/credentials.json` 则优先使用，否则使用系统钥匙串。
+    pub fn default_for(config_dir: &std::path::Path) -> Self {
+        if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty()) {
+            return Store::File(PathBuf::from(custom));
+        }
+        if cfg!(debug_assertions) {
+            return Store::File(config_dir.join("dev-credentials.json"));
+        }
+        let headless = config_dir.join("credentials.json");
+        if headless.is_file() {
+            return Store::File(headless);
+        }
+        Store::Keychain
+    }
     pub fn load(&self) -> Result<HashMap<String, String>> {
         let text = match self {
             Store::Keychain => match Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?.get_password() {

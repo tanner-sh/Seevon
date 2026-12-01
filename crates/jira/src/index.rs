@@ -183,7 +183,7 @@ impl IssueIndex {
             std::fs::create_dir_all(dir)?;
         }
         let conn = Connection::open(path).db()?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").db()?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;").db()?;
         conn.execute_batch(SCHEMA).db()?;
         if Self::meta(&conn, "format")?.as_deref() != Some(FORMAT_VERSION) {
             conn.execute_batch("DELETE FROM issues; DELETE FROM cursors; DELETE FROM boilerplate; DELETE FROM meta WHERE key = 'last_sync';").db()?;

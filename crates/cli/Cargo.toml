@@ -1,0 +1,23 @@
+[package]
+name = "seevon-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "seevon"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+seevon-application.workspace = true
+seevon-core.workspace = true
+seevon-domain.workspace = true
+seevon-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"

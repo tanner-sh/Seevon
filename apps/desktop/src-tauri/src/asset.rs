@@ -56,7 +56,7 @@ async fn fetch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &str) -> Resu
                 .map(|(mime, data)| (data, Some(mime)))
                 .ok_or_else(|| Error::Other("图片尚未同步到本机".into()));
         }
-        "wiki-draft" => return wiki_attachments::preview(app, target).await,
+        "wiki-draft" => return wiki_attachments::preview(&state.ctx, target).await,
         "jira" => Service::Jira,
         "confluence" => Service::Confluence,
         "gitlab" => Service::Gitlab,

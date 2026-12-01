@@ -30,6 +30,9 @@ pub enum Error {
     #[error("内容已被他人修改：{0}")]
     Conflict(String),
 
+    #[error("策略拒绝：{0}")]
+    PolicyDenied(String),
+
     #[error("{0}")]
     Other(String),
 

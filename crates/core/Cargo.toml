@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
+dirs.workspace = true
 keyring.workspace = true
 reqwest.workspace = true
 serde.workspace = true

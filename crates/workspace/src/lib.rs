@@ -153,6 +153,19 @@ CREATE TABLE IF NOT EXISTS agent_profiles (
 );
 
 CREATE TABLE IF NOT EXISTS fired_alerts (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS cli_mcp_audit_logs (
+    id TEXT PRIMARY KEY,
+    at INTEGER NOT NULL,
+    channel TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    resource TEXT NOT NULL DEFAULT '',
+    risk_level TEXT NOT NULL,
+    allowed INTEGER NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_at ON cli_mcp_audit_logs(at DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(item_type UNINDEXED, item_id UNINDEXED, title, body, tokenize = 'trigram');
 "#;
 

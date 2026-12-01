@@ -8,8 +8,10 @@ import type {
   Attachment,
   AttachmentPreview,
   AttentionView,
+  AuditLogEntry,
   Backlink,
   Branch,
+  CliMcpStatus,
   CodeRef,
   CodeTarget,
   Comment,
@@ -45,6 +47,7 @@ import type {
   JiraTodoSync,
   JiraToolsSettings,
   LinkType,
+  McpAccessConfig,
   MergeRequest,
   MrNote,
   MrQuery,
@@ -148,6 +151,11 @@ export function createSeevonClient(transport: SeevonTransport) {
     saveSettings: (input: SettingsInput) => call<Settings>("save_settings", { input }),
     clearToken: (service: Service) => call<Settings>("clear_token", { service }),
     testConnection: (service: Service) => call<ConnectionInfo>("test_connection", { service }),
+    mcpGetSettings: () => call<McpAccessConfig>("mcp_get_settings"),
+    mcpSaveSettings: (settings: McpAccessConfig) => call<McpAccessConfig>("mcp_save_settings", { settings }),
+    cliMcpStatus: () => call<CliMcpStatus>("cli_mcp_status"),
+    cliInstallPath: () => call<CliMcpStatus>("cli_install_path"),
+    auditLogs: (limit = 50) => call<AuditLogEntry[]>("audit_logs", { limit }),
 
     // ---------- Today 实时关注（无 Inbox 表） ----------
     todayAttention: () => call<AttentionView>("today_attention"),
@@ -339,6 +347,9 @@ export function createSeevonClient(transport: SeevonTransport) {
     wsWikiPage: (page: string) => call<{ id: string; title: string; spaceKey: string; url: string; html: string; version: number }>("ws_wiki_page", { page }),
     wsPublishToWiki: (docId: string | null, mode: "create" | "update" | "overwrite", parent: string, title: string, storage: string, assets: string[]) =>
       call<{ url: string; updated: boolean; doc: Doc | null }>("ws_publish_to_wiki", { docId, mode, parent, title, storage, assets }),
+    kbClipJira: (key: string, parentId: string | null = null) => call<Doc>("kb_clip_jira", { key, parentId }),
+    kbClipWiki: (page: string, parentId: string | null = null, reclipDocId: string | null = null) =>
+      call<Doc>("kb_clip_wiki", { page, parentId, reclipDocId }),
     wikiCachedSpaces: () => call<WikiSpace[] | null>("wiki_cached_spaces"),
     wikiSpaces: () => call<WikiSpace[]>("wiki_spaces"),
     wikiSpaceRoots: (space: string) => call<WikiNode[]>("wiki_space_roots", { space }),

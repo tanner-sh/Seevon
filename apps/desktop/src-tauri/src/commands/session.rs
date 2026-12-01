@@ -1,33 +1,20 @@
-//! 网页登录：附件、图片等网页路径不走 REST API，部分部署（例如启用了 2FA / SSO 插件）不接受 Token。
-//! 这种情况下在应用内打开登录窗口，用户照常完成认证后，取出会话 Cookie 供下载附件、图片使用。
-//!
-//! - 先用 Token 探测网页路径；能访问的部署不需要网页登录。
-//! - 配置了网页登录账号时，登录窗口会自动填写账号密码并提交，用户只需完成额外的验证步骤。
-//! - 后台定期用会话访问一次受保护页面（[`keep_alive_loop`]），让会话保持活跃。
+//! 桌面端网页登录窗口与后台 Cookie 保活（WebView 认证捕获专属宿主能力）。
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use reqwest::{Response, StatusCode};
+use seevon_application::SESSION_EVENT;
+use seevon_application::context::confirms_login_required;
+use seevon_application::settings_ops::{self, WEB_SERVICES, WebAccess, probe_path};
 use seevon_core::secrets::Secret;
 use seevon_core::{Error, Result, Service, http};
-use serde::Serialize;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::state::AppState;
 
-/// 网页会话状态变化（登录成功、会话失效）时发给前端的事件，载荷为服务名。
-pub const SESSION_EVENT: &str = "web-session";
-
-/// 会话保活的间隔。
 const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10 * 60);
-const WEB_STATUS_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// 支持网页登录的系统（Atlassian 系的标准登录页）。
-pub const WEB_SERVICES: [Service; 2] = [Service::Jira, Service::Confluence];
-
-/// 登录页地址。
 fn login_path(service: Service) -> Result<&'static str> {
     match service {
         Service::Jira => Ok("/login.jsp?os_destination=%2Fsecure%2FViewProfile.jspa"),
@@ -36,62 +23,9 @@ fn login_path(service: Service) -> Result<&'static str> {
     }
 }
 
-/// 需要登录才能访问的网页（不是 REST API），用于判断凭据能否访问网页路径。
-fn probe_path(service: Service) -> &'static str {
-    match service {
-        Service::Confluence => "/users/viewmyprofile.action",
-        _ => "/secure/ViewProfile.jspa",
-    }
-}
-
-#[derive(Serialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum WebAccess {
-    /// Token 即可访问网页路径，无需网页登录。
-    Token,
-    /// 已有有效的网页会话。
-    Session,
-    /// 需要网页登录。
-    LoginRequired,
-    /// 暂时无法确认网页访问方式。
-    Unavailable,
-}
-
-/// 各系统访问附件、图片等网页路径的方式。
 #[tauri::command]
 pub async fn web_access_status(state: State<'_, AppState>) -> Result<HashMap<Service, WebAccess>> {
-    let [jira, wiki] = WEB_SERVICES;
-    let (jira_access, wiki_access) = tokio::try_join!(web_access(&state, jira), web_access(&state, wiki))?;
-    Ok([(jira, jira_access), (wiki, wiki_access)]
-        .into_iter()
-        .filter_map(|(service, access)| access.map(|access| (service, access)))
-        .collect())
-}
-
-async fn web_access(state: &AppState, service: Service) -> Result<Option<WebAccess>> {
-    if state.secret(service, Secret::Session)?.is_some() {
-        return Ok(Some(WebAccess::Session));
-    }
-    let Ok(ctx) = state.context(service) else { return Ok(None) };
-    let response = ctx.http
-        .get(format!("{}{}", ctx.base_url, probe_path(service)))
-        .bearer_auth(ctx.token)
-        .timeout(WEB_STATUS_TIMEOUT)
-        .send()
-        .await;
-    let access = match response {
-        Ok(response) if confirms_login_required(&response, &ctx.base_url) => WebAccess::LoginRequired,
-        Ok(response) if response.status().is_success() => WebAccess::Token,
-        _ => WebAccess::Unavailable,
-    };
-    Ok(Some(access))
-}
-
-pub(crate) fn confirms_login_required(response: &Response, base: &str) -> bool {
-    let status = response.status();
-    !status.is_server_error()
-        && status != StatusCode::TOO_MANY_REQUESTS
-        && (status == StatusCode::UNAUTHORIZED || http::response_requires_login(response, base))
+    settings_ops::web_access_status(&state.ctx).await
 }
 
 #[tauri::command]
@@ -99,7 +33,6 @@ pub async fn web_logout(state: State<'_, AppState>, service: Service) -> Result<
     state.delete_secret(service, Secret::Session)
 }
 
-/// 打开登录窗口。登录完成后窗口自动关闭，并发出 [`SESSION_EVENT`] 事件。
 #[tauri::command]
 pub async fn web_login(app: AppHandle, state: State<'_, AppState>, service: Service) -> Result<()> {
     let login = login_path(service)?;
@@ -109,7 +42,9 @@ pub async fn web_login(app: AppHandle, state: State<'_, AppState>, service: Serv
         let _ = window.set_focus();
         return Ok(());
     }
-    let url: Url = format!("{base}{login}").parse().map_err(|_| Error::InvalidUrl(base.clone()))?;
+    let url: Url = format!("{base}{login}")
+        .parse()
+        .map_err(|_| Error::InvalidUrl(base.clone()))?;
 
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
         .title(format!("登录 {}（完成认证后窗口会自动关闭）", service.label()))
@@ -127,7 +62,6 @@ pub async fn web_login(app: AppHandle, state: State<'_, AppState>, service: Serv
                 return;
             }
             let (handle, base) = (handle.clone(), base.clone());
-            // 读取 Cookie 不能在页面加载回调里同步进行
             tauri::async_runtime::spawn(async move {
                 if capture_session(&handle, &window, service, &base).await.unwrap_or(false) {
                     let _ = handle.emit(SESSION_EVENT, service);
@@ -140,12 +74,10 @@ pub async fn web_login(app: AppHandle, state: State<'_, AppState>, service: Serv
     Ok(())
 }
 
-/// 登录页的自动填写脚本：填入账号密码、勾选“记住我”后提交。
-///
-/// 只在本系统的页面上生效；每个登录窗口只自动提交一次，密码错误时停在登录页由用户处理，
-/// 避免反复提交导致账号被锁。
 fn autofill_script(base: &str, username: &str, password: &str) -> String {
-    let origin = Url::parse(base).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+    let origin = Url::parse(base)
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_default();
     let quote = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"(function () {{
@@ -179,14 +111,24 @@ fn autofill_script(base: &str, username: &str, password: &str) -> String {
     )
 }
 
-/// 取出登录窗口中的 Cookie，并确认它确实能访问受保护的页面。
-async fn capture_session(app: &AppHandle, window: &WebviewWindow, service: Service, base: &str) -> Result<bool> {
+async fn capture_session(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    service: Service,
+    base: &str,
+) -> Result<bool> {
     let base_url: Url = base.parse().map_err(|_| Error::InvalidUrl(base.to_string()))?;
-    let cookies = window.cookies_for_url(base_url).map_err(|e| Error::Other(e.to_string()))?;
+    let cookies = window
+        .cookies_for_url(base_url)
+        .map_err(|e| Error::Other(e.to_string()))?;
     if cookies.is_empty() {
         return Ok(false);
     }
-    let header = cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ");
+    let header = cookies
+        .iter()
+        .map(|c| format!("{}={}", c.name(), c.value()))
+        .collect::<Vec<_>>()
+        .join("; ");
 
     let state = app.state::<AppState>();
     match probe(&state, service, &header).await? {
@@ -204,7 +146,6 @@ enum SessionProbe {
     Unavailable,
 }
 
-/// 用会话访问受保护页面。只有响应明确要求认证时才判定会话已失效。
 async fn probe(state: &AppState, service: Service, cookie: &str) -> Result<SessionProbe> {
     let base = state.config().base_url(service)?.to_string();
     let response = state
@@ -219,14 +160,14 @@ async fn probe(state: &AppState, service: Service, cookie: &str) -> Result<Sessi
     if !response.status().is_success() {
         return Ok(SessionProbe::Unavailable);
     }
-    Ok(SessionProbe::Active(http::merge_set_cookies(cookie, &response).unwrap_or_else(|| cookie.to_string())))
+    Ok(SessionProbe::Active(
+        http::merge_set_cookies(cookie, &response).unwrap_or_else(|| cookie.to_string()),
+    ))
 }
 
-/// 后台会话保活：定期访问一次受保护页面，让服务端会话保持活跃，并跟上轮换的 Cookie。
-/// 会话已失效时清除它并通知前端；网络错误则等下一轮再试。
 pub async fn keep_alive_loop(app: AppHandle) {
     let mut interval = tokio::time::interval(KEEP_ALIVE_INTERVAL);
-    interval.tick().await; // 第一次立即返回，跳过
+    interval.tick().await;
     loop {
         interval.tick().await;
         let state = app.state::<AppState>();
@@ -272,7 +213,9 @@ mod tests {
             (429, "/login.jsp", None, false),
             (503, "/login.jsp", Some(("x-ausername", "anonymous")), false),
         ] {
-            let mut builder = tauri::http::Response::builder().status(status).url(format!("{base}{path}").parse().unwrap());
+            let mut builder = tauri::http::Response::builder()
+                .status(status)
+                .url(format!("{base}{path}").parse().unwrap());
             if let Some((name, value)) = header {
                 builder = builder.header(name, value);
             }

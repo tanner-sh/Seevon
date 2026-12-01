@@ -1,145 +1,164 @@
-use std::collections::HashMap;
+//! 设置、连接测试、命令行安装、MCP 策略与外部操作审计命令。
 
-use seevon_core::config::{normalize_base_url, parse_page_id};
-use seevon_core::secrets::Secret;
-use seevon_core::{ConnectionInfo, Error, Result, Service};
-use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+use seevon_application::settings_ops::{self, Settings, SettingsInput};
+use seevon_core::{ConnectionInfo, Error, McpAccessConfig, Result, Service};
+use seevon_workspace::AuditLogEntry;
+use serde::Serialize;
 use tauri::State;
 
-use crate::commands::session::WEB_SERVICES;
 use crate::state::AppState;
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceSettings {
-    service: Service,
-    label: &'static str,
-    base_url: String,
-    has_token: bool,
-    /// 是否支持网页登录（用于访问附件、图片等网页路径）。
-    supports_web_login: bool,
-    /// 网页登录账号，用于登录窗口自动填写。
-    web_username: String,
-    has_web_password: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Settings {
-    proxy: String,
-    services: Vec<ServiceSettings>,
-    weekly_page_id: String,
-    weekly_person_name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingsInput {
-    proxy: String,
-    base_urls: HashMap<Service, String>,
-    /// 只包含用户本次新填写的 Token；未出现的服务保持原值。
-    tokens: HashMap<Service, String>,
-    /// 页面地址或页面 ID。
-    weekly_page: String,
-    weekly_person_name: String,
-    /// 只包含支持网页登录的系统。
-    web_accounts: HashMap<Service, WebAccountInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WebAccountInput {
-    username: String,
-    /// 为空表示不修改。
-    password: String,
-}
-
-fn settings(state: &AppState) -> Result<Settings> {
-    let config = state.config();
-    let services = Service::ALL
-        .into_iter()
-        .map(|service| {
-            Ok(ServiceSettings {
-                service,
-                label: service.label(),
-                base_url: config.endpoint(service).base_url.clone(),
-                has_token: state.secret(service, Secret::Token)?.is_some(),
-                supports_web_login: WEB_SERVICES.contains(&service),
-                web_username: state.secret(service, Secret::WebUsername)?.unwrap_or_default(),
-                has_web_password: state.secret(service, Secret::WebPassword)?.is_some(),
-            })
-        })
-        .collect::<Result<_>>()?;
-    Ok(Settings {
-        proxy: config.proxy.unwrap_or_default(),
-        services,
-        weekly_page_id: config.weekly.page_id,
-        weekly_person_name: config.weekly.person_name,
-    })
-}
 
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings> {
-    settings(&state)
+    settings_ops::get_settings(&state.ctx)
 }
 
 #[tauri::command]
 pub async fn save_settings(state: State<'_, AppState>, input: SettingsInput) -> Result<Settings> {
-    let mut config = state.config();
-    let proxy = input.proxy.trim();
-    config.proxy = (!proxy.is_empty()).then(|| proxy.to_string());
-    for (service, url) in &input.base_urls {
-        config.endpoint_mut(*service).base_url = normalize_base_url(url)?;
-    }
-    let weekly_page = input.weekly_page.trim();
-    config.weekly.page_id = if weekly_page.is_empty() {
-        String::new()
-    } else {
-        parse_page_id(weekly_page).ok_or_else(|| Error::InvalidUrl(weekly_page.to_string()))?
-    };
-    config.weekly.person_name = input.weekly_person_name.trim().to_string();
-    state.update_config(config)?;
-
-    for (service, token) in &input.tokens {
-        let token = token.trim();
-        if !token.is_empty() {
-            state.set_secret(*service, Secret::Token, token)?;
-        }
-    }
-
-    // 账号清空时一并删除密码，即关闭自动填写
-    for (service, account) in &input.web_accounts {
-        if !WEB_SERVICES.contains(service) {
-            continue;
-        }
-        let username = account.username.trim();
-        if username.is_empty() {
-            state.delete_secret(*service, Secret::WebUsername)?;
-            state.delete_secret(*service, Secret::WebPassword)?;
-            continue;
-        }
-        state.set_secret(*service, Secret::WebUsername, username)?;
-        if !account.password.is_empty() {
-            state.set_secret(*service, Secret::WebPassword, &account.password)?;
-        }
-    }
-    settings(&state)
+    settings_ops::save_settings(&state.ctx, input)
 }
 
 #[tauri::command]
 pub async fn clear_token(state: State<'_, AppState>, service: Service) -> Result<Settings> {
-    state.delete_secret(service, Secret::Token)?;
-    settings(&state)
+    settings_ops::clear_token(&state.ctx, service)
 }
 
 #[tauri::command]
-pub async fn test_connection(
+pub async fn test_connection(state: State<'_, AppState>, service: Service) -> Result<ConnectionInfo> {
+    settings_ops::test_connection(&state.ctx, service).await
+}
+
+#[tauri::command]
+pub fn mcp_get_settings(state: State<'_, AppState>) -> McpAccessConfig {
+    settings_ops::get_mcp_settings(&state.ctx)
+}
+
+#[tauri::command]
+pub fn mcp_save_settings(
     state: State<'_, AppState>,
-    service: Service,
-) -> Result<ConnectionInfo> {
-    match service {
-        Service::Jira => state.jira()?.connection_info().await,
-        Service::Confluence => state.confluence()?.connection_info().await,
-        Service::Gitlab => state.gitlab()?.connection_info().await,
+    settings: McpAccessConfig,
+) -> Result<McpAccessConfig> {
+    settings_ops::save_mcp_settings(&state.ctx, settings)
+}
+
+#[tauri::command]
+pub async fn audit_logs(state: State<'_, AppState>, limit: Option<usize>) -> Result<Vec<AuditLogEntry>> {
+    let n = limit.unwrap_or(50);
+    state.ctx.run_ws(move |ws| ws.list_audit_logs(n)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliMcpStatus {
+    pub binary_path: Option<String>,
+    pub symlink_path: String,
+    pub installed_in_local_bin: bool,
+    pub local_bin_in_path: bool,
+    pub ipc_online: bool,
+    pub ipc_socket: String,
+    pub mcp_json_snippet: String,
+    pub claude_code_command: String,
+    pub codex_toml_snippet: String,
+}
+
+fn bin_name() -> &'static str {
+    if cfg!(windows) { "seevon.exe" } else { "seevon" }
+}
+
+fn find_seevon_binary() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name());
+        if sibling.is_file() {
+            return Some(sibling);
+        }
     }
+    // 开发模式下查找 cargo target 目录
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+        for profile in ["release", "debug"] {
+            let candidate = repo_root.join("target").join(profile).join(bin_name());
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn user_local_bin_target() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Other("无法解析用户主目录".into()))?;
+    Ok(home.join(".local").join("bin").join(bin_name()))
+}
+
+#[tauri::command]
+pub fn cli_mcp_status(state: State<'_, AppState>) -> Result<CliMcpStatus> {
+    let binary = find_seevon_binary();
+    let symlink = user_local_bin_target()?;
+    let installed_in_local_bin = symlink.exists();
+    let local_bin_dir = symlink.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let local_bin_in_path = std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|p| p == local_bin_dir));
+    let cmd_display = if installed_in_local_bin && local_bin_in_path {
+        "seevon".to_string()
+    } else if installed_in_local_bin {
+        symlink.to_string_lossy().into_owned()
+    } else {
+        binary
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "seevon".into())
+    };
+
+    let mcp_json_snippet = serde_json::to_string_pretty(&serde_json::json!({
+        "mcpServers": {
+            "seevon": {
+                "command": cmd_display,
+                "args": ["mcp", "serve"]
+            }
+        }
+    }))
+    .unwrap_or_default();
+    let claude_code_command = format!("claude mcp add seevon -- \"{cmd_display}\" mcp serve");
+    let codex_toml_snippet = format!(
+        "[mcp_servers.seevon]\ncommand = \"{}\"\nargs = [\"mcp\", \"serve\"]",
+        cmd_display.replace('\\', "\\\\")
+    );
+
+    Ok(CliMcpStatus {
+        binary_path: binary.map(|p| p.to_string_lossy().into_owned()),
+        symlink_path: symlink.to_string_lossy().into_owned(),
+        installed_in_local_bin,
+        local_bin_in_path,
+        ipc_online: state.ctx.paths.ipc_endpoint_file().is_file(),
+        ipc_socket: state.ctx.paths.ipc_socket_path().to_string_lossy().into_owned(),
+        mcp_json_snippet,
+        claude_code_command,
+        codex_toml_snippet,
+    })
+}
+
+#[tauri::command]
+pub fn cli_install_path(state: State<'_, AppState>) -> Result<CliMcpStatus> {
+    let binary = find_seevon_binary().ok_or_else(|| {
+        Error::Other("尚未找到已构建的 seevon 可执行文件，请先执行 `cargo build -p seevon-cli`".into())
+    })?;
+    let target = user_local_bin_target()?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if target.exists() || target.symlink_metadata().is_ok() {
+        let _ = std::fs::remove_file(&target);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&binary, &target)?;
+    #[cfg(not(unix))]
+    std::fs::copy(&binary, &target)?;
+    cli_mcp_status(state)
 }

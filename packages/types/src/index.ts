@@ -1224,3 +1224,36 @@ export interface SearchOptions {
   phase?: "local" | "remote";
   limit?: number;
 }
+
+// ---------- CLI 与 MCP 外部接入 ----------
+
+export interface McpAccessConfig {
+  readOnly: boolean;
+  allowWriteServices: Service[];
+  enabledToolsets: string[];
+}
+
+export interface CliMcpStatus {
+  binaryPath: string | null;
+  symlinkPath: string;
+  installedInLocalBin: boolean;
+  localBinInPath: boolean;
+  ipcOnline: boolean;
+  ipcSocket: string;
+  mcpJsonSnippet: string;
+  claudeCodeCommand: string;
+  codexTomlSnippet: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  at: number;
+  channel: "cli" | "mcp" | "desktop";
+  actor: string;
+  action: string;
+  resource: string;
+  riskLevel: string;
+  allowed: boolean;
+  detail: string;
+  error: string | null;
+}

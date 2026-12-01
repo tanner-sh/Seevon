@@ -6,6 +6,7 @@
 //! - Markdown 纯文本化与类型化引用提取（`ws://doc/`、`ws://task/`、Jira Key、Wiki `pageId=`）；
 //! - Jira Wiki 标记中文安全行内修饰符转义（移植自 Swift 版 `NWZRich`）。
 
+pub mod convert;
 pub mod diff;
 pub mod edit;
 pub mod jira_markup;

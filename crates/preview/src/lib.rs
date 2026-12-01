@@ -6,7 +6,7 @@ use std::io::{Cursor, Read};
 use calamine::{Data, Reader, open_workbook_auto_from_rs};
 use quick_xml::Reader as XmlReader;
 use quick_xml::events::Event;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 文本最多显示的字节数（日志文件可能很大）。
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -15,7 +15,7 @@ const MAX_COLS: usize = 80;
 const MAX_SHEETS: usize = 30;
 const MAX_PARAGRAPHS: usize = 5000;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Preview {
     #[serde(rename_all = "camelCase")]
@@ -28,7 +28,7 @@ pub enum Preview {
     Unsupported { reason: String },
 }
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveEntry {
     pub name: String,
@@ -38,7 +38,7 @@ pub struct ArchiveEntry {
 
 const MAX_ENTRIES: usize = 5000;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Sheet {
     pub name: String,

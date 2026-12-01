@@ -5,6 +5,7 @@ import { useSettings } from "../state/settings";
 import { WorkspaceSettingsCard } from "./workspace/WorkspaceSettingsCard";
 import { JiraToolsSettingsCard } from "./jira/JiraToolsSettingsCard";
 import { WikiToolsSettingsCard } from "./wiki/WikiToolsSettingsCard";
+import { CliMcpSettingsCard } from "./intelligence/CliMcpSettingsCard";
 
 type TestState =
   | { status: "idle" }
@@ -105,6 +106,7 @@ export function SettingsPage() {
   const wikiConnected = Boolean(settings?.services.some((s) => s.service === "confluence" && s.baseUrl && s.hasToken));
   const sections = [
     { id: "settings-workspace", group: "常规", label: "工作空间" },
+    { id: "settings-cli-mcp", group: "常规", label: "命令行与 MCP" },
     ...(jiraConnected ? [{ id: "settings-jira-tools", group: "常规", label: "Jira 本机问题库" }] : []),
     ...(wikiConnected ? [{ id: "settings-wiki-tools", group: "常规", label: "Wiki 本机库" }] : []),
     { id: "settings-network", group: "连接", label: "网络" },
@@ -144,6 +146,9 @@ export function SettingsPage() {
           </h2>
           <div id="settings-workspace">
             <WorkspaceSettingsCard />
+          </div>
+          <div id="settings-cli-mcp">
+            <CliMcpSettingsCard />
           </div>
           {jiraConnected && (
             <div id="settings-jira-tools">

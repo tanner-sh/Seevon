@@ -5,9 +5,11 @@ pub mod cache;
 pub mod config;
 pub mod error;
 pub mod http;
+pub mod paths;
 pub mod secrets;
 pub mod service;
 
-pub use config::{AppConfig, Endpoint};
+pub use config::{AppConfig, Endpoint, McpAccessConfig};
 pub use error::{Error, Result};
+pub use paths::AppPaths;
 pub use service::{ConnectionInfo, Service};

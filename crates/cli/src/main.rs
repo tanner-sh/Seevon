@@ -1,0 +1,215 @@
+//! `seevon` 统一命令行与 MCP Server 入口。
+
+mod commands_ext;
+mod commands_ws;
+mod output;
+
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand};
+use seevon_application::{CallerInfo, ExecutionMode, HybridBackend};
+use seevon_core::Result;
+use serde_json::json;
+
+use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
+use commands_ws::{ActivityCmd, DailyArgs, KbCmd, NoteCmd, TaskCmd, TodoCmd, WeeklyCmd};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "seevon",
+    version,
+    about = "Seevon（思沃）智能工作空间命令行与 MCP 服务端",
+    propagate_version = true
+)]
+struct Cli {
+    /// 以结构化 JSON 输出结果（供脚本与 Agent 调用）
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// 指定隔离配置/数据 Profile（也可通过环境变量 SEEVON_PROFILE 设置）
+    #[arg(long, global = true)]
+    profile: Option<String>,
+
+    /// 忽略运行中的桌面端，强制使用进程内独立 SQLite/REST 直连模式
+    #[arg(long, global = true, conflicts_with = "ipc_only")]
+    standalone: bool,
+
+    /// 要求必须通过运行中的 Seevon 桌面端本地 IPC 执行
+    #[arg(long, global = true)]
+    ipc_only: bool,
+
+    /// 强制以只读模式执行，拦截所有本地或外部写操作（退出码 5）
+    #[arg(long, global = true)]
+    read_only: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// 查看“今天需要关注”的实时聚合事项
+    Today,
+    /// 全局跨源搜索（工作空间 + Jira + Wiki + GitLab）
+    Search {
+        query: String,
+        #[arg(long, default_value = "all")]
+        phase: String,
+        #[arg(short, long, default_value_t = 10)]
+        limit: usize,
+    },
+    /// 查看指定日期的跨系统个人工作记录（默认今天）
+    Worklog { day: Option<String> },
+    /// 查看、轮询或标记已读 Jira / Confluence 动态
+    Activity {
+        #[command(subcommand)]
+        cmd: Option<ActivityCmd>,
+    },
+    /// 待办事项管理
+    Todo {
+        #[command(subcommand)]
+        cmd: TodoCmd,
+    },
+    /// 个人笔记管理
+    Note {
+        #[command(subcommand)]
+        cmd: NoteCmd,
+    },
+    /// 每日日记查看与追加
+    Daily(DailyArgs),
+    /// 知识库管理、外部剪藏沉淀与发布到 Confluence
+    Kb {
+        #[command(subcommand)]
+        cmd: KbCmd,
+    },
+    /// 个人周报读取、智能多源草稿生成与保存
+    Weekly {
+        #[command(subcommand)]
+        cmd: WeeklyCmd,
+    },
+    /// Jira 连接器与本机全文问题索引
+    Jira {
+        #[command(subcommand)]
+        cmd: JiraCmd,
+    },
+    /// Confluence / Wiki 连接器、无损局部编辑与本机索引
+    Wiki {
+        #[command(subcommand)]
+        cmd: WikiCmd,
+    },
+    /// GitLab 仓库浏览与 Merge Request 审查
+    #[command(visible_alias = "gl")]
+    Gitlab {
+        #[command(subcommand)]
+        cmd: GitlabCmd,
+    },
+    /// Jira 问题 ↔ GitLab 代码双向关联追溯
+    Coderef {
+        #[command(subcommand)]
+        cmd: CodeRefCmd,
+    },
+    /// 智能空间自主任务、工作流模板与关联图谱
+    Task {
+        #[command(subcommand)]
+        cmd: TaskCmd,
+    },
+    /// 立即触发一次 Seevon/v1/ 多设备文件夹同步
+    Sync,
+    /// 预览本地文档或表格附件（Excel/CSV/Word/ZIP/文本）
+    Preview { path: String },
+    /// 全链路连通性、数据库与桌面端 IPC 协同健康检查（兼容原 devtools ping）
+    #[command(visible_alias = "ping")]
+    Doctor {
+        /// 跳过外部网络请求，仅检查本机配置与数据库
+        #[arg(long)]
+        offline: bool,
+    },
+    /// 连接器地址、代理与 MCP 默认访问策略配置
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+    /// 连接器凭据录入、清除与连通性测试
+    Auth {
+        #[command(subcommand)]
+        cmd: AuthCmd,
+    },
+    /// 查看本机 CLI / MCP 写操作审计记录
+    Audit {
+        #[arg(short, long, default_value_t = 30)]
+        limit: u64,
+    },
+    /// MCP（Model Context Protocol）服务端与客户端配置工具
+    Mcp {
+        #[command(subcommand)]
+        cmd: McpCmd,
+    },
+    /// 输出 Shell 自动补全脚本（zsh / bash / fish / powershell）
+    Completions { shell: String },
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    let json_mode = cli.json;
+    if let Err(err) = execute(cli).await {
+        output::print_error(&err, json_mode);
+        std::process::exit(output::exit_code_for(&err));
+    }
+}
+
+async fn execute(cli: Cli) -> Result<()> {
+    if let Commands::Completions { shell } = &cli.command {
+        return commands_ext::print_completions(shell);
+    }
+
+    let mode = if cli.standalone {
+        ExecutionMode::Standalone
+    } else if cli.ipc_only {
+        ExecutionMode::IpcOnly
+    } else {
+        ExecutionMode::Auto
+    };
+    let backend = Arc::new(HybridBackend::from_profile(cli.profile.as_deref(), mode)?);
+    let caller = CallerInfo::cli(cli.read_only);
+    let json_mode = cli.json;
+
+    match cli.command {
+        Commands::Today => commands_ws::run_today(&backend, &caller, json_mode).await,
+        Commands::Search { query, phase, limit } => {
+            commands_ws::run_search(&backend, &caller, query, phase, limit, json_mode).await
+        }
+        Commands::Worklog { day } => commands_ws::run_worklog(&backend, &caller, day, json_mode).await,
+        Commands::Activity { cmd } => commands_ws::run_activity(&backend, &caller, cmd, json_mode).await,
+        Commands::Todo { cmd } => commands_ws::run_todo(&backend, &caller, cmd, json_mode).await,
+        Commands::Note { cmd } => commands_ws::run_note(&backend, &caller, cmd, json_mode).await,
+        Commands::Daily(args) => commands_ws::run_daily(&backend, &caller, args, json_mode).await,
+        Commands::Kb { cmd } => commands_ws::run_kb(&backend, &caller, cmd, json_mode).await,
+        Commands::Weekly { cmd } => commands_ws::run_weekly(&backend, &caller, cmd, json_mode).await,
+        Commands::Jira { cmd } => commands_ext::run_jira(&backend, &caller, cmd, json_mode).await,
+        Commands::Wiki { cmd } => commands_ext::run_wiki(&backend, &caller, cmd, json_mode).await,
+        Commands::Gitlab { cmd } => commands_ext::run_gitlab(&backend, &caller, cmd, json_mode).await,
+        Commands::Coderef { cmd } => commands_ext::run_coderef(&backend, &caller, cmd).await,
+        Commands::Task { cmd } => commands_ws::run_task(&backend, &caller, cmd, json_mode).await,
+        Commands::Sync => {
+            let v = backend.call(&caller, "ws_sync", json!({})).await?;
+            output::print_json(&v);
+            Ok(())
+        }
+        Commands::Preview { path } => {
+            let v = backend.call(&caller, "preview_local_file", json!({ "path": path })).await?;
+            output::print_json(&v);
+            Ok(())
+        }
+        Commands::Doctor { offline } => commands_ext::run_doctor(&backend, &caller, offline, json_mode).await,
+        Commands::Config { cmd } => commands_ext::run_config(&backend, &caller, cmd).await,
+        Commands::Auth { cmd } => commands_ext::run_auth(&backend, &caller, cmd).await,
+        Commands::Audit { limit } => {
+            let v = backend.call(&caller, "audit_logs", json!({ "limit": limit })).await?;
+            output::print_json(&v);
+            Ok(())
+        }
+        Commands::Mcp { cmd } => commands_ext::run_mcp(backend, &caller, cmd, json_mode).await,
+        Commands::Completions { .. } => unreachable!(),
+    }
+}
