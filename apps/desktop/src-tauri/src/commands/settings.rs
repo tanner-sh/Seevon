@@ -16,12 +16,28 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings> {
 }
 
 #[tauri::command]
-pub async fn save_settings(state: State<'_, AppState>, input: SettingsInput) -> Result<Settings> {
-    settings_ops::save_settings(&state.ctx, input)
+pub async fn save_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: SettingsInput,
+) -> Result<Settings> {
+    let prev = state.ctx.config();
+    let next = settings_ops::save_settings(&state.ctx, input)?;
+    for svc in &next.services {
+        if prev.endpoint(svc.service).base_url != svc.base_url {
+            super::session::close_login_window(&app, svc.service);
+        }
+    }
+    Ok(next)
 }
 
 #[tauri::command]
-pub async fn clear_token(state: State<'_, AppState>, service: Service) -> Result<Settings> {
+pub async fn clear_token(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    service: Service,
+) -> Result<Settings> {
+    super::session::close_login_window(&app, service);
     settings_ops::clear_token(&state.ctx, service)
 }
 

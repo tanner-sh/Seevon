@@ -66,27 +66,30 @@ pub fn cached_spaces(ctx: &AppContext) -> Option<Vec<SpaceOut>> {
 }
 
 pub async fn wiki_spaces(ctx: &AppContext) -> Result<Vec<SpaceOut>> {
-    let spaces: Vec<SpaceOut> = ctx
-        .confluence()?
+    let scope = ctx.cache_scope(Service::Confluence);
+    let confluence = ctx.confluence()?;
+    let spaces: Vec<SpaceOut> = confluence
         .spaces()
         .await?
         .into_iter()
         .map(SpaceOut::from)
         .collect();
-    ctx.cache_put(Service::Confluence, SPACES_CACHE, &spaces);
+    scope.put(&ctx.cache, SPACES_CACHE, &spaces);
     Ok(spaces)
 }
 
 pub async fn wiki_page(ctx: &AppContext, page: &str) -> Result<PageDetail> {
+    let scope = ctx.cache_scope(Service::Confluence);
+    let confluence = ctx.confluence()?;
     let id = resolve_page_id(ctx, page).await?;
     let cache_key = format!("wiki-page-{id}");
-    let detail = match ctx.confluence()?.page_detail(&id).await {
+    let detail = match confluence.page_detail(&id).await {
         Ok(detail) => {
-            ctx.cache_put(Service::Confluence, &cache_key, &detail);
+            scope.put(&ctx.cache, &cache_key, &detail);
             detail
         }
-        // 网络不可用时退回到上次打开过的内容，界面以只读的离线状态显示
-        Err(e) if e.is_network() => match ctx.cache_get::<PageDetail>(Service::Confluence, &cache_key) {
+        // 网络不可用时退回到请求发起时同一身份分区的离线缓存
+        Err(e) if e.is_network() => match scope.get::<PageDetail>(&ctx.cache, &cache_key) {
             Some(cached) => PageDetail { offline: true, can_edit: false, ..cached },
             None => return Err(e),
         },
@@ -974,8 +977,13 @@ fn parse_published(url: &str) -> Option<(String, u64, bool)> {
 }
 
 fn matches_confluence_instance(published_url: &str, base_url: &str) -> bool {
-    let base = base_url.trim_end_matches('/');
-    !base.is_empty() && (published_url == base || published_url.starts_with(&format!("{base}/")))
+    let Ok(pub_root) = seevon_core::config::normalize_base_url(published_url) else {
+        return false;
+    };
+    let Ok(cur_root) = seevon_core::config::normalize_base_url(base_url) else {
+        return false;
+    };
+    !cur_root.is_empty() && pub_root == cur_root
 }
 
 async fn persist_doc_published(ctx: &AppContext, doc_id: &Option<String>, url: String) -> Result<Option<Doc>> {
@@ -1611,5 +1619,19 @@ mod tests {
             state_b.lock().unwrap().pages.get("100").unwrap().2,
             "<p>instance-b</p>"
         );
+
+        // 同主机根路径实例与子路径实例（如 https://host vs https://host/wiki）必须严格区分为不同实例
+        assert!(!matches_confluence_instance(
+            "https://intranet.example.com/wiki/pages/viewpage.action?pageId=100&pageVersion=1",
+            "https://intranet.example.com"
+        ));
+        assert!(!matches_confluence_instance(
+            "https://intranet.example.com/pages/viewpage.action?pageId=100&pageVersion=1",
+            "https://intranet.example.com/wiki"
+        ));
+        assert!(matches_confluence_instance(
+            "https://intranet.example.com/wiki/pages/viewpage.action?pageId=100&pageVersion=1",
+            "https://intranet.example.com/wiki"
+        ));
     }
 }

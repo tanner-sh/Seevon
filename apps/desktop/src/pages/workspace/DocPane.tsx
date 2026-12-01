@@ -35,16 +35,34 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef<Doc | null>(null);
   latest.current = doc;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
   const titleTimer = useRef<number | null>(null);
+  const pendingTitleDoc = useRef<Doc | null>(null);
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const deletedRef = useRef(false);
 
   useEffect(() => {
     deletedRef.current = false;
+    pendingTitleDoc.current = null;
     return () => {
       if (titleTimer.current) {
         window.clearTimeout(titleTimer.current);
         titleTimer.current = null;
+      }
+      // 普通切换文档或卸载面板时立即冲刷尚未满 500ms 的最后一次标题修改；显式删除时已清空则丢弃
+      const unsaved = pendingTitleDoc.current;
+      pendingTitleDoc.current = null;
+      if (unsaved && !deletedRef.current && !(unsaved.kind === "daily" && unsaved.createdAt === 0 && !unsaved.content.trim())) {
+        saving.current = saving.current.then(async () => {
+          try {
+            const saved = await api.wsSaveDoc(docInput(unsaved));
+            onSavedRef.current?.(saved);
+            workspaceChanged();
+          } catch {
+            // 已离开原文档面板，不回写当前面板状态
+          }
+        });
       }
     };
   }, [docId]);
@@ -106,6 +124,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
       window.clearTimeout(titleTimer.current);
       titleTimer.current = null;
     }
+    pendingTitleDoc.current = null;
     deletedRef.current = true;
     try {
       await saving.current.catch(() => {});
@@ -139,10 +158,14 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
             placeholder="无标题"
             onChange={(e) => {
               const title = e.target.value;
-              setDoc({ ...doc, title });
+              const nextDoc = { ...doc, title };
+              setDoc(nextDoc);
+              latest.current = nextDoc;
+              pendingTitleDoc.current = nextDoc;
               if (titleTimer.current) window.clearTimeout(titleTimer.current);
               titleTimer.current = window.setTimeout(() => {
                 titleTimer.current = null;
+                pendingTitleDoc.current = null;
                 save({ title });
               }, 500);
             }}

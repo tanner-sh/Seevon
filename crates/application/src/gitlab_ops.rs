@@ -14,9 +14,11 @@ pub fn cached_projects(ctx: &AppContext) -> Option<Vec<Project>> {
 }
 
 pub async fn projects(ctx: &AppContext, search: Option<&str>) -> Result<Vec<Project>> {
-    let list = ctx.gitlab()?.projects(search, 300).await?;
+    let scope = ctx.cache_scope(Service::Gitlab);
+    let gitlab = ctx.gitlab()?;
+    let list = gitlab.projects(search, 300).await?;
     if search.is_none_or(|s| s.trim().is_empty()) {
-        ctx.cache_put(Service::Gitlab, PROJECTS_CACHE_KEY, &list);
+        scope.put(&ctx.cache, PROJECTS_CACHE_KEY, &list);
     }
     Ok(list)
 }

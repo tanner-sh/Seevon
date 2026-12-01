@@ -128,83 +128,94 @@ pub fn get_settings(ctx: &AppContext) -> Result<Settings> {
 }
 
 pub fn save_settings(ctx: &AppContext, input: SettingsInput) -> Result<Settings> {
-    let prev = ctx.config();
-    let mut config = prev.clone();
-    let proxy = input.proxy.trim();
-    config.proxy = (!proxy.is_empty()).then(|| proxy.to_string());
-    let mut rebound_services = Vec::new();
-    for (service, url) in &input.base_urls {
-        let normalized = normalize_base_url(url)?;
-        let prev_base = prev.endpoint(*service).base_url.as_str();
-        if !prev_base.is_empty() && prev_base != normalized {
-            rebound_services.push(*service);
-        }
-        config.endpoint_mut(*service).base_url = normalized;
-    }
-    let weekly_page = input.weekly_page.trim();
-    config.weekly.page_id = if weekly_page.is_empty() {
-        String::new()
-    } else {
-        parse_page_id(weekly_page).ok_or_else(|| Error::InvalidUrl(weekly_page.to_string()))?
-    };
-    config.weekly.person_name = input.weekly_person_name.trim().to_string();
+    let mut cleared_gitlab = false;
+    ctx.update_config_and_secrets(|prev, secrets| {
+        let mut config = prev.clone();
+        let proxy = input.proxy.trim();
+        config.proxy = (!proxy.is_empty()).then(|| proxy.to_string());
 
-    // 先校验代理配置可正常构建客户端，避免在校验失败时误删凭据或落盘坏配置
-    if prev.proxy != config.proxy || config.proxy.is_some() {
-        seevon_core::http::build_client(config.proxy.as_deref())?;
-        seevon_core::http::build_transfer_client(config.proxy.as_deref())?;
-    }
+        let mut rebound_services = Vec::new();
+        for (service, url) in &input.base_urls {
+            let normalized = normalize_base_url(url)?;
+            let prev_base = prev.endpoint(*service).base_url.as_str();
+            if !prev_base.is_empty() && prev_base != normalized {
+                rebound_services.push(*service);
+            }
+            config.endpoint_mut(*service).base_url = normalized;
+        }
 
-    // 切换实例地址前先停用旧会话与未显式替换的旧凭据，防止后台保活或后续请求向新地址发送旧凭据
-    for service in &rebound_services {
-        let had_session = ctx.secret(*service, Secret::Session)?.is_some();
-        ctx.delete_secret(*service, Secret::Session)?;
-        if had_session {
-            ctx.emit(crate::context::SESSION_EVENT, service);
-        }
-        let has_new_token = input
-            .tokens
-            .get(service)
-            .is_some_and(|t| !t.trim().is_empty());
-        if !has_new_token {
-            ctx.delete_secret(*service, Secret::Token)?;
-        }
-        let has_new_web = input
-            .web_accounts
-            .get(service)
-            .is_some_and(|a| !a.username.trim().is_empty());
-        if !has_new_web {
-            ctx.delete_secret(*service, Secret::WebUsername)?;
-            ctx.delete_secret(*service, Secret::WebPassword)?;
-        }
-        if *service == Service::Gitlab {
-            ctx.gl_project_names.lock().unwrap().clear();
-        }
-    }
+        let weekly_page = input.weekly_page.trim();
+        config.weekly.page_id = if weekly_page.is_empty() {
+            String::new()
+        } else {
+            parse_page_id(weekly_page).ok_or_else(|| Error::InvalidUrl(weekly_page.to_string()))?
+        };
+        config.weekly.person_name = input.weekly_person_name.trim().to_string();
 
-    ctx.update_config(config)?;
+        // 实例地址变化时，在同一状态快照中清理旧实例的会话、未显式重填的 Token 与未同时提交新密码的网页账号
+        for service in &rebound_services {
+            secrets.remove(&seevon_core::secrets::key(*service, Secret::Session));
+            let has_new_token = input
+                .tokens
+                .get(service)
+                .is_some_and(|t| !t.trim().is_empty());
+            if !has_new_token {
+                secrets.remove(&seevon_core::secrets::key(*service, Secret::Token));
+            }
+            let has_new_web_credentials = input
+                .web_accounts
+                .get(service)
+                .is_some_and(|a| !a.username.trim().is_empty() && !a.password.is_empty());
+            if !has_new_web_credentials {
+                secrets.remove(&seevon_core::secrets::key(*service, Secret::WebUsername));
+                secrets.remove(&seevon_core::secrets::key(*service, Secret::WebPassword));
+            }
+            if *service == Service::Gitlab {
+                cleared_gitlab = true;
+            }
+        }
 
-    for (service, token) in &input.tokens {
-        let token = token.trim();
-        if !token.is_empty() {
-            ctx.set_secret(*service, Secret::Token, token)?;
+        for (service, token) in &input.tokens {
+            let token = token.trim();
+            if !token.is_empty() {
+                secrets.insert(
+                    seevon_core::secrets::key(*service, Secret::Token),
+                    token.to_string(),
+                );
+            }
         }
-    }
 
-    for (service, account) in &input.web_accounts {
-        if !WEB_SERVICES.contains(service) {
-            continue;
+        for (service, account) in &input.web_accounts {
+            if !WEB_SERVICES.contains(service) {
+                continue;
+            }
+            let username = account.username.trim();
+            if username.is_empty() {
+                secrets.remove(&seevon_core::secrets::key(*service, Secret::WebUsername));
+                secrets.remove(&seevon_core::secrets::key(*service, Secret::WebPassword));
+                continue;
+            }
+            // 若该服务在本次保存中切换了实例地址，仅当用户显式输入了新密码时才写入新实例的网页账号
+            if rebound_services.contains(service) && account.password.is_empty() {
+                continue;
+            }
+            secrets.insert(
+                seevon_core::secrets::key(*service, Secret::WebUsername),
+                username.to_string(),
+            );
+            if !account.password.is_empty() {
+                secrets.insert(
+                    seevon_core::secrets::key(*service, Secret::WebPassword),
+                    account.password.clone(),
+                );
+            }
         }
-        let username = account.username.trim();
-        if username.is_empty() {
-            ctx.delete_secret(*service, Secret::WebUsername)?;
-            ctx.delete_secret(*service, Secret::WebPassword)?;
-            continue;
-        }
-        ctx.set_secret(*service, Secret::WebUsername, username)?;
-        if !account.password.is_empty() {
-            ctx.set_secret(*service, Secret::WebPassword, &account.password)?;
-        }
+
+        Ok(config)
+    })?;
+
+    if cleared_gitlab {
+        ctx.gl_project_names.lock().unwrap().clear();
     }
     get_settings(ctx)
 }
@@ -397,49 +408,143 @@ mod tests {
         base_urls.insert(Service::Jira, "https://jira-a.example.com".into());
         let mut tokens = HashMap::new();
         tokens.insert(Service::Jira, "pat-instance-a".into());
+        let mut web_accounts = HashMap::new();
+        web_accounts.insert(
+            Service::Jira,
+            WebAccountInput {
+                username: "zhangsan".into(),
+                password: "secret-password-a".into(),
+            },
+        );
         save_settings(
             &ctx,
             SettingsInput {
                 base_urls,
                 tokens,
+                web_accounts,
                 ..Default::default()
             },
         )
         .unwrap();
         ctx.set_secret(Service::Jira, Secret::Session, "JSESSIONID=instance-a")
             .unwrap();
-        ctx.cache_put(Service::Jira, "jira:search:project = DEMO", &vec!["A-1"]);
+        let scope_a = ctx.cache_scope(Service::Jira);
+        scope_a.put(&ctx.cache, "jira:search:project = DEMO", &vec!["A-1"]);
         assert_eq!(
             ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:project = DEMO"),
             Some(vec!["A-1".into()])
         );
 
-        // 切换至新企业实例且留空 Token：旧 Token、旧网页会话及旧实例缓存视图均不得带入新实例
+        // 模拟桌面设置页行为：切换至新实例地址，但表单仍回传了预填的旧用户名与空密码
         let mut next_urls = HashMap::new();
         next_urls.insert(Service::Jira, "https://jira-b.example.com".into());
+        let mut echoed_web = HashMap::new();
+        echoed_web.insert(
+            Service::Jira,
+            WebAccountInput {
+                username: "zhangsan".into(),
+                password: String::new(),
+            },
+        );
         let updated = save_settings(
             &ctx,
             SettingsInput {
                 base_urls: next_urls,
+                web_accounts: echoed_web,
                 ..Default::default()
             },
         )
         .unwrap();
         let jira_view = updated.services.iter().find(|s| s.service == Service::Jira).unwrap();
         assert!(!jira_view.has_token);
+        assert!(jira_view.web_username.is_empty(), "切换实例未填新密码时不得保留旧用户名");
+        assert!(!jira_view.has_web_password, "切换实例未填新密码时不得保留旧密码");
         assert!(ctx.secret(Service::Jira, Secret::Token).unwrap().is_none());
         assert!(ctx.secret(Service::Jira, Secret::Session).unwrap().is_none());
-        assert!(
-            ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:project = DEMO")
-                .is_none()
-        );
+        assert!(ctx.secret(Service::Jira, Secret::WebUsername).unwrap().is_none());
+        assert!(ctx.secret(Service::Jira, Secret::WebPassword).unwrap().is_none());
 
-        // 为新实例绑定新账号后，仍不会命中旧实例缓存
+        // 模拟切换前在途的旧保活或旧窗口尝试写回旧实例会话：必须因地址不匹配被拒绝
+        ctx.replace_web_session_for_base(
+            Service::Jira,
+            "https://jira-a.example.com",
+            "JSESSIONID=instance-a",
+            Some("JSESSIONID=rotated"),
+        )
+        .unwrap();
+        assert!(!ctx
+            .set_web_session_for_base(Service::Jira, "https://jira-a.example.com", "JSESSIONID=late")
+            .unwrap());
+        assert!(ctx.secret(Service::Jira, Secret::Session).unwrap().is_none());
+
+        // 为新实例绑定新账号后，在途的旧身份慢响应写回 scope_a 不会串入新账号缓存
         ctx.set_secret(Service::Jira, Secret::Token, "pat-instance-b").unwrap();
+        scope_a.put(&ctx.cache, "jira:search:slow", &vec!["STALE-FROM-A"]);
         assert!(
-            ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:project = DEMO")
+            ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:slow")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn enforces_preview_input_byte_limits_for_local_and_remote_files() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        let local_big = dir.path().join("huge.log");
+        std::fs::write(&local_big, "x".repeat(2048)).unwrap();
+        let cli_caller = CallerInfo::cli(false);
+        let over_local = rpc::dispatch(
+            &ctx,
+            &cli_caller,
+            "preview_local_file",
+            json!({ "path": local_big.to_string_lossy(), "maxBytes": 512 }),
+        )
+        .await;
+        assert!(over_local.is_err(), "超限本地文件应在读取阶段被拦截");
+
+        // 模拟远端附件返回超限字节流，preview_attachment_with_limit 在交给解析器前终止报错
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut req = [0u8; 1024];
+                let _ = s.read(&mut req).await;
+                let body = "y".repeat(2048);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let mut cfg = ctx.config();
+        cfg.jira.base_url = base;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat").unwrap();
+
+        let over_remote = crate::jira_ops::preview_attachment_with_limit(
+            &ctx,
+            "/secure/attachment/1/huge.log",
+            "huge.log",
+            "text/plain",
+            Service::Jira,
+            None,
+            512,
+        )
+        .await;
+        assert!(over_remote.is_err(), "超限远端附件应在下载阶段提前拒绝");
     }
 
     #[tokio::test]

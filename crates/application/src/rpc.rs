@@ -274,7 +274,7 @@ async fn dispatch_inner(
             } else {
                 guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), action_desc)?;
             }
-            let updated = workspace_ops::set_todo_done(ctx, &id, done).await?;
+            let updated = workspace_ops::set_todo_done_with_loaded(ctx, &id, existing, done).await?;
             ctx.emit_empty(ATTENTION_EVENT);
             out(updated)
         }
@@ -1289,33 +1289,21 @@ async fn dispatch_inner(
 
         // ==================== 本地文件直接预览辅助 ====================
         "preview_local_file" => {
-            let path = req_str(&params, "path")?;
-            let resolved_path = if caller.channel == crate::policy::Channel::Mcp {
-                let allowed = ctx.config().workspace.sync_dir.trim().to_string();
-                let resolved = if allowed.is_empty() {
-                    None
-                } else {
-                    match (std::fs::canonicalize(&allowed), std::fs::canonicalize(&path)) {
-                        (Ok(root), Ok(target)) if target.starts_with(&root) => Some(target),
-                        _ => None,
-                    }
-                };
-                let Some(target) = resolved else {
-                    return Err(Error::PolicyDenied(
-                        "MCP 仅允许通过 asset_id 预览工作空间资产（或已配置同步目录内的真实文件），拒绝读取未授权本机路径或外部符号链接".into(),
-                    ));
-                };
-                target
-            } else {
-                std::path::PathBuf::from(&path)
-            };
+            if caller.channel == crate::policy::Channel::Mcp {
+                return Err(Error::PolicyDenied(
+                    "MCP 默认仅允许通过 asset_id 预览工作区已授权资产，禁止直接读取本机文件路径".into(),
+                ));
+            }
             guard(RiskLevel::ReadOnly, "preview", "")?;
-            let filename = resolved_path
+            let path = req_str(&params, "path")?;
+            let max_bytes = opt_u64(&params, "maxBytes").unwrap_or(jira_ops::MAX_PREVIEW_INPUT_BYTES);
+            let p = std::path::PathBuf::from(&path);
+            let filename = p
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
-            let mime = mime_guess::from_path(&resolved_path).first_or_octet_stream().to_string();
-            let bytes = tokio::fs::read(&resolved_path).await?;
+            let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
+            let bytes = read_local_file_bounded(&p, max_bytes).await?;
             let res = tokio::task::spawn_blocking(move || seevon_preview::preview(&filename, &mime, &bytes))
                 .await
                 .map_err(|e| Error::Other(e.to_string()))?;
@@ -1324,6 +1312,29 @@ async fn dispatch_inner(
 
         other => Err(Error::Other(format!("未知的应用层方法：{other}"))),
     }
+}
+
+async fn read_local_file_bounded(path: &std::path::Path, max_bytes: u64) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let file = tokio::fs::File::open(path).await?;
+    let len = file.metadata().await?.len();
+    if len > max_bytes {
+        return Err(Error::Other(format!(
+            "本地文件超过预览读取上限（最大 {} 字节，实际 {} 字节）",
+            max_bytes, len
+        )));
+    }
+    let mut bytes = Vec::with_capacity(len.min(8 * 1024 * 1024) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(Error::Other(format!(
+            "本地文件超过预览读取上限（最大 {} 字节）",
+            max_bytes
+        )));
+    }
+    Ok(bytes)
 }
 
 /// 判断指定 RPC 方法是否为无副作用的只读查询（供本机 IPC 中途断连时决定是否可安全回退重连）。

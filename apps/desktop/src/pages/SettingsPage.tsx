@@ -73,7 +73,15 @@ export function SettingsPage() {
   const save = async () => {
     setSaving(true);
     try {
-      apply(await api.saveSettings({ proxy, baseUrls, tokens, weeklyPage, weeklyPersonName: weeklyName, webAccounts }));
+      const cleanedWebAccounts: WebAccounts = { ...webAccounts };
+      for (const s of settings?.services ?? []) {
+        const account = cleanedWebAccounts[s.service];
+        const urlChanged = Boolean(s.baseUrl) && (baseUrls[s.service] ?? "").trim() !== s.baseUrl;
+        if (urlChanged && account && account.password === "" && account.username === s.webUsername) {
+          cleanedWebAccounts[s.service] = { username: "", password: "" };
+        }
+      }
+      apply(await api.saveSettings({ proxy, baseUrls, tokens, weeklyPage, weeklyPersonName: weeklyName, webAccounts: cleanedWebAccounts }));
       setTests({});
       setNotice({ kind: "ok", text: "设置已保存" });
     } catch (e) {

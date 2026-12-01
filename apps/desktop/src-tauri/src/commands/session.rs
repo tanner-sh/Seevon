@@ -111,12 +111,26 @@ fn autofill_script(base: &str, username: &str, password: &str) -> String {
     )
 }
 
+pub fn close_login_window(app: &AppHandle, service: Service) {
+    let label = format!("login-{}", service.key());
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.close();
+    }
+}
+
 async fn capture_session(
     app: &AppHandle,
     window: &WebviewWindow,
     service: Service,
     base: &str,
 ) -> Result<bool> {
+    let state = app.state::<AppState>();
+    // 旧登录窗口若已被新实例地址取代，在发起任何探测请求之前立即终止并关闭窗口
+    if state.config().endpoint(service).base_url != base {
+        let _ = window.close();
+        return Ok(false);
+    }
+
     let base_url: Url = base.parse().map_err(|_| Error::InvalidUrl(base.to_string()))?;
     let cookies = window
         .cookies_for_url(base_url)
@@ -130,17 +144,13 @@ async fn capture_session(
         .collect::<Vec<_>>()
         .join("; ");
 
-    let state = app.state::<AppState>();
-    match probe(&state, service, &header).await? {
-        (_, SessionProbe::Active(updated)) => {
-            if state.config().endpoint(service).base_url == base {
-                state.set_secret(service, Secret::Session, &updated)?;
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        }
-        (_, SessionProbe::Expired | SessionProbe::Unavailable) => Ok(false),
+    if state.config().endpoint(service).base_url != base {
+        let _ = window.close();
+        return Ok(false);
+    }
+    match probe_url(&state.http(), service, base, &header).await? {
+        SessionProbe::Active(updated) => state.set_web_session_for_base(service, base, &updated),
+        SessionProbe::Expired | SessionProbe::Unavailable => Ok(false),
     }
 }
 
@@ -150,25 +160,25 @@ enum SessionProbe {
     Unavailable,
 }
 
-async fn probe(state: &AppState, service: Service, cookie: &str) -> Result<(String, SessionProbe)> {
-    let base = state.config().base_url(service)?.to_string();
-    let response = state
-        .http()
+async fn probe_url(
+    client: &reqwest::Client,
+    service: Service,
+    base: &str,
+    cookie: &str,
+) -> Result<SessionProbe> {
+    let response = client
         .get(format!("{base}{}", probe_path(service)))
         .header(reqwest::header::COOKIE, cookie)
         .send()
         .await?;
-    if confirms_login_required(&response, &base) {
-        return Ok((base, SessionProbe::Expired));
+    if confirms_login_required(&response, base) {
+        return Ok(SessionProbe::Expired);
     }
     if !response.status().is_success() {
-        return Ok((base, SessionProbe::Unavailable));
+        return Ok(SessionProbe::Unavailable);
     }
-    Ok((
-        base,
-        SessionProbe::Active(
-            http::merge_set_cookies(cookie, &response).unwrap_or_else(|| cookie.to_string()),
-        ),
+    Ok(SessionProbe::Active(
+        http::merge_set_cookies(cookie, &response).unwrap_or_else(|| cookie.to_string()),
     ))
 }
 
@@ -179,19 +189,17 @@ pub async fn keep_alive_loop(app: AppHandle) {
         interval.tick().await;
         let state = app.state::<AppState>();
         for service in WEB_SERVICES {
-            let Ok(Some(cookie)) = state.secret(service, Secret::Session) else { continue };
-            match probe(&state, service, &cookie).await {
-                Ok((probed_base, SessionProbe::Active(updated))) if updated != cookie => {
-                    if state.config().endpoint(service).base_url == probed_base {
-                        let _ = state.replace_web_session(service, &cookie, Some(&updated));
-                    }
+            let Ok(Some((client, base, cookie))) = state.session_probe_snapshot(service) else {
+                continue;
+            };
+            match probe_url(&client, service, &base, &cookie).await {
+                Ok(SessionProbe::Active(updated)) if updated != cookie => {
+                    let _ = state.replace_web_session_for_base(service, &base, &cookie, Some(&updated));
                 }
-                Ok((probed_base, SessionProbe::Expired)) => {
-                    if state.config().endpoint(service).base_url == probed_base {
-                        let _ = state.replace_web_session(service, &cookie, None);
-                    }
+                Ok(SessionProbe::Expired) => {
+                    let _ = state.replace_web_session_for_base(service, &base, &cookie, None);
                 }
-                Ok((_, SessionProbe::Active(_) | SessionProbe::Unavailable)) | Err(_) => {}
+                Ok(SessionProbe::Active(_) | SessionProbe::Unavailable) | Err(_) => {}
             }
         }
     }

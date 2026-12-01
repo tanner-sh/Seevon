@@ -7,15 +7,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::AppContext;
 
-const STORE_KEY: &str = "jira:activity";
+const JIRA_STORE_KEY: &str = "jira:activity";
+const WIKI_STORE_KEY: &str = "wiki:activity";
 const KEEP: usize = 300;
 const FIRST_LOOKBACK_DAYS: i64 = 3;
 const OVERLAP_MINUTES: i64 = 5;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct ActivityStore {
+struct ServiceActivityStore {
     last_check: Option<String>,
-    #[serde(default)]
+    /// 兼容旧版单文件结构中曾包含的 `wiki_last_check` 字段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     wiki_last_check: Option<String>,
     events: Vec<ActivityEvent>,
 }
@@ -35,21 +37,45 @@ pub struct ActivityPoll {
     pub fresh: Vec<ActivityEvent>,
 }
 
-impl ActivityStore {
-    fn load(ctx: &AppContext) -> Self {
-        ctx.cache_get(Service::Jira, STORE_KEY).unwrap_or_default()
-    }
+fn load_combined_events(ctx: &AppContext) -> (Vec<ActivityEvent>, Option<String>) {
+    let jira_scope = ctx.cache_scope(Service::Jira);
+    let wiki_scope = ctx.cache_scope(Service::Confluence);
 
-    fn save(&self, ctx: &AppContext) {
-        ctx.cache_put(Service::Jira, STORE_KEY, self);
-    }
+    let jira_store: ServiceActivityStore = jira_scope
+        .get(&ctx.cache, JIRA_STORE_KEY)
+        .unwrap_or_default();
+    let wiki_store: ServiceActivityStore = wiki_scope
+        .get(&ctx.cache, WIKI_STORE_KEY)
+        .unwrap_or_default();
 
-    fn feed(&self) -> ActivityFeed {
-        ActivityFeed {
-            events: self.events.clone(),
-            unread: self.events.iter().filter(|e| !e.read).count(),
-            last_check: self.last_check.clone(),
+    let mut merged: Vec<ActivityEvent> = jira_store
+        .events
+        .into_iter()
+        .filter(|e| e.system != "wiki")
+        .collect();
+    for ev in wiki_store.events {
+        if !merged.iter().any(|x| x.id == ev.id) {
+            merged.push(ev);
         }
+    }
+    merged.sort_by_key(|e| std::cmp::Reverse(time_of(e)));
+    merged.truncate(KEEP);
+
+    let last_check = match (jira_store.last_check, wiki_store.last_check) {
+        (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    (merged, last_check)
+}
+
+fn build_feed(events: Vec<ActivityEvent>, last_check: Option<String>) -> ActivityFeed {
+    let unread = events.iter().filter(|e| !e.read).count();
+    ActivityFeed {
+        events,
+        unread,
+        last_check,
     }
 }
 
@@ -58,7 +84,7 @@ fn time_of(e: &ActivityEvent) -> Option<DateTime<FixedOffset>> {
 }
 
 pub fn stored_events(ctx: &AppContext) -> Vec<ActivityEvent> {
-    ActivityStore::load(ctx).events
+    load_combined_events(ctx).0
 }
 
 pub fn event_ms(e: &ActivityEvent) -> i64 {
@@ -66,32 +92,64 @@ pub fn event_ms(e: &ActivityEvent) -> i64 {
 }
 
 pub fn get_activity(ctx: &AppContext) -> ActivityFeed {
-    ActivityStore::load(ctx).feed()
+    let (events, last_check) = load_combined_events(ctx);
+    build_feed(events, last_check)
 }
 
 pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
     let _guard = ctx.activity_lock.lock().await;
-    let mut store = ActivityStore::load(ctx);
+    // 在发起网络请求前固定 Jira 与 Wiki 各自的缓存身份分区
+    let jira_scope = ctx.cache_scope(Service::Jira);
+    let wiki_scope = ctx.cache_scope(Service::Confluence);
+
+    let mut jira_store: ServiceActivityStore = jira_scope
+        .get(&ctx.cache, JIRA_STORE_KEY)
+        .unwrap_or_default();
+    let mut wiki_store: ServiceActivityStore = wiki_scope
+        .get(&ctx.cache, WIKI_STORE_KEY)
+        .unwrap_or_default();
+    // 兼容旧版：若新 Wiki 分区尚未初始化但 Jira 分区里残留了历史 wiki 事件与游标，平滑拆分迁移一次
+    if wiki_store.last_check.is_none() && wiki_store.events.is_empty() && jira_store.wiki_last_check.is_some() {
+        wiki_store.last_check = jira_store.wiki_last_check.take();
+    }
+    jira_store.events.retain(|e| e.system != "wiki");
+
     let now = Local::now().fixed_offset();
     let mut fresh: Vec<ActivityEvent> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut succeeded = 0;
 
-    if ctx.jira().is_ok() {
-        match jira_events(ctx, store.last_check.as_deref(), now).await {
+    if jira_scope.is_active() && ctx.jira().is_ok() {
+        match jira_events(ctx, jira_store.last_check.as_deref(), now).await {
             Ok(found) => {
-                fresh.extend(found);
-                store.last_check = Some(now.to_rfc3339());
+                let added: Vec<ActivityEvent> = found
+                    .into_iter()
+                    .filter(|e| !jira_store.events.iter().any(|x| x.id == e.id))
+                    .collect();
+                jira_store.events.extend(added.iter().cloned());
+                jira_store.events.sort_by_key(|e| std::cmp::Reverse(time_of(e)));
+                jira_store.events.truncate(KEEP);
+                jira_store.last_check = Some(now.to_rfc3339());
+                jira_scope.put(&ctx.cache, JIRA_STORE_KEY, &jira_store);
+                fresh.extend(added);
                 succeeded += 1;
             }
             Err(e) => errors.push(format!("Jira：{e}")),
         }
     }
-    if ctx.confluence().is_ok() && ctx.config().wiki_tools.activity {
-        match wiki_events(ctx, store.wiki_last_check.as_deref(), now).await {
+    if wiki_scope.is_active() && ctx.confluence().is_ok() && ctx.config().wiki_tools.activity {
+        match wiki_events(ctx, wiki_store.last_check.as_deref(), now).await {
             Ok(found) => {
-                fresh.extend(found);
-                store.wiki_last_check = Some(now.to_rfc3339());
+                let added: Vec<ActivityEvent> = found
+                    .into_iter()
+                    .filter(|e| !wiki_store.events.iter().any(|x| x.id == e.id))
+                    .collect();
+                wiki_store.events.extend(added.iter().cloned());
+                wiki_store.events.sort_by_key(|e| std::cmp::Reverse(time_of(e)));
+                wiki_store.events.truncate(KEEP);
+                wiki_store.last_check = Some(now.to_rfc3339());
+                wiki_scope.put(&ctx.cache, WIKI_STORE_KEY, &wiki_store);
+                fresh.extend(added);
                 succeeded += 1;
             }
             Err(e) => errors.push(format!("Wiki：{e}")),
@@ -101,30 +159,43 @@ pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
         return Err(Error::Other(errors.join("；")));
     }
 
-    let fresh: Vec<ActivityEvent> = fresh
-        .into_iter()
-        .filter(|e| !store.events.iter().any(|x| x.id == e.id))
-        .collect();
-    store.events.extend(fresh.iter().cloned());
-    store.events.sort_by_key(|e| std::cmp::Reverse(time_of(e)));
-    store.events.truncate(KEEP);
-    store.save(ctx);
+    let (events, last_check) = load_combined_events(ctx);
     Ok(ActivityPoll {
-        feed: store.feed(),
+        feed: build_feed(events, last_check),
         fresh: fresh.into_iter().filter(|e| !e.read).collect(),
     })
 }
 
 pub async fn mark_activity_read(ctx: &AppContext, ids: Option<Vec<String>>) -> Result<ActivityFeed> {
     let _guard = ctx.activity_lock.lock().await;
-    let mut store = ActivityStore::load(ctx);
-    for e in &mut store.events {
-        if ids.as_ref().is_none_or(|ids| ids.contains(&e.id)) {
-            e.read = true;
+    let jira_scope = ctx.cache_scope(Service::Jira);
+    let wiki_scope = ctx.cache_scope(Service::Confluence);
+
+    if jira_scope.is_active() {
+        let mut jira_store: ServiceActivityStore = jira_scope
+            .get(&ctx.cache, JIRA_STORE_KEY)
+            .unwrap_or_default();
+        for e in &mut jira_store.events {
+            if ids.as_ref().is_none_or(|list| list.contains(&e.id)) {
+                e.read = true;
+            }
         }
+        jira_scope.put(&ctx.cache, JIRA_STORE_KEY, &jira_store);
     }
-    store.save(ctx);
-    Ok(store.feed())
+    if wiki_scope.is_active() {
+        let mut wiki_store: ServiceActivityStore = wiki_scope
+            .get(&ctx.cache, WIKI_STORE_KEY)
+            .unwrap_or_default();
+        for e in &mut wiki_store.events {
+            if ids.as_ref().is_none_or(|list| list.contains(&e.id)) {
+                e.read = true;
+            }
+        }
+        wiki_scope.put(&ctx.cache, WIKI_STORE_KEY, &wiki_store);
+    }
+
+    let (events, last_check) = load_combined_events(ctx);
+    Ok(build_feed(events, last_check))
 }
 
 fn cutoff(last: Option<&str>, now: DateTime<FixedOffset>) -> (DateTime<FixedOffset>, bool) {
@@ -222,4 +293,70 @@ async fn wiki_events(
 
 fn parse_time_any(s: &str) -> Option<DateTime<FixedOffset>> {
     DateTime::parse_from_rfc3339(s).ok().or_else(|| parse_time(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::NoopEventSink;
+    use seevon_core::AppPaths;
+    use seevon_core::secrets::{Secret, Store};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn persists_wiki_activity_and_read_state_when_jira_is_unconfigured() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        // 仅配置 Confluence，不配置 Jira
+        let mut cfg = ctx.config();
+        cfg.confluence.base_url = "https://wiki.example.com".into();
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Confluence, Secret::Token, "wiki-token-1")
+            .unwrap();
+
+        let scope = ctx.cache_scope(Service::Confluence);
+        assert!(scope.is_active());
+        assert!(!ctx.cache_scope(Service::Jira).is_active());
+
+        let seed = ServiceActivityStore {
+            last_check: Some("2026-12-01T20:00:00+08:00".into()),
+            wiki_last_check: None,
+            events: vec![ActivityEvent {
+                id: "wiki:99:v2".into(),
+                issue_key: "99".into(),
+                issue_summary: "设计评审记录".into(),
+                issue_type_icon: None,
+                kind: "edit".into(),
+                actor: "Alice".into(),
+                at: "2026-12-01T19:50:00+08:00".into(),
+                text: "第 2 版".into(),
+                read: false,
+                system: "wiki".into(),
+            }],
+        };
+        scope.put(&ctx.cache, WIKI_STORE_KEY, &seed);
+
+        let feed = get_activity(&ctx);
+        assert_eq!(feed.events.len(), 1);
+        assert_eq!(feed.unread, 1);
+
+        let marked = mark_activity_read(&ctx, Some(vec!["wiki:99:v2".into()]))
+            .await
+            .unwrap();
+        assert_eq!(marked.unread, 0);
+        assert!(get_activity(&ctx).events[0].read);
+
+        // 切换 Wiki 账号后，不得混入上一账号的动态记录
+        ctx.set_secret(Service::Confluence, Secret::Token, "wiki-token-2")
+            .unwrap();
+        assert!(get_activity(&ctx).events.is_empty());
+    }
 }

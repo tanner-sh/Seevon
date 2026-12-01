@@ -27,6 +27,8 @@ use crate::wiki_ops;
 const FIELDS_CACHE: &str = "jira:fields";
 const PRIORITIES_CACHE: &str = "jira:priorities";
 const CREATE_PROJECTS_CACHE: &str = "jira:createProjects";
+/// 附件在线预览与本地直接预览的最大输入字节数（64 MiB）。
+pub const MAX_PREVIEW_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MY_UNRESOLVED_JQL: &str = "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC";
 const DUE_WORDS: &[&str] = &["到期", "截止", "期望完成", "预期完成", "计划完成", "完成日期", "due", "deadline"];
 const MAX_DUE_CANDIDATES: usize = 5;
@@ -64,9 +66,11 @@ pub async fn search(
     max_results: u32,
     fields: &[String],
 ) -> Result<SearchResult> {
-    let result = ctx.jira()?.search_with_fields(jql, start_at, max_results, fields).await?;
+    let scope = ctx.cache_scope(Service::Jira);
+    let jira = ctx.jira()?;
+    let result = jira.search_with_fields(jql, start_at, max_results, fields).await?;
     if start_at == 0 {
-        ctx.cache_put(Service::Jira, &search_cache_key(jql, fields), &result);
+        scope.put(&ctx.cache, &search_cache_key(jql, fields), &result);
     }
     Ok(result)
 }
@@ -93,22 +97,26 @@ pub async fn my_worklogs(ctx: &AppContext, from: &str, to: &str) -> Result<Vec<W
 }
 
 pub async fn fields(ctx: &AppContext, refresh: bool) -> Result<Vec<FieldInfo>> {
+    let scope = ctx.cache_scope(Service::Jira);
     if !refresh
-        && let Some(cached) = ctx.cache_get::<Vec<FieldInfo>>(Service::Jira, FIELDS_CACHE)
+        && let Some(cached) = scope.get::<Vec<FieldInfo>>(&ctx.cache, FIELDS_CACHE)
     {
         return Ok(cached);
     }
-    let list = ctx.jira()?.list_fields().await?;
-    ctx.cache_put(Service::Jira, FIELDS_CACHE, &list);
+    let jira = ctx.jira()?;
+    let list = jira.list_fields().await?;
+    scope.put(&ctx.cache, FIELDS_CACHE, &list);
     Ok(list)
 }
 
 pub async fn priorities(ctx: &AppContext) -> Result<Vec<Priority>> {
-    if let Some(cached) = ctx.cache_get::<Vec<Priority>>(Service::Jira, PRIORITIES_CACHE) {
+    let scope = ctx.cache_scope(Service::Jira);
+    if let Some(cached) = scope.get::<Vec<Priority>>(&ctx.cache, PRIORITIES_CACHE) {
         return Ok(cached);
     }
-    let list = ctx.jira()?.priorities().await?;
-    ctx.cache_put(Service::Jira, PRIORITIES_CACHE, &list);
+    let jira = ctx.jira()?;
+    let list = jira.priorities().await?;
+    scope.put(&ctx.cache, PRIORITIES_CACHE, &list);
     Ok(list)
 }
 
@@ -117,8 +125,10 @@ pub fn cached_create_projects(ctx: &AppContext) -> Option<Vec<CreateProject>> {
 }
 
 pub async fn create_projects(ctx: &AppContext) -> Result<Vec<CreateProject>> {
-    let projects = ctx.jira()?.create_projects().await?;
-    ctx.cache_put(Service::Jira, CREATE_PROJECTS_CACHE, &projects);
+    let scope = ctx.cache_scope(Service::Jira);
+    let jira = ctx.jira()?;
+    let projects = jira.create_projects().await?;
+    scope.put(&ctx.cache, CREATE_PROJECTS_CACHE, &projects);
     Ok(projects)
 }
 
@@ -154,7 +164,8 @@ pub async fn transition_issue(
 pub async fn comment_levels(ctx: &AppContext, key: &str) -> Result<Vec<CommentLevel>> {
     let project = key.rsplit_once('-').map_or(key, |(p, _)| p);
     let cache_key = format!("jira:comment-levels:{project}");
-    if let Some(cached) = ctx.cache_get::<Vec<CommentLevel>>(Service::Jira, &cache_key) {
+    let scope = ctx.cache_scope(Service::Jira);
+    if let Some(cached) = scope.get::<Vec<CommentLevel>>(&ctx.cache, &cache_key) {
         return Ok(cached);
     }
     let issue_id = ctx
@@ -172,7 +183,7 @@ pub async fn comment_levels(ctx: &AppContext, key: &str) -> Result<Vec<CommentLe
     };
     let levels = parse_comment_levels(&html);
     if !levels.is_empty() {
-        ctx.cache_put(Service::Jira, &cache_key, &levels);
+        scope.put(&ctx.cache, &cache_key, &levels);
     }
     Ok(levels)
 }
@@ -387,8 +398,20 @@ pub async fn preview_attachment(
     service: Service,
     transfer_id: Option<String>,
 ) -> Result<seevon_preview::Preview> {
+    preview_attachment_with_limit(ctx, url, filename, mime, service, transfer_id, MAX_PREVIEW_INPUT_BYTES).await
+}
+
+pub async fn preview_attachment_with_limit(
+    ctx: &AppContext,
+    url: &str,
+    filename: &str,
+    mime: &str,
+    service: Service,
+    transfer_id: Option<String>,
+    max_bytes: u64,
+) -> Result<seevon_preview::Preview> {
     let url = ctx.resolve_url(service, url)?;
-    let (bytes, _) = fetch_with_event(ctx, service, &url, filename, None, transfer_id).await?;
+    let (bytes, _) = fetch_with_event(ctx, service, &url, filename, Some(max_bytes), transfer_id).await?;
     let (fname, mime) = (filename.to_string(), mime.to_string());
     tokio::task::spawn_blocking(move || seevon_preview::preview(&fname, &mime, &bytes))
         .await

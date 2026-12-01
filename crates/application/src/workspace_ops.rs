@@ -20,6 +20,16 @@ pub fn is_wiki_inline_todo(todo: &Todo) -> bool {
 pub async fn set_todo_done(ctx: &AppContext, id: &str, done: bool) -> Result<Todo> {
     let lookup = id.to_string();
     let todo = ctx.run_ws(move |ws| ws.todo(&lookup)).await?;
+    set_todo_done_with_loaded(ctx, id, todo, done).await
+}
+
+/// 复用门禁阶段已加载的待办快照执行状态修改与远端 Wiki 任务同步，避免二次读取出现竞态。
+pub async fn set_todo_done_with_loaded(
+    ctx: &AppContext,
+    id: &str,
+    todo: Option<Todo>,
+    done: bool,
+) -> Result<Todo> {
     if let Some(todo) = todo.filter(is_wiki_inline_todo)
         && let (Some(page), Some(task)) = (todo.ref_key.as_deref(), wiki_task_id(&todo.id))
     {

@@ -541,6 +541,8 @@ mod tests {
         std::fs::write(&outside_secret, "TOP_SECRET").unwrap();
         let sync_allowed = dir.path().join("allowed-sync");
         std::fs::create_dir_all(&sync_allowed).unwrap();
+        let sync_sibling_file = sync_allowed.join("unrelated-personal.txt");
+        std::fs::write(&sync_sibling_file, "PERSONAL_CLOUD_FILE").unwrap();
         #[cfg(unix)]
         let symlink_escape = {
             let link = sync_allowed.join("escape.txt");
@@ -634,6 +636,17 @@ mod tests {
                 )
                 .await
                 .is_err()
+            );
+            assert!(
+                crate::tools::execute_tool(
+                    &backend,
+                    &mcp_caller,
+                    "ws_preview_file_or_asset",
+                    json!({ "file_path": sync_sibling_file.to_string_lossy() }),
+                )
+                .await
+                .is_err(),
+                "同步父目录下的普通无关文件同样不得通过 MCP 直接预览"
             );
             #[cfg(unix)]
             assert!(

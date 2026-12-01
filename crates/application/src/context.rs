@@ -74,10 +74,37 @@ struct Inner {
     secrets: Option<HashMap<String, String>>,
 }
 
+/// 固定在请求发起时刻的缓存身份分区快照，防止异步慢响应在账号/实例切换后串写到新分区。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheScope(Option<String>);
+
+impl CacheScope {
+    pub fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn full_key(&self, key: &str) -> Option<String> {
+        self.0.as_ref().map(|prefix| format!("{prefix}:{key}"))
+    }
+
+    pub fn get<T: serde::de::DeserializeOwned>(&self, cache: &Cache, key: &str) -> Option<T> {
+        let scoped = self.full_key(key)?;
+        cache.get(&scoped)
+    }
+
+    pub fn put<T: Serialize>(&self, cache: &Cache, key: &str, value: &T) {
+        if let Some(scoped) = self.full_key(key) {
+            cache.put(&scoped, value);
+        }
+    }
+}
+
 pub struct ServiceContext {
     pub http: reqwest::Client,
+    pub transfer_http: reqwest::Client,
     pub base_url: String,
     pub token: String,
+    pub session_cookie: Option<String>,
 }
 
 pub struct AppContext {
@@ -192,39 +219,102 @@ impl AppContext {
         Ok(())
     }
 
-    fn service_cache_key(&self, service: Service, key: &str) -> Option<String> {
-        let base = self.config().endpoint(service).base_url.clone();
-        if base.is_empty() {
-            return None;
+    /// 在同一把写锁快照内原子校验并更新配置与凭据，杜绝切换实例期间读到“新地址+旧凭据”的中间态。
+    pub fn update_config_and_secrets(
+        &self,
+        mutate: impl FnOnce(&AppConfig, &mut HashMap<String, String>) -> Result<AppConfig>,
+    ) -> Result<Vec<Service>> {
+        let mut inner = self.inner.write().unwrap();
+        let old_secrets = match &inner.secrets {
+            Some(s) => s.clone(),
+            None => self.store.load()?,
+        };
+        let mut next_secrets = old_secrets.clone();
+        let next_config = mutate(&inner.config, &mut next_secrets)?;
+        let rebuilt = if inner.config.proxy != next_config.proxy || next_config.proxy.is_some() {
+            Some((
+                http::build_client(next_config.proxy.as_deref())?,
+                http::build_transfer_client(next_config.proxy.as_deref())?,
+            ))
+        } else {
+            None
+        };
+
+        let mut cleared_sessions = Vec::new();
+        for svc in Service::ALL {
+            let skey = secrets::key(svc, Secret::Session);
+            if old_secrets.contains_key(&skey) && !next_secrets.contains_key(&skey) {
+                cleared_sessions.push(svc);
+            }
         }
-        let token = self.secret(service, Secret::Token).ok().flatten()?;
-        if token.is_empty() {
-            return None;
+
+        if next_secrets != old_secrets {
+            self.store.save(&next_secrets)?;
         }
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        (base, token).hash(&mut hasher);
-        Some(format!("{}:{:016x}:{key}", service.key(), hasher.finish()))
+        next_config.save(&self.paths.config_file())?;
+
+        if let Some((http, transfer_http)) = rebuilt {
+            inner.http = http;
+            inner.transfer_http = transfer_http;
+        }
+        inner.secrets = Some(next_secrets);
+        inner.config = next_config;
+        drop(inner);
+
+        for svc in &cleared_sessions {
+            self.emit(SESSION_EVENT, svc);
+        }
+        Ok(cleared_sessions)
     }
 
-    pub fn cache_get<T: serde::de::DeserializeOwned>(&self, service: Service, key: &str) -> Option<T> {
-        let scoped = self.service_cache_key(service, key)?;
-        self.cache.get(&scoped)
-    }
-
-    pub fn cache_put<T: Serialize>(&self, service: Service, key: &str, value: &T) {
-        if let Some(scoped) = self.service_cache_key(service, key) {
-            self.cache.put(&scoped, value);
-        }
-    }
-
-    fn secrets(&self) -> Result<HashMap<String, String>> {
-        if let Some(secrets) = &self.inner.read().unwrap().secrets {
-            return Ok(secrets.clone());
+    fn ensure_secrets_loaded(&self) -> Result<()> {
+        if self.inner.read().unwrap().secrets.is_some() {
+            return Ok(());
         }
         let loaded = self.store.load()?;
         let mut inner = self.inner.write().unwrap();
-        Ok(inner.secrets.get_or_insert(loaded).clone())
+        if inner.secrets.is_none() {
+            inner.secrets = Some(loaded);
+        }
+        Ok(())
+    }
+
+    /// 捕获当前时刻指定连接器的缓存分区身份（基于同一快照下的 `base_url` 与 `token`）。
+    pub fn cache_scope(&self, service: Service) -> CacheScope {
+        if self.ensure_secrets_loaded().is_err() {
+            return CacheScope(None);
+        }
+        let inner = self.inner.read().unwrap();
+        let base = inner.config.endpoint(service).base_url.as_str();
+        if base.is_empty() {
+            return CacheScope(None);
+        }
+        let token = secrets::env_secret(service, Secret::Token).or_else(|| {
+            inner
+                .secrets
+                .as_ref()
+                .and_then(|s| s.get(&secrets::key(service, Secret::Token)).cloned())
+        });
+        let Some(token) = token.filter(|t| !t.is_empty()) else {
+            return CacheScope(None);
+        };
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (base, token.as_str()).hash(&mut hasher);
+        CacheScope(Some(format!("{}:{:016x}", service.key(), hasher.finish())))
+    }
+
+    pub fn cache_get<T: serde::de::DeserializeOwned>(&self, service: Service, key: &str) -> Option<T> {
+        self.cache_scope(service).get(&self.cache, key)
+    }
+
+    pub fn cache_put<T: Serialize>(&self, service: Service, key: &str, value: &T) {
+        self.cache_scope(service).put(&self.cache, key, value);
+    }
+
+    fn secrets(&self) -> Result<HashMap<String, String>> {
+        self.ensure_secrets_loaded()?;
+        Ok(self.inner.read().unwrap().secrets.clone().unwrap_or_default())
     }
 
     fn update_secrets(&self, change: impl FnOnce(&mut HashMap<String, String>) -> bool) -> Result<bool> {
@@ -262,31 +352,99 @@ impl AppContext {
     }
 
     pub fn replace_web_session(&self, service: Service, previous: &str, next: Option<&str>) -> Result<()> {
+        let current_base = self.config().endpoint(service).base_url.clone();
+        self.replace_web_session_for_base(service, &current_base, previous, next)
+    }
+
+    /// 仅当目标服务的实例地址仍等于 `expected_base` 且当前会话仍为 `previous` 时，原子写回或清除会话。
+    pub fn replace_web_session_for_base(
+        &self,
+        service: Service,
+        expected_base: &str,
+        previous: &str,
+        next: Option<&str>,
+    ) -> Result<()> {
         let key = secrets::key(service, Secret::Session);
-        let changed = self.update_secrets(|secrets| {
-            if secrets.get(&key).map(String::as_str) != Some(previous) {
-                return false;
-            }
-            if let Some(cookie) = next {
-                secrets.insert(key, cookie.to_string());
-            } else {
-                secrets.remove(&key);
-            }
-            true
-        })?;
-        if changed && next.is_none() {
+        let mut inner = self.inner.write().unwrap();
+        if inner.config.endpoint(service).base_url != expected_base {
+            return Ok(());
+        }
+        let mut secrets = match &inner.secrets {
+            Some(s) => s.clone(),
+            None => self.store.load()?,
+        };
+        if secrets.get(&key).map(String::as_str) != Some(previous) {
+            inner.secrets = Some(secrets);
+            return Ok(());
+        }
+        if let Some(cookie) = next {
+            secrets.insert(key, cookie.to_string());
+        } else {
+            secrets.remove(&key);
+        }
+        self.store.save(&secrets)?;
+        inner.secrets = Some(secrets);
+        drop(inner);
+        if next.is_none() {
             self.emit(SESSION_EVENT, &service);
         }
         Ok(())
     }
 
-    pub fn context(&self, service: Service) -> Result<ServiceContext> {
-        let token = self.secret(service, Secret::Token)?.ok_or(Error::MissingToken(service))?;
+    /// 仅当目标服务的实例地址仍等于 `expected_base` 时写入新捕获的网页会话（防过期登录窗口串写）。
+    pub fn set_web_session_for_base(&self, service: Service, expected_base: &str, cookie: &str) -> Result<bool> {
+        let mut inner = self.inner.write().unwrap();
+        if inner.config.endpoint(service).base_url != expected_base {
+            return Ok(false);
+        }
+        let mut secrets = match &inner.secrets {
+            Some(s) => s.clone(),
+            None => self.store.load()?,
+        };
+        secrets.insert(secrets::key(service, Secret::Session), cookie.to_string());
+        self.store.save(&secrets)?;
+        inner.secrets = Some(secrets);
+        Ok(true)
+    }
+
+    /// 在同一读锁快照内读取会话保活所需的 `(http, base_url, session_cookie)`。
+    pub fn session_probe_snapshot(&self, service: Service) -> Result<Option<(reqwest::Client, String, String)>> {
+        self.ensure_secrets_loaded()?;
         let inner = self.inner.read().unwrap();
+        let base = inner.config.endpoint(service).base_url.clone();
+        if base.is_empty() {
+            return Ok(None);
+        }
+        let cookie = inner
+            .secrets
+            .as_ref()
+            .and_then(|s| s.get(&secrets::key(service, Secret::Session)).cloned());
+        Ok(cookie.map(|c| (inner.http.clone(), base, c)))
+    }
+
+    pub fn context(&self, service: Service) -> Result<ServiceContext> {
+        self.ensure_secrets_loaded()?;
+        let inner = self.inner.read().unwrap();
+        let base_url = inner.config.base_url(service)?.to_string();
+        let token = secrets::env_secret(service, Secret::Token)
+            .or_else(|| {
+                inner
+                    .secrets
+                    .as_ref()
+                    .and_then(|s| s.get(&secrets::key(service, Secret::Token)).cloned())
+            })
+            .filter(|t| !t.is_empty())
+            .ok_or(Error::MissingToken(service))?;
+        let session_cookie = inner
+            .secrets
+            .as_ref()
+            .and_then(|s| s.get(&secrets::key(service, Secret::Session)).cloned());
         Ok(ServiceContext {
             http: inner.http.clone(),
-            base_url: inner.config.base_url(service)?.to_string(),
+            transfer_http: inner.transfer_http.clone(),
+            base_url,
             token,
+            session_cookie,
         })
     }
 
@@ -363,7 +521,7 @@ impl AppContext {
         mut on_progress: impl FnMut(u64, u64),
     ) -> Result<(Vec<u8>, Option<String>)> {
         let ctx = self.context(service)?;
-        let transfer = self.transfer_http();
+        let transfer = ctx.transfer_http;
         if service == Service::Gitlab {
             let mut response = http::check(
                 transfer
@@ -397,15 +555,15 @@ impl AppContext {
             return Ok((buf, content_type));
         }
 
-        let cookie = self.secret(service, Secret::Session)?;
+        let cookie = ctx.session_cookie;
         let request = match &cookie {
             Some(cookie) => transfer.get(url).header(reqwest::header::COOKIE, cookie),
-            None => transfer.get(url).bearer_auth(ctx.token),
+            None => transfer.get(url).bearer_auth(&ctx.token),
         };
         let response = request.send().await?;
         if confirms_login_required(&response, &ctx.base_url) {
             if let Some(cookie) = cookie.as_deref() {
-                self.replace_web_session(service, cookie, None)?;
+                self.replace_web_session_for_base(service, &ctx.base_url, cookie, None)?;
             }
             return Err(Error::SessionRequired(service));
         }
@@ -413,7 +571,7 @@ impl AppContext {
         if let Some(cookie) = cookie.as_deref()
             && let Some(updated) = http::merge_set_cookies(cookie, &response)
         {
-            self.replace_web_session(service, cookie, Some(&updated))?;
+            self.replace_web_session_for_base(service, &ctx.base_url, cookie, Some(&updated))?;
         }
         let content_type = response
             .headers()
