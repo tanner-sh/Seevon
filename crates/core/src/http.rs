@@ -116,7 +116,12 @@ pub async fn check(response: Response) -> Result<Response> {
 
 fn error_text(body: &str) -> String {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
-        return truncate(body.trim(), 300);
+        // 网关、代理返回的 HTML 错误页对用户没有意义，只保留状态码
+        let trimmed = body.trim();
+        if trimmed.starts_with('<') {
+            return String::new();
+        }
+        return truncate(trimmed, 300);
     };
     let mut messages: Vec<String> = Vec::new();
     for item in json["errorMessages"].as_array().into_iter().flatten() {

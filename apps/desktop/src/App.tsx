@@ -33,6 +33,7 @@ import { DelegateTaskDialog } from "./pages/intelligence/DelegateTaskDialog";
 import { Toasts } from "./components/Toast";
 import { WebLoginNotice } from "./components/WebLoginNotice";
 import { FileDropLayer } from "./components/FileDropLayer";
+import { ToolbarSlotContext } from "./components/ToolbarSlot";
 import { NavProvider, PAGE_IDS, PageActiveContext, useNav, type NavTarget, type PageId } from "./state/nav";
 import { openLink } from "./lib/links";
 import { SettingsProvider, useSettings } from "./state/settings";
@@ -85,7 +86,12 @@ const ENTERPRISE_NAV: (NavEntry & { service: "jira" | "confluence" | "gitlab" })
   { id: "gitlab", label: "GitLab", icon: FolderGit2, service: "gitlab" },
 ];
 
+/** ⌘1…⌘9、⌘0 依次对应的页面；侧栏提示里的快捷键也由它生成。 */
 const SHORTCUT_ORDER: PageId[] = ["home", "todos", "notes", "kb", "tasks", "workflows", "agents", "artifacts", "jira", "wiki"];
+const shortcutKey = (id: PageId): string | undefined => {
+  const index = SHORTCUT_ORDER.indexOf(id);
+  return index < 0 ? undefined : index === 9 ? "0" : String(index + 1);
+};
 const SIDEBAR_HIDDEN_KEY = "seevon.sidebarHidden";
 
 export function App() {
@@ -111,6 +117,7 @@ function Shell() {
     }
   });
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const [quickTodo, setQuickTodo] = useState(false);
   const [quickTask, setQuickTask] = useState(false);
   const [issueCount, setIssueCount] = useState<number | null>(null);
@@ -190,7 +197,6 @@ function Shell() {
 
   const jiraReady = isReady("jira");
   const wikiReady = isReady("confluence");
-  const gitlabReady = isReady("gitlab");
   const configuredEnterprise = ENTERPRISE_NAV.filter((item) => isReady(item.service));
 
   const attention = useAttention();
@@ -232,7 +238,7 @@ function Shell() {
   const sidebarAction = sidebarHidden ? "显示侧边栏" : "隐藏侧边栏";
 
   return (
-    <div className="shell">
+    <div className={`shell${sidebarHidden ? " sidebar-hidden" : ""}`}>
       <header className="shell-toolbar" data-tauri-drag-region>
         <button
           type="button"
@@ -245,6 +251,7 @@ function Shell() {
         >
           {sidebarHidden ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
         </button>
+        <div className="toolbar-slot" ref={setToolbarSlot} />
         <WebLoginNotice />
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>
@@ -260,7 +267,7 @@ function Shell() {
               id="home"
               label="今天"
               icon={LayoutDashboard}
-              shortcut="1"
+              shortcut={shortcutKey("home")}
               active={current.page === "home"}
               count={counts.home || null}
               onClick={() => navigate({ page: "home" })}
@@ -269,11 +276,11 @@ function Shell() {
 
           <div className="nav-group">
             <div className="nav-group-label">工作空间</div>
-            {WORKSPACE_NAV.map((item, idx) => (
+            {WORKSPACE_NAV.map((item) => (
               <NavButton
                 key={item.id}
                 {...item}
-                shortcut={String(idx + 2)}
+                shortcut={shortcutKey(item.id)}
                 active={current.page === item.id}
                 count={counts[item.id] || null}
                 onClick={() => navigate({ page: item.id })}
@@ -283,11 +290,11 @@ function Shell() {
 
           <div className="nav-group">
             <div className="nav-group-label">智能工作</div>
-            {INTELLIGENCE_NAV.map((item, idx) => (
+            {INTELLIGENCE_NAV.map((item) => (
               <NavButton
                 key={item.id}
                 {...item}
-                shortcut={String(idx + 5)}
+                shortcut={shortcutKey(item.id)}
                 active={current.page === item.id}
                 count={counts[item.id] || null}
                 onClick={() => navigate({ page: item.id })}
@@ -304,6 +311,7 @@ function Shell() {
                   id={item.id}
                   label={item.label}
                   icon={item.icon}
+                  shortcut={shortcutKey(item.id)}
                   active={current.page === item.id}
                   count={counts[item.id] || null}
                   alert={item.id === "jira" && overdue > 0 ? `${overdue} 个问题已逾期或今天到期` : undefined}
@@ -325,6 +333,7 @@ function Shell() {
       </nav>
 
       <div className="main">
+        <ToolbarSlotContext.Provider value={toolbarSlot}>
         <main className="content">
           {kept.map((id) => {
             const Page = KEEP_ALIVE[id]!;
@@ -350,6 +359,7 @@ function Shell() {
             </ErrorBoundary>
           )}
         </main>
+        </ToolbarSlotContext.Provider>
       </div>
       {paletteOpen && (
         <CommandPalette
@@ -362,8 +372,6 @@ function Shell() {
       {quickTask && <DelegateTaskDialog onClose={() => setQuickTask(false)} />}
       <FileDropLayer />
       <Toasts />
-      {/* 避免未读变量警告 */}
-      <span hidden data-gitlab={gitlabReady ? "1" : "0"} />
     </div>
   );
 }

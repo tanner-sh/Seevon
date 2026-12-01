@@ -35,18 +35,25 @@ pub fn error_code_str(err: &Error) -> &'static str {
 }
 
 pub fn print_error(err: &Error, json_mode: bool) {
+    let detail = err.diagnostic();
+    let has_detail = detail != err.to_string();
     if json_mode {
-        let payload = json!({
-            "ok": false,
-            "error": {
-                "code": error_code_str(err),
-                "message": err.to_string(),
-                "exitCode": exit_code_for(err)
-            }
+        let mut error = json!({
+            "code": error_code_str(err),
+            "message": err.to_string(),
+            "exitCode": exit_code_for(err)
         });
+        // 网络、HTTP 错误附带底层原因，便于脚本与 Agent 排查
+        if has_detail {
+            error["detail"] = json!(detail);
+        }
+        let payload = json!({ "ok": false, "error": error });
         eprintln!("{}", serde_json::to_string_pretty(&payload).unwrap_or_else(|_| err.to_string()));
     } else {
         eprintln!("错误：{}", err);
+        if has_detail && std::env::var_os("SEEVON_DEBUG").is_some() {
+            eprintln!("详情：{detail}");
+        }
     }
 }
 

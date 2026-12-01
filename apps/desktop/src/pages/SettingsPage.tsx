@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
 import { BookOpen, CircleDot, FolderGit2, Globe, NotebookPen, type LucideProps } from "lucide-react";
 import { api, errorMessage, type ConnectionInfo, type Service, type Settings, type WebAccess } from "../api";
 import { useSettings } from "../state/settings";
@@ -6,6 +6,7 @@ import { WorkspaceSettingsCard } from "./workspace/WorkspaceSettingsCard";
 import { JiraToolsSettingsCard } from "./jira/JiraToolsSettingsCard";
 import { WikiToolsSettingsCard } from "./wiki/WikiToolsSettingsCard";
 import { CliMcpSettingsCard } from "./intelligence/CliMcpSettingsCard";
+import { ErrorBox } from "../components/common";
 
 type TestState =
   | { status: "idle" }
@@ -23,6 +24,8 @@ const SERVICE_META: Record<Service, { kind: string; placeholder: string; icon: C
 
 export function SettingsPage() {
   const { settings, setSettings, webAccess, refreshSessions } = useSettings();
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const clickedRef = useRef<string | null>(null);
   const [proxy, setProxy] = useState("");
   const [baseUrls, setBaseUrls] = useState<Partial<Record<Service, string>>>({});
   const [tokens, setTokens] = useState<Partial<Record<Service, string>>>({});
@@ -113,9 +116,11 @@ export function SettingsPage() {
     ...(settings?.services ?? []).map((s) => ({ id: `settings-${s.service}`, group: "连接", label: s.label })),
     { id: "settings-weekly", group: "连接", label: "周报" },
   ];
+  const sectionKey = sections.map((s) => s.id).join(",");
+  const [activeSection, setActiveSection] = useScrollSpy(layoutRef, sectionKey, clickedRef, settings !== null);
 
   if (!settings) {
-    return <section className="page">{notice ? <p className="notice error">{notice.text}</p> : <p className="muted">加载中…</p>}</section>;
+    return <section className="page">{notice ? <ErrorBox message={notice.text} /> : <p className="muted">加载中…</p>}</section>;
   }
 
   return (
@@ -129,12 +134,20 @@ export function SettingsPage() {
 
       {notice && <p className={`notice ${notice.kind}`}>{notice.text}</p>}
 
-      <div className="settings-layout">
-        <nav className="settings-nav">
+      <div className="settings-layout" ref={layoutRef}>
+        <nav className="settings-nav" aria-label="设置分区">
           {sections.map((sec, i) => (
             <div key={sec.id}>
               {(i === 0 || sec.group !== sections[i - 1].group) && <div className="settings-nav-group">{sec.group}</div>}
-              <button className="settings-nav-item" onClick={() => document.getElementById(sec.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              <button
+                className={`settings-nav-item${activeSection === sec.id ? " active" : ""}`}
+                aria-current={activeSection === sec.id ? "true" : undefined}
+                onClick={() => {
+                  clickedRef.current = sec.id;
+                  setActiveSection(sec.id);
+                  document.getElementById(sec.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+              >
                 {sec.label}
               </button>
             </div>
@@ -337,4 +350,54 @@ function TestResult({ state }: { state: TestState }) {
         </span>
       );
   }
+}
+
+/** 设置目录跟随滚动高亮：取顶部已经滚过的最后一个分区；滚到底时取最后一个。点击目录后的平滑滚动期间保持点击的分区。 */
+function useScrollSpy(
+  layoutRef: RefObject<HTMLDivElement | null>,
+  sectionKey: string,
+  clickedRef: RefObject<string | null>,
+  ready: boolean,
+): [string | null, (id: string) => void] {
+  const [active, setActive] = useState<string | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    const scroller = layoutRef.current?.closest(".content");
+    if (!scroller) return;
+    const ids = sectionKey.split(",");
+    let frame = 0;
+    let settle = 0;
+    const compute = () => {
+      frame = 0;
+      const line = scroller.getBoundingClientRect().top + 96;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+      let current = ids[0];
+      if (atBottom) current = ids[ids.length - 1];
+      else
+        for (const id of ids) {
+          const el = document.getElementById(id);
+          if (el && el.getBoundingClientRect().top <= line) current = id;
+        }
+      setActive(current);
+    };
+    const onScroll = () => {
+      if (clickedRef.current) {
+        // 点击目录引起的滚动：停下后只清除标记，不改高亮
+        window.clearTimeout(settle);
+        settle = window.setTimeout(() => {
+          clickedRef.current = null;
+        }, 160);
+        return;
+      }
+      if (!frame) frame = requestAnimationFrame(compute);
+    };
+    compute();
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+      window.clearTimeout(settle);
+    };
+  }, [layoutRef, sectionKey, clickedRef, ready]);
+  return [active, setActive];
 }

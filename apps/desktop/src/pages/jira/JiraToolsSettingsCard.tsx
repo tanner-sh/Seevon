@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { BellRing, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, type FieldInfo, type JiraToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
+import { ErrorBox, SwitchRow } from "../../components/common";
 import { checkReminders, useReminders } from "../../lib/reminders";
 import { useIndexStatus } from "./IndexStatus";
 import { ManageTemplatesDialog } from "./templates";
@@ -58,7 +59,7 @@ export function JiraToolsSettingsCard() {
     }
   };
 
-  if (!settings) return error ? <p className="notice error">{error}</p> : null;
+  if (!settings) return error ? <ErrorBox message={error} /> : null;
   const custom = settings.indexJql !== "" || jqlDraft !== "";
 
   return (
@@ -72,10 +73,13 @@ export function JiraToolsSettingsCard() {
           <p className="muted small">把问题的概要、描述和评论同步到本机，搜索即时出结果、可以离线使用，相似问题也会显示别人的处理过程。只读取 Jira，不做任何修改。</p>
         </div>
       </div>
-      <label className="checkbox">
-        <input type="checkbox" checked={settings.indexEnabled} disabled={busy} onChange={(e) => update({ indexEnabled: e.target.checked })} />
-        启用本机问题库（每 10 分钟同步一次有变化的问题）
-      </label>
+      <SwitchRow
+        title="启用本机问题库"
+        description="每 10 分钟同步一次有变化的问题"
+        checked={settings.indexEnabled}
+        disabled={busy}
+        onChange={(checked) => void update({ indexEnabled: checked })}
+      />
       {settings.indexEnabled && (
         <>
           <div className="field">
@@ -183,10 +187,13 @@ export function JiraToolsSettingsCard() {
             ))}
           </select>
         </label>
-        <label className="checkbox">
-          <input type="checkbox" checked={settings.remind} disabled={busy} onChange={(e) => update({ remind: e.target.checked })} />
-          发送系统通知（逾期、今天到期的问题，每天一次；当天新出现的再单独通知）
-        </label>
+        <SwitchRow
+          title="发送系统通知"
+          description="逾期和今天到期的问题每天提醒一次；当天新出现的再单独通知"
+          checked={settings.remind}
+          disabled={busy}
+          onChange={(checked) => void update({ remind: checked })}
+        />
       </div>
 
       <div className="card-section">
@@ -200,7 +207,7 @@ export function JiraToolsSettingsCard() {
           </button>
         </div>
       </div>
-      {error && <p className="notice error">{error}</p>}
+      {error && <ErrorBox message={error} />}
       {managing && <ManageTemplatesDialog onClose={() => setManaging(false)} />}
     </div>
   );

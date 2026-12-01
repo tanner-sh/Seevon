@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, KeyRound, Loader2, PlugZap, RotateCw, X } from "lucide-react";
-import { api, type JiraStatus, type Service } from "../api";
+import { AlertCircle, Check, Copy, KeyRound, Loader2, PlugZap, RotateCw, WifiOff, X } from "lucide-react";
+import { api, isNetworkError, type JiraStatus, type Service } from "../api";
 import { assetUrl, systemPath } from "../lib/asset";
 import { useSettings } from "../state/settings";
 
@@ -93,9 +93,59 @@ export function Skeleton({ lines = 4, height = 14 }: { lines?: number; height?: 
   );
 }
 
-export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
+/** 网络恢复的检测间隔：断网时自动重试，不需要用户反复点。 */
+const NETWORK_RETRY_MS = 20_000;
+
+/** 网络不可用期间自动重试：窗口重新获得焦点、系统报告联网，以及每隔一段时间各试一次。 */
+export function useNetworkRetry(active: boolean, retry: (() => void) | undefined) {
+  const retryRef = useRef(retry);
+  retryRef.current = retry;
+  useEffect(() => {
+    if (!active) return;
+    const run = () => retryRef.current?.();
+    const onVisible = () => document.visibilityState === "visible" && run();
+    const timer = window.setInterval(run, NETWORK_RETRY_MS);
+    window.addEventListener("online", run);
+    window.addEventListener("focus", run);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("online", run);
+      window.removeEventListener("focus", run);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [active]);
+}
+
+/**
+ * 错误提示。网络不可用时改用不打扰的灰色样式并自动重试（见 useNetworkRetry）；
+ * 其他错误（权限、校验、服务器拒绝）保持红色。
+ */
+export function ErrorBox({ message, onRetry, compact }: { message: string; onRetry?: () => void; compact?: boolean }) {
+  const network = isNetworkError(message);
+  const autoRetry = network && Boolean(onRetry);
+  useNetworkRetry(autoRetry, onRetry);
+
+  if (network) {
+    return (
+      <div className={`notice offline${compact ? " small" : ""}`} role="status">
+        <WifiOff size={15} />
+        <span className="grow">
+          {message}
+          {autoRetry && <span className="offline-hint">网络恢复后会自动重新加载</span>}
+        </span>
+        {onRetry && (
+          <button className="btn subtle small-btn" onClick={onRetry}>
+            <RotateCw size={13} />
+            重试
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="notice error">
+    <div className={`notice error${compact ? " small" : ""}`} role="alert">
       <AlertCircle size={15} />
       <span className="grow">{message}</span>
       {onRetry && (
@@ -104,6 +154,45 @@ export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () =
           重试
         </button>
       )}
+    </div>
+  );
+}
+
+/** 设置行：左侧标题与说明，右侧开关。用于“立即生效”的布尔设置；表单和列表中的多选仍用复选框。 */
+export function SwitchRow({ title, description, checked, disabled, onChange }: { title: ReactNode; description?: ReactNode; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label className={`switch-row${disabled ? " disabled" : ""}`}>
+      <span className="switch-row-text">
+        <span className="switch-row-title">{title}</span>
+        {description && <span className="muted small">{description}</span>}
+      </span>
+      <input type="checkbox" role="switch" className="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
+/** 只读的命令或配置片段：等宽字体、保留换行，右上角复制。 */
+export function CodeSnippet({ label, code }: { label?: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current);
+  }, []);
+  const copy = async () => {
+    await navigator.clipboard.writeText(code);
+    setCopied(true);
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1600);
+  };
+  return (
+    <div className="code-snippet">
+      {label && <div className="code-snippet-label">{label}</div>}
+      <pre>
+        <code>{code}</code>
+      </pre>
+      <button type="button" className="code-snippet-copy" onClick={() => void copy()} title={copied ? "已复制" : "复制"} aria-label={copied ? "已复制" : "复制"}>
+        {copied ? <Check size={13} /> : <Copy size={13} />}
+      </button>
     </div>
   );
 }

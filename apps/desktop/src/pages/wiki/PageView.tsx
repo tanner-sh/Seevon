@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, CircleDot, FilePlus2, FileText, History, MoreHorizontal, Paperclip, Pencil, RefreshCw, Star, Upload } from "lucide-react";
+import { ChevronRight, CircleDot, FilePlus2, FileText, History, MoreHorizontal, Paperclip, Pencil, RefreshCw, Star, Upload, WifiOff } from "lucide-react";
 import { api, errorMessage, WIKI_PAGE_CHANGED_EVENT, type Attachment, type IssueSummary, type WikiNode, type WikiPageDetail } from "../../api";
 import { useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
 import { FILE_DROP_EVENT } from "../../components/FileDropLayer";
 import type { MenuInput } from "../../components/ContextMenu";
 import { attachmentMenu, openAttachmentPreview } from "../../components/AttachmentViewer";
 import { contributeMenu, useMenus } from "../../components/MenuHost";
-import { ErrorBox, Skeleton, StatusPill, WebLoginHint } from "../../components/common";
+import { ErrorBox, Skeleton, StatusPill, useNetworkRetry, WebLoginHint } from "../../components/common";
 import { RichHtml } from "../../components/RichHtml";
 import { toast } from "../../components/Toast";
 import { formatSize, formatTime } from "../../lib/format";
@@ -44,12 +44,13 @@ export function PageView(props: {
 
   // 只采用最近一次请求的结果：快速切换页面时，已离开的页面晚到的结果不能再把选中项改回去
   const requestId = useRef(0);
+  // 重试时保留当前的错误提示或离线内容，结果回来再替换，避免每次自动重试都闪一下骨架屏
   const load = useCallback(async () => {
     const current = ++requestId.current;
-    setError(null);
     try {
       const detail = await api.wikiPage(pageId);
       if (current !== requestId.current) return;
+      setError(null);
       setPage(detail);
       onLoaded(detail);
       refreshFavorite({ id: detail.id, title: detail.title, space: detail.spaceName });
@@ -59,11 +60,15 @@ export function PageView(props: {
   }, [pageId, onLoaded]);
 
   useEffect(() => {
+    setError(null);
     void load();
     return () => {
       requestId.current++;
     };
   }, [load]);
+
+  // 显示的是离线缓存时，网络恢复后自动换成最新内容
+  useNetworkRetry(Boolean(page?.offline) && !error, () => void load());
 
   useEffect(() => api.subscribe<string>(WIKI_PAGE_CHANGED_EVENT, (id) => {
     if (id === pageId) void load();
@@ -169,6 +174,12 @@ export function PageView(props: {
   return (
     <div className={`wiki-layout${toc.length >= TOC_MIN ? " with-toc" : ""}`} onContextMenu={(e) => contributeMenu(e, { label: "当前页面", items: pageActions })}>
       <div className="detail-body wiki-body">
+        {page.offline && (
+          <div className="offline-banner" role="status">
+            <WifiOff size={14} />
+            <span className="grow">暂时无法连接 Confluence，显示的是上次打开时的内容（只读）。网络恢复后会自动刷新。</span>
+          </div>
+        )}
         <header className="wiki-header">
           <div className="breadcrumbs muted small">
             <span>{page.spaceName}</span>

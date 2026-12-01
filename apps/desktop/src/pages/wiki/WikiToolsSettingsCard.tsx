@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Bell, CheckSquare, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, WIKI_INDEX_EVENT, type WikiIndexStatus, type WikiSpace, type WikiToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
+import { ErrorBox, SwitchRow } from "../../components/common";
 
 /** 本机 Wiki 库的状态，同步过程中随进度更新。 */
 function useWikiIndexStatus(): WikiIndexStatus | null {
@@ -63,7 +64,7 @@ export function WikiToolsSettingsCard() {
     }
   };
 
-  if (!settings) return error ? <p className="notice error">{error}</p> : null;
+  if (!settings) return error ? <ErrorBox message={error} /> : null;
   const allSpaces = settings.indexSpaces.length === 0;
   const toggleSpace = (key: string) => {
     const list = settings.indexSpaces.includes(key) ? settings.indexSpaces.filter((k) => k !== key) : [...settings.indexSpaces, key];
@@ -85,10 +86,13 @@ export function WikiToolsSettingsCard() {
           <p className="muted small">把页面的标题和正文同步到本机：搜索即时出结果、能搜到两个字的中文词；也用于在 Jira 问题中显示引用它的 Wiki 页面，以及找出分配给你的页面任务。只读取 Wiki，不做任何修改。</p>
         </div>
       </div>
-      <label className="checkbox">
-        <input type="checkbox" checked={settings.indexEnabled} disabled={busy} onChange={(e) => update({ indexEnabled: e.target.checked })} />
-        启用本机 Wiki 库（每 10 分钟同步一次有变化的页面）
-      </label>
+      <SwitchRow
+        title="启用本机 Wiki 库"
+        description="每 10 分钟同步一次有变化的页面"
+        checked={settings.indexEnabled}
+        disabled={busy}
+        onChange={(checked) => void update({ indexEnabled: checked })}
+      />
       {settings.indexEnabled && (
         <>
           <div className="field">
@@ -151,10 +155,7 @@ export function WikiToolsSettingsCard() {
             <p className="muted small">页面中 @你 的未完成任务自动加入待办；在待办中勾选完成时，同时勾选页面上的任务。需要启用本机 Wiki 库。</p>
           </div>
         </div>
-        <label className="checkbox">
-          <input type="checkbox" checked={settings.taskTodos} disabled={busy} onChange={(e) => update({ taskTodos: e.target.checked })} />
-          把分配给我的页面任务加入待办
-        </label>
+        <SwitchRow title="把分配给我的页面任务加入待办" checked={settings.taskTodos} disabled={busy} onChange={(checked) => void update({ taskTodos: checked })} />
       </div>
 
       <div className="card-section">
@@ -167,10 +168,7 @@ export function WikiToolsSettingsCard() {
             <p className="muted small">在“动态”中显示 Wiki 上的评论、提到、分享，以及你关注或创建的页面被别人修改。周报页面每天都有人改，不提示。</p>
           </div>
         </div>
-        <label className="checkbox">
-          <input type="checkbox" checked={settings.activity} disabled={busy} onChange={(e) => update({ activity: e.target.checked })} />
-          在动态中显示 Wiki
-        </label>
+        <SwitchRow title="在动态中显示 Wiki" checked={settings.activity} disabled={busy} onChange={(checked) => void update({ activity: checked })} />
         {settings.activity && (
           <label className="field">
             <span>不提示修改</span>
@@ -186,7 +184,7 @@ export function WikiToolsSettingsCard() {
           </label>
         )}
       </div>
-      {error && <p className="notice error">{error}</p>}
+      {error && <ErrorBox message={error} />}
     </div>
   );
 }

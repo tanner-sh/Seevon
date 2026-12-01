@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Bell, BookText, NotebookPen } from "lucide-react";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
+import { ToolbarPortal } from "../../components/ToolbarSlot";
 import { ActivityPage } from "../jira/ActivityPage";
 import { WeeklyPage } from "../weekly/WeeklyPage";
 import { WikiPage } from "./WikiPage";
@@ -24,23 +25,23 @@ export function WikiHubPage() {
   }, [current]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div className="hub-bar">
-        <div className="segmented">
-          <button className={tab === "browse" ? "active" : ""} onClick={() => setTab("browse")}>
+    <div className="hub-page">
+      <ToolbarPortal>
+        <div className="segmented toolbar-segmented" role="tablist" aria-label="Confluence">
+          <button role="tab" aria-selected={tab === "browse"} className={tab === "browse" ? "active" : ""} onClick={() => setTab("browse")}>
             <BookText size={13} /> 空间与文档
           </button>
-          <button className={tab === "weekly" ? "active" : ""} onClick={() => setTab("weekly")}>
+          <button role="tab" aria-selected={tab === "weekly"} className={tab === "weekly" ? "active" : ""} onClick={() => setTab("weekly")}>
             <NotebookPen size={13} /> 本周周报
           </button>
           {showActivity && (
-            <button className={tab === "activity" ? "active" : ""} onClick={() => setTab("activity")}>
+            <button role="tab" aria-selected={tab === "activity"} className={tab === "activity" ? "active" : ""} onClick={() => setTab("activity")}>
               <Bell size={13} /> 动态
             </button>
           )}
         </div>
-      </div>
-      <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+      </ToolbarPortal>
+      <div className="hub-body">
         {tab === "browse" && <WikiPage />}
         {tab === "weekly" && <WeeklyPage />}
         {tab === "activity" && <ActivityPage />}

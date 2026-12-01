@@ -33,40 +33,37 @@ export function WorkflowsPage() {
       {error && <ErrorBox message={error} onRetry={() => setAttempt((n) => n + 1)} />}
       {!templates && !error && <Skeleton lines={3} />}
       {templates?.length === 0 && <p className="empty">暂无工作流模板</p>}
-      <div className="home-grid">
-        {templates?.map((tpl) => (
-          <div key={tpl.id} className="card wide-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <div className="card-title">
-              <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <GitBranch size={16} />
-                {tpl.name}
-                <span className="pill small">v{tpl.version}</span>
-                <span className="muted small">{tpl.id}</span>
-              </h2>
-              <button className="btn primary" onClick={() => setLaunchId(tpl.id)}>
-                <Play size={14} /> 使用模板创建任务
-              </button>
-            </div>
-            <p className="muted small">{tpl.description}</p>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
-              {tpl.steps.map((step, i) => (
-                <div key={step.id} className="card" style={{ padding: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                    <b className="small">{i + 1}. {step.title}</b>
-                    {step.requiresApproval && (
-                      <span className="pill small" title="人工审批门禁" style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                        <ShieldCheck size={11} /> 审批
-                      </span>
-                    )}
-                  </div>
-                  <div className="muted small" style={{ marginTop: 4 }}>角色：{step.role}</div>
-                  <p className="muted small" style={{ marginTop: 4 }}>{step.description}</p>
-                </div>
-              ))}
-            </div>
+      {templates?.map((tpl) => (
+        <div key={tpl.id} className="card">
+          <div className="card-title">
+            <h2>
+              <GitBranch size={16} />
+              {tpl.name}
+              <span className="pill small">v{tpl.version}</span>
+            </h2>
+            <button className="btn primary" onClick={() => setLaunchId(tpl.id)}>
+              <Play size={14} /> 使用模板创建任务
+            </button>
           </div>
-        ))}
-      </div>
+          <p className="card-note">{tpl.description}</p>
+          <div className="workflow-steps">
+            {tpl.steps.map((step, i) => (
+              <div key={step.id} className="workflow-step">
+                <div className="workflow-step-head">
+                  <b className="small">{i + 1}. {step.title}</b>
+                  {step.requiresApproval && (
+                    <span className="tone-chip warn" title="此步骤需要人工审批">
+                      <ShieldCheck size={11} /> 审批
+                    </span>
+                  )}
+                </div>
+                <div className="muted small">角色：{step.role}</div>
+                <p className="muted small">{step.description}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
 
       {launchId && <DelegateTaskDialog seed={{ workflowId: launchId }} onClose={() => setLaunchId(null)} />}
     </section>

@@ -9,6 +9,7 @@ import { useNav } from "../../state/nav";
 import { backlinkTarget } from "../workspace/Backlinks";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
 import { STATUS_LABEL, TASK_QUEUE_HINT } from "./taskPresentation";
+import { TaskStatusPill } from "./TaskStatusPill";
 
 const FINISHED = new Set<Task["status"]>(["DELIVERED", "FAILED", "CANCELLED"]);
 const LINK_LABEL: Record<string, string> = { todo: "待办", doc: "文档", jira: "Jira", gitlab: "GitLab", task: "自主任务" };
@@ -136,7 +137,7 @@ export function TasksPage() {
         </div>
 
         {error && <ErrorBox message={error} onRetry={load} />}
-        {!tasks && !error && <div style={{ padding: 14 }}><Skeleton lines={5} /></div>}
+        {!tasks && !error && <div className="list-skeleton"><Skeleton lines={5} /></div>}
 
         <ul className="doc-list">
           {visible.map((t) => (
@@ -145,7 +146,7 @@ export function TasksPage() {
                 <span className="doc-item-title">
                   <Sparkles size={13} className="muted" />
                   <span className="ellipsis grow">{t.title}</span>
-                  <span className="pill small">{STATUS_LABEL[t.status]}</span>
+                  <TaskStatusPill status={t.status} small />
                 </span>
                 <span className="doc-item-excerpt muted small">{t.objective}</span>
                 <span className="muted small">
@@ -164,10 +165,10 @@ export function TasksPage() {
 
       <section className="detail-pane">
         {!selected ? (
-          <div className="detail-body empty-center" style={{ padding: 40, textAlign: "center" }}>
+          <div className="detail-body empty-center task-empty">
             <Sparkles size={28} className="muted" />
             <h2>自主任务工作台</h2>
-            <p className="muted small" style={{ maxWidth: 420, margin: "8px auto 16px" }}>
+            <p className="muted small">
               可以直接创建任务并保存草稿。{TASK_QUEUE_HINT}
             </p>
             <button className="btn primary" onClick={() => setEditor({})}>
@@ -175,12 +176,12 @@ export function TasksPage() {
             </button>
           </div>
         ) : (
-          <div className="detail-body" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div className="detail-body task-detail">
             <header className="page-header task-header">
               <div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div className="task-title-row">
                   <h1>{selected.title}</h1>
-                  <span className="pill">{STATUS_LABEL[selected.status]}</span>
+                  <TaskStatusPill status={selected.status} />
                   <span className="muted small">rev.{selected.revision}</span>
                 </div>
                 <p className="muted small">
@@ -213,13 +214,13 @@ export function TasksPage() {
 
             <div className="card">
               <h3>任务目标</h3>
-              <p style={{ whiteSpace: "pre-wrap", marginTop: 6 }}>{selected.objective}</p>
+              <p className="pre-wrap">{selected.objective}</p>
             </div>
 
-            <div className="card" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            <div className="card task-policy-grid">
               <div>
                 <h3>审批与交付策略</h3>
-                <ul className="muted small" style={{ marginTop: 6, paddingLeft: 18 }}>
+                <ul className="muted small task-bullets">
                   <li>方案审批：{selected.spec.approval.planRequired ? "必须人工审批" : "按项目默认策略"}</li>
                   <li>交付审批：{selected.spec.approval.deliveryRequired ? "必须人工确认（禁止自动合并保护分支）" : "自动交付"}</li>
                   <li>期望交付物：{selected.spec.deliverables.join("、") || "执行摘要"}</li>
@@ -227,8 +228,8 @@ export function TasksPage() {
               </div>
               <div>
                 <h3>执行边界</h3>
-                <ul className="muted small" style={{ marginTop: 6, paddingLeft: 18 }}>
-                  <li>工作区：{selected.spec.execution.workspacePath || "待 M2 本地 Agent Gateway 绑定"}</li>
+                <ul className="muted small task-bullets">
+                  <li>工作区：{selected.spec.execution.workspacePath || "尚未绑定（自动执行启用后可选择本机目录）"}</li>
                   <li>最大并行节点：{selected.spec.execution.maxParallelNodes} · 最大修复尝试：{selected.spec.execution.maxRepairAttempts}</li>
                   <li>超时上限：{Math.round(selected.spec.execution.maxDurationSeconds / 60)} 分钟</li>
                 </ul>
@@ -238,7 +239,7 @@ export function TasksPage() {
             {selected.spec.acceptanceCriteria.length > 0 && (
               <div className="card">
                 <h3>验收标准</h3>
-                <ul style={{ marginTop: 6, paddingLeft: 18 }}>
+                <ul className="task-bullets">
                   {selected.spec.acceptanceCriteria.map((c, idx) => (
                     <li key={idx}>{c}</li>
                   ))}
@@ -250,7 +251,7 @@ export function TasksPage() {
             {links.length > 0 && (
               <div className="card">
                 <h3>关联工作对象</h3>
-                <ul className="links" style={{ marginTop: 6 }}>
+                <ul className="links">
                   {links.map((l) => {
                     const isSource = l.sourceType === "task" && l.sourceId === selected.id;
                     const peerType = isSource ? l.targetType : l.sourceType;

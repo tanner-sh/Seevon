@@ -1093,6 +1093,8 @@ export interface WikiPageDetail {
   html: string;
   url: string;
   canEdit: boolean;
+  /** 网络不可用时为 true：内容来自本机缓存的上次打开结果，只读。 */
+  offline?: boolean;
 }
 
 export interface WikiRecent {

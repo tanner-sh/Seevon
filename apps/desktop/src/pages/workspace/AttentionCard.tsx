@@ -13,7 +13,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, errorMessage, type AttentionItem, type Todo } from "../../api";
-import { Skeleton } from "../../components/common";
+import { ErrorBox, Skeleton } from "../../components/common";
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { formatTime } from "../../lib/format";
 import {
@@ -102,17 +102,8 @@ export function AttentionCard() {
 
   const items = view?.items ?? [];
 
-  if (view && items.length === 0 && view.notes.length === 0 && !error) {
-    return (
-      <div className="attention-calm wide-card" title="待审批或待澄清的自主任务、逾期待办及企业系统待办提醒会实时出现在这里">
-        <CheckCircle2 size={15} />
-        当前没有需要立即关注的事项
-        <button className="btn subtle icon" title="刷新" onClick={refresh} disabled={loading}>
-          <RefreshCw size={13} className={loading ? "spin" : ""} />
-        </button>
-      </div>
-    );
-  }
+  // 没有需要关注的事项时不占卡片位置，由今天页页眉的状态标签提示（见 AttentionCalm）
+  if (view && items.length === 0 && view.notes.length === 0 && !error) return null;
 
   return (
     <div className="card home-card wide-card attention">
@@ -124,7 +115,7 @@ export function AttentionCard() {
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
       </div>
-      {error && <p className="notice error small">{error}</p>}
+      {error && <ErrorBox message={error} compact />}
       {view?.notes.map((n) => (
         <p key={n} className="notice warn small">
           {n}
@@ -174,6 +165,35 @@ export function AttentionCard() {
       )}
       {contextMenu.menu}
     </div>
+  );
+}
+
+/** 今天页页眉的状态标签：没有需要关注的事项时显示，点击刷新。有事项、出错或尚未加载时不显示。 */
+export function AttentionCalm() {
+  const view = useAttention();
+  const [loading, setLoading] = useState(false);
+  if (!view || view.items.length > 0 || view.notes.length > 0) return null;
+  const refresh = async () => {
+    setLoading(true);
+    try {
+      await refreshAttention();
+    } catch {
+      // 刷新失败时由“需要关注”卡片显示错误
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <button
+      type="button"
+      className="calm-pill"
+      onClick={() => void refresh()}
+      disabled={loading}
+      title="待审批或待澄清的自主任务、逾期待办和企业系统提醒会实时出现在这里。点击刷新"
+    >
+      {loading ? <RefreshCw size={12} className="spin" /> : <CheckCircle2 size={12} />}
+      没有需要关注的事项
+    </button>
   );
 }
 

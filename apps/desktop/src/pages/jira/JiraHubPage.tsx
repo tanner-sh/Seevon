@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { BarChart3, Bell, CircleDot } from "lucide-react";
 import { useActivityFeed } from "../../lib/activity";
+import { ToolbarPortal } from "../../components/ToolbarSlot";
 import { useNav } from "../../state/nav";
 import { ActivityPage } from "./ActivityPage";
 import { JiraPage } from "./JiraPage";
@@ -21,21 +22,21 @@ export function JiraHubPage() {
   }, [current]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div className="hub-bar">
-        <div className="segmented">
-          <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>
+    <div className="hub-page">
+      <ToolbarPortal>
+        <div className="segmented toolbar-segmented" role="tablist" aria-label="Jira">
+          <button role="tab" aria-selected={tab === "issues"} className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>
             <CircleDot size={13} /> 问题列表
           </button>
-          <button className={tab === "activity" ? "active" : ""} onClick={() => setTab("activity")}>
+          <button role="tab" aria-selected={tab === "activity"} className={tab === "activity" ? "active" : ""} onClick={() => setTab("activity")}>
             <Bell size={13} /> 动态 {activity && activity.unread > 0 && <span className="seg-count">{activity.unread}</span>}
           </button>
-          <button className={tab === "stats" ? "active" : ""} onClick={() => setTab("stats")}>
+          <button role="tab" aria-selected={tab === "stats"} className={tab === "stats" ? "active" : ""} onClick={() => setTab("stats")}>
             <BarChart3 size={13} /> 统计
           </button>
         </div>
-      </div>
-      <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+      </ToolbarPortal>
+      <div className="hub-body">
         {tab === "issues" && <JiraPage />}
         {tab === "activity" && <ActivityPage />}
         {tab === "stats" && <StatsPage />}

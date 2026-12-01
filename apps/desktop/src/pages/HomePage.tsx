@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, CheckCircle2, Clock3, Plug, Plus, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type Project, type Task, type WeeklyView, type WikiRecent } from "../api";
-import { Skeleton, StatusPill, SysImg } from "../components/common";
+import { ErrorBox, Skeleton, StatusPill, SysImg } from "../components/common";
 import { formatTime } from "../lib/format";
 import { matchesMyUnresolvedIssue, removeIssueFromResult, updateIssueInResult, useJiraIssueChange } from "../lib/jiraChanges";
 import { reminderLabel, useReminders } from "../lib/reminders";
@@ -12,12 +12,12 @@ import { detailWindowMenuItem, useDetailRowOpen } from "../components/DetailWind
 import { useMenus } from "../components/MenuHost";
 import { useIssueMenu } from "./jira/issueMenu";
 import { MY_UNRESOLVED_JQL } from "./jira/jql";
-import { AttentionCard } from "./workspace/AttentionCard";
+import { AttentionCalm, AttentionCard } from "./workspace/AttentionCard";
 import { TodayTodos } from "./workspace/TodayTodos";
 import { today } from "../lib/workspace";
 import { clock, eventTarget, reportText, ReportDialog, timeline, WORK_ICONS } from "./workspace/WorkLog";
 import { DelegateTaskDialog } from "./intelligence/DelegateTaskDialog";
-import { STATUS_LABEL } from "./intelligence/taskPresentation";
+import { TaskStatusPill } from "./intelligence/TaskStatusPill";
 
 type Loadable<T> = { status: "loading" } | { status: "ok"; data: T } | { status: "error"; message: string } | { status: "off" };
 
@@ -98,9 +98,12 @@ export function HomePage() {
       <header className="page-header">
         <div>
           <h1>{greeting}</h1>
-          <p className="muted small">
-            {now.getMonth() + 1} 月 {now.getDate()} 日 · 星期{"日一二三四五六"[now.getDay()]}
-          </p>
+          <div className="home-subtitle">
+            <span className="muted small">
+              {now.getMonth() + 1} 月 {now.getDate()} 日 · 星期{"日一二三四五六"[now.getDay()]}
+            </span>
+            <AttentionCalm />
+          </div>
         </div>
         <div className="row-actions">
           <button className="btn primary" onClick={() => setCreatingTask(true)}>
@@ -136,7 +139,7 @@ export function HomePage() {
                   <button className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
                     <Sparkles size={13} className="muted" />
                     <span className="ellipsis grow">{t.title}</span>
-                    <span className="pill small">{STATUS_LABEL[t.status]}</span>
+                    <TaskStatusPill status={t.status} small />
                     <span className="muted small nowrap">{formatTime(new Date(t.updatedAt).toISOString())}</span>
                   </button>
                 </li>
@@ -209,7 +212,7 @@ export function HomePage() {
         )}
 
         {wikiReady && (
-          <div className="card home-card">
+          <div className="card home-card quiet-card">
             <div className="card-title">
               <h2>最近查看的 Confluence</h2>
               <button className="btn subtle" onClick={() => navigate({ page: "wiki" })}>
@@ -240,7 +243,7 @@ export function HomePage() {
         )}
 
         {gitlabReady && (
-          <div className="card home-card">
+          <div className="card home-card quiet-card">
             <div className="card-title">
               <h2>最近活跃的项目</h2>
               <button className="btn subtle" onClick={() => navigate({ page: "gitlab" })}>
@@ -267,13 +270,11 @@ export function HomePage() {
         )}
 
         {!anyEnterpriseReady && (
-          <div className="card home-card wide-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <Plug size={16} className="muted" />
-              <span className="muted small">
-                个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。
-              </span>
-            </div>
+          <div className="card home-card wide-card connect-card">
+            <Plug size={16} className="muted" />
+            <span className="muted small grow">
+              个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。
+            </span>
             <button className="btn" onClick={() => navigate({ page: "settings" })}>
               连接企业系统
             </button>
@@ -306,7 +307,7 @@ function WorkLogCard() {
         </span>
       </div>
       {log.status === "loading" && <Skeleton lines={3} />}
-      {log.status === "error" && <p className="notice error">{log.message}</p>}
+      {log.status === "error" && <ErrorBox message={log.message} />}
       {log.status === "ok" &&
         (log.data.events.length === 0 ? (
           <p className="muted small">今天还没有记录。完成的待办，以及已连接系统的 Jira 流转、代码推送与 Confluence 编辑会自动汇总在这里。</p>
@@ -358,7 +359,7 @@ function CardBody<T>({ state, offLabel, onSettings, children }: { state: Loadabl
     case "loading":
       return <Skeleton lines={3} />;
     case "error":
-      return <p className="notice error">{state.message}</p>;
+      return <ErrorBox message={state.message} />;
     case "off":
       return (
         <p className="muted">

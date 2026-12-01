@@ -30,7 +30,7 @@ pub struct PageNode {
     pub has_children: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageDetail {
     pub id: String,
@@ -51,6 +51,9 @@ pub struct PageDetail {
     pub html: String,
     pub url: String,
     pub can_edit: bool,
+    /// 网络不可用时返回的是本机缓存的上次内容（只读，不保证最新）。
+    #[serde(default)]
+    pub offline: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -335,6 +338,7 @@ impl ConfluenceClient {
             html: text(&raw["body"]["view"]["value"]),
             url: self.page_url(id),
             can_edit,
+            offline: false,
         })
     }
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { BookText, CheckSquare, ChevronDown, ChevronRight, CircleDot, ClipboardList, Copy, FileText, GitBranch, RefreshCw } from "lucide-react";
 import { api, errorMessage, type Doc, type WorkEvent, type WorkLog } from "../../api";
-import { Modal, Skeleton } from "../../components/common";
+import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
 import { weekdayOf, workspaceChanged } from "../../lib/workspace";
@@ -220,7 +220,7 @@ export function WorkLogPanel({ doc }: { doc: Doc }) {
       </div>
       {open && (
         <>
-          {error && <p className="notice error small">{error}</p>}
+          {error && <ErrorBox message={error} compact />}
           {log?.notes.map((n) => (
             <p key={n} className="muted small">
               {n}

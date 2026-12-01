@@ -79,7 +79,19 @@ pub async fn wiki_spaces(ctx: &AppContext) -> Result<Vec<SpaceOut>> {
 
 pub async fn wiki_page(ctx: &AppContext, page: &str) -> Result<PageDetail> {
     let id = resolve_page_id(ctx, page).await?;
-    let detail = ctx.confluence()?.page_detail(&id).await?;
+    let cache_key = format!("wiki-page-{id}");
+    let detail = match ctx.confluence()?.page_detail(&id).await {
+        Ok(detail) => {
+            ctx.cache.put(&cache_key, &detail);
+            detail
+        }
+        // 网络不可用时退回到上次打开过的内容，界面以只读的离线状态显示
+        Err(e) if e.is_network() => match ctx.cache.get::<PageDetail>(&cache_key) {
+            Some(cached) => PageDetail { offline: true, can_edit: false, ..cached },
+            None => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
     let (id, title, space) = (detail.id.clone(), detail.title.clone(), detail.space_name.clone());
     let _ = ctx.run_wiki_index(move |i| i.mark_viewed(&id, &title, &space)).await;
     Ok(detail)

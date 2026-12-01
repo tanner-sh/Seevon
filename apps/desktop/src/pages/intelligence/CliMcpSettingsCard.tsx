@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
+import { RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { api, errorMessage, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
+import { CodeSnippet, ErrorBox, SwitchRow } from "../../components/common";
 import { formatTime } from "../../lib/format";
 
-const WRITE_SERVICES: { service: Service; label: string }[] = [
-  { service: "jira", label: "允许 MCP 写入 Jira（建单、流转、评论、工时）" },
-  { service: "confluence", label: "允许 MCP 写入 Confluence（无损编辑、新建页面、发布知识库）" },
-  { service: "gitlab", label: "允许 MCP 写入 GitLab（创建/更新 MR、审查评论、Approve；合并分支始终禁用）" },
+const WRITE_SERVICES: { service: Service; title: string; description: string }[] = [
+  { service: "jira", title: "允许写入 Jira", description: "建单、流转、评论、记工时" },
+  { service: "confluence", title: "允许写入 Confluence", description: "编辑和新建页面、发布知识库文档" },
+  { service: "gitlab", title: "允许写入 GitLab", description: "创建和更新合并请求、评审评论、Approve；合并分支始终不允许" },
 ];
 
 export function CliMcpSettingsCard() {
@@ -15,7 +16,6 @@ export function CliMcpSettingsCard() {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadAll = async () => {
@@ -65,14 +65,8 @@ export function CliMcpSettingsCard() {
     }
   };
 
-  const copyText = async (key: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(key);
-    setTimeout(() => setCopied((cur) => (cur === key ? null : cur)), 1800);
-  };
-
   if (!status || !mcp) {
-    return error ? <p className="notice error">{error}</p> : null;
+    return error ? <ErrorBox message={error} /> : null;
   }
 
   return (
@@ -82,130 +76,113 @@ export function CliMcpSettingsCard() {
           <Terminal size={16} />
         </span>
         <div>
-          <h2>命令行与 MCP 接入</h2>
+          <h2>命令行与 MCP</h2>
           <p className="muted small">
-            通过统一命令 <code>seevon</code> 与标准 MCP 协议将工作空间、全文索引和企业连接器提供给终端脚本及外部 Agent（Claude Code、Codex、Antigravity、Cursor 等）。
+            通过 <code>seevon</code> 命令和标准 MCP 协议，把工作空间、本机索引和企业连接器提供给终端脚本与外部 Agent（Claude Code、Codex、Antigravity、Cursor 等）。
           </p>
         </div>
       </div>
 
       <div className="field">
-        <span>本地协同通道</span>
-        <div className="row-actions grow">
-          <span className="small grow">
-            {status.ipcOnline ? "● 已就绪（CLI / MCP 调用自动共享桌面端会话并实时刷新界面；关闭桌面端后自动无缝降级为独立直连模式）" : "○ 未启动"}
-          </span>
-        </div>
+        <span>桌面协同</span>
+        <span className="session-state">
+          <span className={`dot ${status.ipcOnline ? "ok" : ""}`} />
+          {status.ipcOnline ? "在线：命令行和 MCP 的调用会通过桌面端执行，界面实时刷新；桌面端关闭时自动改为直连本机数据" : "未启动"}
+        </span>
       </div>
 
       <div className="field">
         <span>命令行工具</span>
         <div className="grow">
           <div className="row-actions">
-            <input readOnly value={status.installedInLocalBin ? status.symlinkPath : status.binaryPath ?? "尚未构建 seevon 二进制"} />
+            <code className="path-code grow">{status.installedInLocalBin ? status.symlinkPath : status.binaryPath ?? "尚未构建 seevon"}</code>
             <button className="btn" disabled={busy || !status.binaryPath} onClick={installCli}>
               {status.installedInLocalBin ? "更新链接" : "安装到 ~/.local/bin"}
             </button>
           </div>
           {status.installedInLocalBin && !status.localBinInPath && (
             <p className="muted small">
-              提示：请确保 Shell 配置中包含 <code>export PATH="$HOME/.local/bin:$PATH"</code>，随后即可直接运行 <code>seevon doctor</code>。
+              请在 Shell 配置中加入 <code>export PATH="$HOME/.local/bin:$PATH"</code>，之后就可以直接运行 <code>seevon doctor</code>。
             </p>
           )}
         </div>
       </div>
 
       <div className="card-section">
-        <div className="service-head" style={{ marginBottom: 8 }}>
+        <div className="settings-subhead">
           <ShieldCheck size={15} />
-          <h3>MCP 安全与写权限边界</h3>
+          <h3>MCP 写权限</h3>
         </div>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={mcp.readOnly}
-            disabled={busy}
-            onChange={(e) => void updatePolicy({ ...mcp, readOnly: e.target.checked })}
-          />
-          纯只读模式（禁止外部 Agent 修改本地待办、笔记、知识库草稿及任何外部系统）
-        </label>
+        <SwitchRow
+          title="只读模式"
+          description="外部 Agent 不能修改本地待办、笔记和知识库，也不能写入任何外部系统"
+          checked={mcp.readOnly}
+          disabled={busy}
+          onChange={(checked) => void updatePolicy({ ...mcp, readOnly: checked })}
+        />
         {!mcp.readOnly &&
-          WRITE_SERVICES.map(({ service, label }) => (
-            <label className="checkbox" key={service}>
-              <input
-                type="checkbox"
-                checked={mcp.allowWriteServices.includes(service)}
-                disabled={busy}
-                onChange={(e) => toggleService(service, e.target.checked)}
-              />
-              {label}
-            </label>
+          WRITE_SERVICES.map(({ service, title, description }) => (
+            <SwitchRow
+              key={service}
+              title={title}
+              description={description}
+              checked={mcp.allowWriteServices.includes(service)}
+              disabled={busy}
+              onChange={(checked) => toggleService(service, checked)}
+            />
           ))}
       </div>
 
       <div className="card-section">
-        <h3>快速接入外部 Agent</h3>
-        <div className="field">
-          <span>Claude Code</span>
-          <div className="row-actions grow">
-            <input readOnly value={status.claudeCodeCommand} />
-            <button className="btn" onClick={() => void copyText("claude", status.claudeCodeCommand)}>
-              {copied === "claude" ? <Check size={14} /> : <Copy size={14} />}
-              {copied === "claude" ? "已复制" : "复制命令"}
-            </button>
-          </div>
-        </div>
-        <div className="field">
-          <span>通用 MCP JSON</span>
-          <div className="row-actions grow">
-            <input readOnly value={status.mcpJsonSnippet.replace(/\s+/g, " ")} />
-            <button className="btn" onClick={() => void copyText("json", status.mcpJsonSnippet)}>
-              {copied === "json" ? <Check size={14} /> : <Copy size={14} />}
-              {copied === "json" ? "已复制" : "复制 JSON"}
-            </button>
-            <button className="btn subtle" onClick={() => void copyText("codex", status.codexTomlSnippet)}>
-              {copied === "codex" ? "已复制 TOML" : "复制 Codex TOML"}
-            </button>
-          </div>
-        </div>
+        <h3>接入外部 Agent</h3>
+        <CodeSnippet label="Claude Code" code={status.claudeCodeCommand} />
+        <CodeSnippet label="Codex（~/.codex/config.toml）" code={status.codexTomlSnippet} />
+        <CodeSnippet label="通用 MCP 配置（Cursor、Antigravity 等）" code={status.mcpJsonSnippet} />
       </div>
 
       <div className="card-section">
-        <div className="row-actions" style={{ justifyContent: "space-between" }}>
-          <span className="small muted">本机 CLI / MCP 写操作审计记录（最近 {logs.length} 条）</span>
-          <div className="row-actions">
-            <button
-              className="btn subtle"
-              onClick={() => {
-                setShowLogs((v) => !v);
-                void api.auditLogs(20).then(setLogs);
-              }}
-            >
-              <RefreshCw size={13} />
-              {showLogs ? "收起记录" : "查看记录"}
-            </button>
+        <div className="session-row">
+          <div>
+            <h3>审计记录</h3>
+            <p className="muted small">命令行和 MCP 发起的写操作都会记录在本机，包括被拦截的操作。</p>
           </div>
+          <button
+            className="btn subtle"
+            onClick={() => {
+              setShowLogs((v) => !v);
+              void api.auditLogs(20).then(setLogs);
+            }}
+          >
+            <RefreshCw size={13} />
+            {showLogs ? "收起" : `查看最近 ${logs.length} 条`}
+          </button>
         </div>
         {showLogs && (
-          <div style={{ marginTop: 8, maxHeight: 220, overflowY: "auto" }}>
+          <ul className="audit-list">
             {logs.length === 0 ? (
-              <p className="muted small">暂无外部写操作记录。</p>
+              <li className="muted small">暂无写操作记录。</li>
             ) : (
               logs.map((item) => (
-                <div key={item.id} className="small" style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
-                  <strong>[{item.channel.toUpperCase()}]</strong> {item.actor} · <code>{item.action}</code> ({item.resource}){" "}
-                  <span className={item.allowed ? "muted" : "error-text"}>{item.allowed ? "已放行" : `已拦截：${item.error ?? ""}`}</span>
-                  <div className="muted">
-                    {formatTime(new Date(item.at).toISOString())} {item.detail ? `· ${item.detail}` : ""}
+                <li key={item.id}>
+                  <div className="audit-line">
+                    <span className="tone-chip">{item.channel.toUpperCase()}</span>
+                    <code>{item.action}</code>
+                    <span className="ellipsis grow muted small">{item.resource}</span>
+                    <span className={`tone-chip ${item.allowed ? "ok" : "error"}`}>{item.allowed ? "已放行" : "已拦截"}</span>
                   </div>
-                </div>
+                  <div className="muted small">
+                    {formatTime(new Date(item.at).toISOString())} · {item.actor}
+                    {item.detail ? ` · ${item.detail}` : ""}
+                    {!item.allowed && item.error ? ` · ${item.error}` : ""}
+                  </div>
+                </li>
               ))
             )}
-          </div>
+          </ul>
         )}
       </div>
 
-      {error && <p className="notice error">{error}</p>}
+      {error && <ErrorBox message={error} />}
     </div>
   );
 }

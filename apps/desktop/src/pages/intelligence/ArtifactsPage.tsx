@@ -34,12 +34,10 @@ export function ArtifactsPage() {
       {error && <ErrorBox message={error} onRetry={() => setAttempt((n) => n + 1)} />}
       {!artifacts && !error && <Skeleton lines={3} />}
       {artifacts?.length === 0 && (
-        <div className="card" style={{ padding: 36, textAlign: "center" }}>
-          <PackageCheck size={28} className="muted" />
-          <h3 style={{ marginTop: 8 }}>暂无已交付成果</h3>
-          <p className="muted small" style={{ maxWidth: 420, margin: "6px auto 14px" }}>
-            自动执行启用后，任务产生的交付记录会归档到这里。
-          </p>
+        <div className="empty">
+          <PackageCheck size={28} />
+          <h3>暂无已交付成果</h3>
+          <p className="muted small">自动执行启用后，任务产生的交付记录会归档到这里。</p>
           <button className="btn primary" onClick={() => navigate({ page: "tasks" })}>
             前往自主任务
           </button>
@@ -49,8 +47,8 @@ export function ArtifactsPage() {
         <div className="card">
           <ul className="home-list">
             {artifacts.map((a) => (
-              <li key={a.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 4px" }}>
-                {a.verified ? <CheckCircle2 size={16} /> : <Clock3 size={16} className="muted" />}
+              <li key={a.id} className="artifact-row">
+                {a.verified ? <CheckCircle2 size={16} className="ok-text" /> : <Clock3 size={16} className="muted" />}
                 <div className="grow ellipsis">
                   <div>
                     <b>{a.title}</b> <span className="pill small">{a.kind}</span>

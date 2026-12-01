@@ -399,3 +399,11 @@ export const api: SeevonClient = createSeevonClient(createTauriIpcTransport());
 export function errorMessage(error: unknown): string {
   return typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
 }
+
+/** 与后端 `NETWORK_ERROR_PREFIX` 一致：连接、超时、TLS 等网络层失败的提示都以此开头。 */
+export const NETWORK_ERROR_PREFIX = "暂时无法连接";
+
+/** 是否为网络不可用（而不是服务器拒绝或业务错误）；这类错误应安静提示并在网络恢复后自动重试。 */
+export function isNetworkError(error: unknown): boolean {
+  return errorMessage(error).startsWith(NETWORK_ERROR_PREFIX);
+}

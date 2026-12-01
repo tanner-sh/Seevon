@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleDot, FileText, FolderGit2, GitPullRequest, Loader2, Search, Square } from "lucide-react";
 import type { SearchResults } from "../api";
-import { StatusPill } from "../components/common";
+import { ErrorBox, StatusPill } from "../components/common";
 import { HIT_GROUPS, HIT_ICONS, MR_STATES } from "../components/CommandPalette";
 import { useMenus } from "../components/MenuHost";
 import { detailWindowMenuItem, detailWindowTarget, useDetailRowOpen } from "../components/DetailWindowActions";
@@ -85,7 +85,7 @@ export function SearchPage() {
           </button>
         ))}
       </div>
-      {error && <p className="notice error">{error}</p>}
+      {error && <ErrorBox message={error} />}
       {results && results.errors.length > 0 && <p className="notice warn small">{results.errors.join("；")}</p>}
       {q.length < 2 && <p className="muted">输入至少两个字开始搜索。</p>}
       {results && q.length >= 2 && count(results, scope) === 0 && !pending && <p className="muted">没有找到相关内容。</p>}

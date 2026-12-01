@@ -4,6 +4,7 @@ import { FolderSync, RefreshCw } from "lucide-react";
 import { api, errorMessage, type WorkspaceSettings } from "../../api";
 import { formatTime } from "../../lib/format";
 import { workspaceChanged } from "../../lib/workspace";
+import { ErrorBox, SwitchRow } from "../../components/common";
 
 /** 设置页中的工作空间设置：同步文件夹、Jira 问题自动加入待办。修改后立即生效。 */
 export function WorkspaceSettingsCard() {
@@ -48,7 +49,7 @@ export function WorkspaceSettingsCard() {
     }
   };
 
-  if (!settings) return error ? <p className="notice error">{error}</p> : null;
+  if (!settings) return error ? <ErrorBox message={error} /> : null;
   const last = settings.lastSync;
 
   return (
@@ -110,14 +111,17 @@ export function WorkspaceSettingsCard() {
             }}
           />
           <p className="muted small">在任何应用中按下快捷键，即可记录待办或笔记。</p>
-          {settings.captureError && <p className="notice error small">{settings.captureError}</p>}
+          {settings.captureError && <ErrorBox message={settings.captureError} compact />}
         </div>
       </div>
-      <label className="checkbox">
-        <input type="checkbox" checked={settings.jiraTodos} disabled={busy} onChange={(e) => update(settings.syncDir, e.target.checked)} />
-        自动把分配给我的未解决 Jira 问题加入待办（问题解决后自动完成）
-      </label>
-      {error && <p className="notice error">{error}</p>}
+      <SwitchRow
+        title="自动加入 Jira 问题"
+        description="把分配给我的未解决 Jira 问题加入待办，问题解决后自动完成"
+        checked={settings.jiraTodos}
+        disabled={busy}
+        onChange={(checked) => void update(settings.syncDir, checked)}
+      />
+      {error && <ErrorBox message={error} />}
     </div>
   );
 }

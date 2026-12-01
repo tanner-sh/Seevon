@@ -4,11 +4,13 @@ import {
   api,
   errorMessage,
   type AgentProfile,
+  type AuthKind,
   type PolicyDecision,
   type ProviderCompliancePolicy,
   type ProviderType,
 } from "../../api";
 import { toast } from "../../components/Toast";
+import { ErrorBox } from "../../components/common";
 
 const PROVIDER_LABELS: Record<ProviderType, string> = {
   codex_cli: "Codex CLI",
@@ -24,6 +26,32 @@ const DECISION_LABELS: Record<PolicyDecision, string> = {
   allow: "允许",
   conditional: "条件允许",
   deny: "默认禁用",
+};
+
+const DECISION_TONES: Record<PolicyDecision, string> = {
+  allow: "ok",
+  conditional: "warn",
+  deny: "error",
+};
+
+const AUTH_KIND_LABELS: Record<AuthKind, string> = {
+  official_api_key: "官方 API Key",
+  enterprise_credentials: "企业授权凭据",
+  consumer_oauth: "个人订阅登录",
+  unknown: "未知认证方式",
+};
+
+const REVIEW_STATUS_LABELS: Record<string, string> = {
+  verified_official_api_conditional: "已核验 · 官方接口条件允许",
+  pending_provider_verification: "待核验底层 Provider 条款",
+  pending_vendor_verification: "待厂商条款核验",
+};
+
+const ROLE_LABELS: Record<string, string> = {
+  planner: "规划",
+  developer: "开发",
+  qa: "测试",
+  reviewer: "评审",
 };
 
 /** Agents 与 Provider 合规管理页（PRD §7 / §8 / D-04 / D-09 / SEC-01）。 */
@@ -78,100 +106,100 @@ export function AgentsPage() {
     <section className="page">
       <header className="page-header">
         <div>
-          <h1>Agents（BYOA / BYOK）</h1>
-          <p className="muted small">管理本机或授权部署的第三方 Agent Profile，执行严格的 Provider 合规门禁，绝不提取或转发私有 OAuth 凭据。</p>
+          <h1>Agents</h1>
+          <p className="muted small">登记本机或经授权部署的第三方 Agent。Seevon 只通过官方接口调用，不读取、不转发任何私有登录凭据。</p>
         </div>
       </header>
 
-      {error && <p className="notice error">{error}</p>}
+      {error && <ErrorBox message={error} />}
 
-      <div className="home-grid">
-        <div className="card wide-card">
-          <div className="card-title">
-            <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <ShieldCheck size={16} />
-              内置 Provider 合规策略基线（PRD §8 / D-09）
-            </h2>
-          </div>
-          <p className="muted small" style={{ marginBottom: 10 }}>
-            未知认证方式、过期策略与未授权个人订阅（含 Antigravity 个人 OAuth）均默认阻断自动编排。M2 将在此接入无副作用本机安装探测与健康检查。
-          </p>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10 }}>
-            {policies.map((p) => (
-              <div key={p.provider} className="card" style={{ padding: 12 }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <b>{PROVIDER_LABELS[p.provider]}</b>
-                  <span className="pill small">v{p.policyVersion}</span>
-                </div>
-                <div className="muted small" style={{ marginTop: 4 }}>状态：{p.reviewStatus}</div>
-                <ul className="muted small" style={{ marginTop: 8, paddingLeft: 16 }}>
-                  {p.scopes.map((s) => (
-                    <li key={s.authKind}>
-                      <b>{s.authKind}</b>：{DECISION_LABELS[s.automatedOrchestration]} — {s.reason}
-                    </li>
-                  ))}
-                </ul>
+      <div className="card">
+        <div className="card-title">
+          <h2>
+            <ShieldCheck size={16} />
+            Provider 合规策略
+          </h2>
+        </div>
+        <p className="card-note">认证方式未知、策略已过期或个人订阅未获明确授权时，一律不参与自动编排。本机安装探测与健康检查将在后续版本提供。</p>
+        <div className="policy-grid">
+          {policies.map((p) => (
+            <div key={p.provider} className="policy-card">
+              <div className="policy-card-head">
+                <b>{PROVIDER_LABELS[p.provider]}</b>
+                <span className="pill small">策略 v{p.policyVersion}</span>
               </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="card wide-card">
-          <div className="card-title">
-            <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Bot size={16} />
-              已配置的 Agent Profiles {profiles.length > 0 && <span className="count">{profiles.length}</span>}
-            </h2>
-          </div>
-
-          <form onSubmit={addProfile} style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 0.9fr 1fr auto", gap: 8, marginBottom: 14 }}>
-            <input value={name} placeholder="Profile 名称（如 Codex 主力开发）" onChange={(e) => setName(e.target.value)} />
-            <select value={providerType} onChange={(e) => setProviderType(e.target.value as ProviderType)}>
-              {(Object.keys(PROVIDER_LABELS) as ProviderType[]).map((k) => (
-                <option key={k} value={k}>{PROVIDER_LABELS[k]}</option>
-              ))}
-            </select>
-            <select value={roleDefault} onChange={(e) => setRoleDefault(e.target.value)}>
-              <option value="planner">Planner</option>
-              <option value="developer">Developer</option>
-              <option value="qa">QA</option>
-              <option value="reviewer">Reviewer</option>
-            </select>
-            <input value={model} placeholder="模型名（可选）" onChange={(e) => setModel(e.target.value)} />
-            <button className="btn primary" type="submit" disabled={!name.trim()}>
-              <Plus size={14} /> 添加
-            </button>
-          </form>
-
-          {profiles.length === 0 ? (
-            <p className="muted small">暂未添加 Agent Profile。可先登记默认逻辑角色映射，M2 将自动探测本机 CLI 路径与认证状态。</p>
-          ) : (
-            <ul className="home-list">
-              {profiles.map((p) => (
-                <li key={p.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 4px" }}>
-                  <Bot size={15} className="muted" />
-                  <b className="ellipsis">{p.name}</b>
-                  <span className="pill small">{PROVIDER_LABELS[p.providerType]}</span>
-                  {p.roleDefault && <span className="pill small">{p.roleDefault}</span>}
-                  {p.model && <span className="muted small">{p.model}</span>}
-                  {p.providerType === "antigravity" && (
-                    <span className="due-chip overdue" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                      <ShieldAlert size={12} /> 个人 OAuth 默认禁用
+              <div className="muted small">{REVIEW_STATUS_LABELS[p.reviewStatus] ?? p.reviewStatus}</div>
+              <ul className="policy-scopes">
+                {p.scopes.map((s) => (
+                  <li key={s.authKind}>
+                    <span className="policy-scope-head">
+                      <span className="ellipsis">{AUTH_KIND_LABELS[s.authKind] ?? s.authKind}</span>
+                      <span className={`tone-chip ${DECISION_TONES[s.automatedOrchestration]}`}>{DECISION_LABELS[s.automatedOrchestration]}</span>
                     </span>
-                  )}
-                  <span className="spacer" />
-                  <button
-                    className="btn subtle icon"
-                    title="删除"
-                    onClick={() => void api.agentProfileDelete(p.id).then(load, (e) => setError(errorMessage(e)))}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
+                    <span className="muted small">{s.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
         </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          <h2>
+            <Bot size={16} />
+            我的 Agent {profiles.length > 0 && <span className="count">{profiles.length}</span>}
+          </h2>
+        </div>
+
+        <form onSubmit={addProfile} className="profile-form">
+          <input value={name} aria-label="名称" placeholder="名称，例如：Codex 主力开发" onChange={(e) => setName(e.target.value)} />
+          <select value={providerType} aria-label="Provider" onChange={(e) => setProviderType(e.target.value as ProviderType)}>
+            {(Object.keys(PROVIDER_LABELS) as ProviderType[]).map((k) => (
+              <option key={k} value={k}>{PROVIDER_LABELS[k]}</option>
+            ))}
+          </select>
+          <select value={roleDefault} aria-label="默认角色" onChange={(e) => setRoleDefault(e.target.value)}>
+            {Object.entries(ROLE_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+          <input value={model} aria-label="模型" placeholder="模型（可选）" onChange={(e) => setModel(e.target.value)} />
+          <button className="btn primary" type="submit" disabled={!name.trim()}>
+            <Plus size={14} /> 添加
+          </button>
+        </form>
+
+        {profiles.length === 0 ? (
+          <p className="muted small">还没有登记 Agent。可以先为常用的 Provider 指定默认角色，后续版本会自动识别本机安装路径与认证状态。</p>
+        ) : (
+          <ul className="home-list">
+            {profiles.map((p) => (
+              <li key={p.id} className="profile-row">
+                <Bot size={15} className="muted" />
+                <b className="ellipsis">{p.name}</b>
+                <span className="pill small">{PROVIDER_LABELS[p.providerType]}</span>
+                {p.roleDefault && <span className="pill small">{ROLE_LABELS[p.roleDefault] ?? p.roleDefault}</span>}
+                {p.model && <span className="muted small">{p.model}</span>}
+                {p.providerType === "antigravity" && (
+                  <span className="tone-chip error">
+                    <ShieldAlert size={12} /> 个人订阅不参与自动编排
+                  </span>
+                )}
+                <span className="spacer" />
+                <button
+                  className="btn subtle icon"
+                  title="删除"
+                  aria-label="删除"
+                  onClick={() => void api.agentProfileDelete(p.id).then(load, (e) => setError(errorMessage(e)))}
+                >
+                  <Trash2 size={14} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </section>
   );
