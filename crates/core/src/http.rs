@@ -1,0 +1,267 @@
+use std::time::Duration;
+
+use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
+
+use crate::{Error, Result};
+
+/// 构建所有连接器共用的安全 HTTP 客户端：
+/// - 拦截跨源重定向，避免 `Authorization` / `PRIVATE-TOKEN` / `Cookie` 泄露至外部主机；
+/// - 仅对幂等 `GET` 请求执行瞬时网络错误重试；
+/// - `proxy` 为空时沿用系统代理。
+pub fn build_client(proxy: Option<&str>) -> Result<Client> {
+    let mut builder = Client::builder()
+        .user_agent(concat!("Seevon/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .pool_idle_timeout(Duration::from_secs(15))
+        .redirect(same_origin_redirect_policy())
+        .retry(retry_policy());
+    if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        let proxy = reqwest::Proxy::all(proxy).map_err(|_| Error::InvalidUrl(proxy.to_string()))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
+}
+
+/// 专用于附件上传与下载的长超时 HTTP 客户端（最长 1 小时），避免大文件触发常规 60 秒超时。
+pub fn build_transfer_client(proxy: Option<&str>) -> Result<Client> {
+    let mut builder = Client::builder()
+        .user_agent(concat!("Seevon/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(3600))
+        .pool_idle_timeout(Duration::from_secs(30))
+        .redirect(same_origin_redirect_policy());
+    if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        let proxy = reqwest::Proxy::all(proxy).map_err(|_| Error::InvalidUrl(proxy.to_string()))?;
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
+}
+
+/// 仅允许同源（scheme + host + port 一致）重定向，跨源重定向立即停止并返回原 3xx 响应，
+/// 既防止凭据随重定向外泄，也让上层能准确识别 SSO 跳转。
+fn same_origin_redirect_policy() -> Policy {
+    Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("重定向次数过多");
+        }
+        let Some(prev) = attempt.previous().last() else {
+            return attempt.follow();
+        };
+        if is_same_origin(prev, attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+pub fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+fn retry_policy() -> reqwest::retry::Builder {
+    reqwest::retry::for_host(AnyHost)
+        .max_retries_per_request(2)
+        .classify_fn(|req_rep| {
+            if req_rep.method() == reqwest::Method::GET && req_rep.error().is_some() {
+                req_rep.retryable()
+            } else {
+                req_rep.success()
+            }
+        })
+}
+
+struct AnyHost;
+
+impl PartialEq<&str> for AnyHost {
+    fn eq(&self, _host: &&str) -> bool {
+        true
+    }
+}
+
+/// 校验上传附件文件名，拒绝 CR/LF/NUL 防止 multipart header 注入。
+pub fn validate_multipart_filename(name: &str) -> Result<()> {
+    if name.is_empty() || name.contains(['\r', '\n', '\0']) {
+        return Err(Error::Other("无效的文件名：不能包含换行或空字符".into()));
+    }
+    Ok(())
+}
+
+/// 检测 Jira / Confluence 在启用 2FA 插件时返回的匿名会话头 `X-AUSERNAME: anonymous`。
+pub fn is_anonymous_session(response: &Response) -> bool {
+    response
+        .headers()
+        .get("x-ausername")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("anonymous"))
+}
+
+pub async fn check(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(Error::Unauthorized { status: status.as_u16() });
+    }
+    let body = error_text(&response.text().await.unwrap_or_default());
+    if status == StatusCode::FORBIDDEN {
+        return Err(Error::Forbidden { body });
+    }
+    Err(Error::Http { status: status.as_u16(), body })
+}
+
+fn error_text(body: &str) -> String {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return truncate(body.trim(), 300);
+    };
+    let mut messages: Vec<String> = Vec::new();
+    for item in json["errorMessages"].as_array().into_iter().flatten() {
+        messages.extend(item.as_str().map(str::to_string));
+    }
+    for (field, message) in json["errors"].as_object().into_iter().flatten() {
+        messages.push(format!("{field}：{}", message.as_str().unwrap_or_default()));
+    }
+    for key in ["message", "error"] {
+        match &json[key] {
+            serde_json::Value::String(s) => messages.push(s.clone()),
+            serde_json::Value::Null => {}
+            other => messages.push(other.to_string()),
+        }
+    }
+    if messages.is_empty() { truncate(body.trim(), 300) } else { messages.join("；") }
+}
+
+pub async fn fetch_bytes(request: RequestBuilder) -> Result<(Vec<u8>, Option<String>)> {
+    let response = check(request.send().await?).await?;
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    Ok((response.bytes().await?.to_vec(), content_type))
+}
+
+const LOGIN_PATH_MARKERS: &[&str] = &["login", "signin", "sign_in", "/sso", "/saml", "/cas/", "/oauth"];
+
+pub fn is_login_redirect(url: &reqwest::Url, base: &str) -> bool {
+    let other_origin = reqwest::Url::parse(base).is_ok_and(|b| !is_same_origin(&b, url));
+    let path = url.path().to_ascii_lowercase();
+    other_origin || LOGIN_PATH_MARKERS.iter().any(|m| path.contains(m))
+}
+
+/// 结合响应状态、最终地址、Location 头及 `X-AUSERNAME: anonymous` 判断是否需要网页登录。
+pub fn response_requires_login(response: &Response, base: &str) -> bool {
+    if is_anonymous_session(response) {
+        return true;
+    }
+    if response.status().is_redirection()
+        && let Some(loc) = response.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok())
+        && let Ok(target) = response.url().join(loc)
+        && is_login_redirect(&target, base)
+    {
+        return true;
+    }
+    is_login_redirect(response.url(), base)
+}
+
+pub fn merge_set_cookies(header: &str, response: &Response) -> Option<String> {
+    let mut cookies: Vec<(String, String)> = header
+        .split(';')
+        .filter_map(|pair| pair.trim().split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let mut changed = false;
+    for value in response.headers().get_all(reqwest::header::SET_COOKIE) {
+        let Some((name, value)) = value
+            .to_str()
+            .ok()
+            .and_then(|v| v.split(';').next())
+            .and_then(|p| p.trim().split_once('='))
+        else {
+            continue;
+        };
+        match cookies.iter_mut().find(|(k, _)| k == name) {
+            Some((_, old)) if old == value => {}
+            Some((_, old)) => {
+                *old = value.to_string();
+                changed = true;
+            }
+            None => {
+                cookies.push((name.to_string(), value.to_string()));
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((idx, _)) => format!("{}…", &text[..idx]),
+        None => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_login_redirects_and_cross_origin() {
+        let base = "https://jira.example.com";
+        let url = |s: &str| reqwest::Url::parse(s).unwrap();
+        assert!(is_login_redirect(&url("https://jira.example.com/login.jsp?x=1"), base));
+        assert!(is_login_redirect(&url("https://jira.example.com/plugins/servlet/mfa/authlogin"), base));
+        assert!(is_login_redirect(&url("https://sso.example.com/idp/start"), base));
+        assert!(is_login_redirect(&url("https://jira.example.com:8443/secure/attachment/1/a.png"), base));
+        assert!(!is_login_redirect(&url("https://jira.example.com/secure/attachment/1/a.png"), base));
+        assert!(is_same_origin(&url("https://jira.example.com:443/a"), &url("https://jira.example.com/b")));
+        assert!(!is_same_origin(&url("https://jira.example.com/a"), &url("https://evil.example.com/a")));
+    }
+
+    #[test]
+    fn rejects_crlf_in_multipart_filename() {
+        assert!(validate_multipart_filename("report.pdf").is_ok());
+        assert!(validate_multipart_filename("bad\r\nname.txt").is_err());
+        assert!(validate_multipart_filename("").is_err());
+    }
+
+    #[test]
+    fn detects_anonymous_2fa_header() {
+        let anon = reqwest::Response::from(
+            http::Response::builder()
+                .header("X-AUSERNAME", "anonymous")
+                .body(Vec::<u8>::new())
+                .unwrap(),
+        );
+        let user = reqwest::Response::from(
+            http::Response::builder()
+                .header("X-AUSERNAME", "alice")
+                .body(Vec::<u8>::new())
+                .unwrap(),
+        );
+        assert!(is_anonymous_session(&anon));
+        assert!(!is_anonymous_session(&user));
+    }
+
+    fn response(set_cookies: &[&str]) -> reqwest::Response {
+        let mut builder = http::Response::builder();
+        for c in set_cookies {
+            builder = builder.header("set-cookie", *c);
+        }
+        reqwest::Response::from(builder.body(Vec::<u8>::new()).unwrap())
+    }
+
+    #[test]
+    fn merges_rotated_cookies() {
+        let header = "JSESSIONID=old; token=a";
+        let merged = merge_set_cookies(header, &response(&["JSESSIONID=new; Path=/; HttpOnly", "extra=1; Path=/"]));
+        assert_eq!(merged.as_deref(), Some("JSESSIONID=new; token=a; extra=1"));
+        assert_eq!(merge_set_cookies(header, &response(&["token=a; Path=/"])), None);
+        assert_eq!(merge_set_cookies(header, &response(&[])), None);
+    }
+}

@@ -1,0 +1,14 @@
+/target
+node_modules/
+dist/
+apps/desktop/dist/
+apps/desktop/src-tauri/gen/
+.DS_Store
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+dev-credentials.json

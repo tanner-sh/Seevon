@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/domain",
+    "crates/document",
+    "crates/workspace",
+    "crates/jira",
+    "crates/confluence",
+    "crates/gitlab",
+    "crates/preview",
+    "crates/desktop-os",
+    "crates/devtools",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+seevon-core = { path = "crates/core" }
+seevon-domain = { path = "crates/domain" }
+seevon-document = { path = "crates/document" }
+seevon-workspace = { path = "crates/workspace" }
+seevon-jira = { path = "crates/jira" }
+seevon-confluence = { path = "crates/confluence" }
+seevon-gitlab = { path = "crates/gitlab" }
+seevon-preview = { path = "crates/preview" }
+seevon-desktop-os = { path = "crates/desktop-os" }
+
+base64 = "0.23"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+futures-core = "0.3"
+keyring = "4.2"
+quick-xml = "0.42"
+reqwest = { version = "0.13", features = ["json", "multipart", "query", "socks", "stream"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+similar = "2.7"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+url = "2"
+uuid = { version = "1.28", features = ["v4"] }
+
+# 发布版本：整体优化并去掉符号；不使用 panic = "abort"，避免单次命令异常导致整个应用退出。
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,18 @@
+{
+  "name": "@seevon/sdk",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@seevon/types": "*",
+    "@tauri-apps/api": "^2.12.4"
+  }
+}

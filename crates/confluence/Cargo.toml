@@ -1,0 +1,23 @@
+[package]
+name = "seevon-confluence"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+seevon-core.workspace = true
+seevon-document.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+chrono.workspace = true
+quick-xml.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+url.workspace = true
+regex = "1.13"
+rusqlite = { version = "0.40", features = ["bundled"] }
+similar = "2.7"
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"

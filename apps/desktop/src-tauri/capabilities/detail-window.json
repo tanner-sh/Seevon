@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "detail-window",
+  "description": "详情窗口可以将已加载的详情名称显示在标题栏",
+  "windows": ["detail-*"],
+  "permissions": ["core:window:allow-set-title"]
+}

@@ -1,0 +1,17 @@
+[package]
+name = "seevon-devtools"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+seevon-core.workspace = true
+seevon-jira.workspace = true
+seevon-workspace.workspace = true
+seevon-confluence.workspace = true
+seevon-gitlab.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

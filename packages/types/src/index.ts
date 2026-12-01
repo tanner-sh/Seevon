@@ -1,0 +1,1226 @@
+// Seevon 共享领域与前后端契约类型（桌面端与未来企业 Web 端共用）。
+
+export type Service = "jira" | "confluence" | "gitlab";
+
+// ---------- 设置与连接 ----------
+
+export interface ServiceSettings {
+  service: Service;
+  label: string;
+  baseUrl: string;
+  hasToken: boolean;
+  supportsWebLogin: boolean;
+  webUsername: string;
+  hasWebPassword: boolean;
+}
+
+export interface Settings {
+  proxy: string;
+  services: ServiceSettings[];
+  weeklyPageId: string;
+  weeklyPersonName: string;
+}
+
+export interface SettingsInput {
+  proxy: string;
+  baseUrls: Partial<Record<Service, string>>;
+  tokens: Partial<Record<Service, string>>;
+  weeklyPage: string;
+  weeklyPersonName: string;
+  webAccounts: Partial<Record<Service, { username: string; password: string }>>;
+}
+
+export type WebAccess = "token" | "session" | "loginRequired" | "unavailable";
+
+export interface ConnectionInfo {
+  service: Service;
+  username: string;
+  displayName: string;
+  serverVersion: string | null;
+}
+
+// ---------- 智能工作领域模型（PRD §06 / §07 / §08 / §14） ----------
+
+export type TaskStatus =
+  | "DRAFT"
+  | "QUEUED"
+  | "CONTEXTUALIZING"
+  | "NEEDS_INPUT"
+  | "PLANNING"
+  | "AWAITING_APPROVAL"
+  | "RUNNING"
+  | "VERIFYING"
+  | "DELIVERING"
+  | "PAUSED"
+  | "CANCELLING"
+  | "DELIVERED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type TaskSourceKind = "manual" | "todo_delegation" | "doc_delegation" | "jira" | "gitlab" | "api_webhook";
+
+export interface TaskSource {
+  kind: TaskSourceKind;
+  refId?: string | null;
+  refTitle?: string | null;
+}
+
+export type DeliverableKind = "patch" | "test_report" | "merge_request" | "document" | "summary";
+
+export interface TaskApprovalPolicy {
+  planRequired: boolean;
+  deliveryRequired: boolean;
+}
+
+export interface TaskExecutionConfig {
+  runtime: string;
+  workspacePath?: string | null;
+  repositoryRef?: string | null;
+  targetBranch?: string | null;
+  maxParallelNodes: number;
+  maxDurationSeconds: number;
+  maxRepairAttempts: number;
+}
+
+export interface TaskSpec {
+  schemaVersion: number;
+  source: TaskSource;
+  objective: string;
+  projectId?: string | null;
+  workflowId: string;
+  roleProfiles: Record<string, string>;
+  acceptanceCriteria: string[];
+  contextRefs: string[];
+  approval: TaskApprovalPolicy;
+  execution: TaskExecutionConfig;
+  deliverables: DeliverableKind[];
+}
+
+export type RoleKind = "context" | "planner" | "developer" | "qa" | "reviewer" | "integrator" | "validator" | "delivery";
+
+export interface PlanNode {
+  id: string;
+  title: string;
+  role: RoleKind;
+  dependsOn: string[];
+  allowedPaths: string[];
+  maxAttempts: number;
+  timeoutSeconds: number;
+}
+
+export interface Plan {
+  version: number;
+  summary: string;
+  nodes: PlanNode[];
+  acceptanceCriteria: string[];
+  frozen: boolean;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  objective: string;
+  status: TaskStatus;
+  revision: number;
+  spec: TaskSpec;
+  plan: Plan | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateTaskInput {
+  title?: string | null;
+  spec: TaskSpec;
+  submit?: boolean;
+}
+
+export interface WorkflowStepTemplate {
+  id: string;
+  title: string;
+  role: RoleKind;
+  description: string;
+  requiresApproval: boolean;
+}
+
+export interface WorkflowTemplate {
+  id: string;
+  name: string;
+  version: number;
+  description: string;
+  defaultDeliverables: DeliverableKind[];
+  steps: WorkflowStepTemplate[];
+}
+
+export type ProviderType = "codex_cli" | "claude_code" | "acp_generic" | "open_code" | "gemini_cli" | "antigravity" | "custom";
+export type AuthKind = "official_api_key" | "enterprise_credentials" | "consumer_oauth" | "unknown";
+export type PolicyDecision = "allow" | "conditional" | "deny";
+
+export interface ComplianceScope {
+  authKind: AuthKind;
+  automatedOrchestration: PolicyDecision;
+  reason: string;
+}
+
+export interface ProviderCompliancePolicy {
+  provider: ProviderType;
+  policyVersion: number;
+  termsUrl: string;
+  reviewStatus: string;
+  expiresAt: number | null;
+  scopes: ComplianceScope[];
+  allowTokenExtraction: boolean;
+  allowAccountRotation: boolean;
+  allowSharedCredentials: boolean;
+  failOnUnknownAuth: boolean;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  providerType: ProviderType;
+  roleDefault: string | null;
+  model: string | null;
+  executablePath: string | null;
+  enabled: boolean;
+  updatedAt: number;
+}
+
+export interface SaveAgentProfileInput {
+  id?: string | null;
+  name: string;
+  providerType: ProviderType;
+  roleDefault?: string | null;
+  model?: string | null;
+  executablePath?: string | null;
+  enabled?: boolean;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
+
+export interface Approval {
+  id: string;
+  taskId: string;
+  subjectType: string;
+  subjectVersion: number;
+  requestedAction: string;
+  status: ApprovalStatus;
+  decisionNote: string | null;
+  createdAt: number;
+  decidedAt: number | null;
+}
+
+export type ArtifactKind = "patch" | "merge_request" | "document" | "test_report" | "summary";
+
+export interface Artifact {
+  id: string;
+  taskId: string;
+  kind: ArtifactKind;
+  title: string;
+  summary: string;
+  storageRef: string | null;
+  externalUrl: string | null;
+  verified: boolean;
+  createdAt: number;
+}
+
+export interface ObjectLink {
+  sourceType: string;
+  sourceId: string;
+  targetType: string;
+  targetId: string;
+  relation: string;
+  createdAt: number;
+}
+
+// ---------- Today 页实时关注项（无 Inbox 表） ----------
+
+export interface AttentionItem {
+  id: string;
+  source: "task" | "todo" | "activity" | "due" | "mr";
+  system: "task" | "todo" | "jira" | "wiki" | "gitlab" | null;
+  key: string | null;
+  title: string;
+  reason: string;
+  at: number;
+  projectId: number | null;
+  mrIid: number | null;
+  activityIds: string[];
+}
+
+export interface AttentionView {
+  items: AttentionItem[];
+  notes: string[];
+}
+
+// ---------- Jira ----------
+
+export interface JiraStatus {
+  name: string;
+  category: string;
+}
+
+export interface Named {
+  name: string;
+  iconUrl: string | null;
+}
+
+export interface IssueSummary {
+  key: string;
+  summary: string;
+  status: JiraStatus;
+  issueType: Named;
+  priority: Named | null;
+  project: Named;
+  assignee: string | null;
+  assigneeName: string | null;
+  reporter: string | null;
+  reporterName: string | null;
+  lastViewed: string | null;
+  resolution: string | null;
+  created: string;
+  updated: string;
+  dueDate: string | null;
+  extra?: Record<string, string>;
+}
+
+export interface FieldInfo {
+  id: string;
+  name: string;
+  custom: boolean;
+  kind: string;
+}
+
+export interface SearchResult {
+  total: number;
+  issues: IssueSummary[];
+}
+
+export interface DisplayField {
+  id: string;
+  name: string;
+  text: string;
+  html: string | null;
+  issueKey?: string;
+  hidden: boolean;
+}
+
+export interface IssueRef {
+  key: string;
+  summary: string;
+  status: JiraStatus | null;
+  issueType: Named | null;
+}
+
+export interface IssueLink extends IssueRef {
+  id: string;
+  relation: string;
+}
+
+export interface TimeTracking {
+  originalEstimate: string | null;
+  remainingEstimate: string | null;
+  timeSpent: string | null;
+  originalEstimateSeconds: number | null;
+  remainingEstimateSeconds: number | null;
+  timeSpentSeconds: number | null;
+}
+
+export interface Attachment {
+  id: string;
+  filename: string;
+  size: number;
+  mimeType: string;
+  contentUrl: string;
+  thumbnailUrl: string | null;
+  author: string;
+  created: string;
+}
+
+export interface Comment {
+  id: string;
+  author: string;
+  authorName: string;
+  mine: boolean;
+  created: string;
+  updated: string;
+  body: string;
+  bodyHtml: string;
+  visibility: CommentVisibility | null;
+}
+
+export interface CommentVisibility {
+  type: "role" | "group";
+  value: string;
+}
+
+export interface CommentLevel {
+  visibility: CommentVisibility;
+  label: string;
+}
+
+export interface Watchers {
+  watching: boolean;
+  count: number;
+  users: UserRef[];
+}
+
+export interface Votes {
+  hasVoted: boolean;
+  count: number;
+  voters: UserRef[];
+}
+
+export interface TransferProgress {
+  id: string;
+  phase: "upload" | "download";
+  sent: number;
+  total: number;
+  fraction: number;
+  currentFile: string;
+  index: number;
+  count: number;
+}
+
+export interface SimilarIssues {
+  jql: string | null;
+  source: "local" | "jira";
+  issues: IssueHit[];
+}
+
+export interface BriefComment {
+  author: string;
+  authorName: string;
+  created: string;
+  body: string;
+}
+
+export interface IssueHit extends IssueSummary {
+  resolved: string | null;
+  commentCount: number;
+  snippet: { source: "description" | "comment"; author: string | null; text: string } | null;
+  lastComments: BriefComment[];
+}
+
+export interface IndexQuery {
+  text: string;
+  project: string;
+  state: "all" | "unresolved" | "resolved";
+  mine: boolean;
+  limit?: number;
+}
+
+export interface IndexStatus {
+  enabled: boolean;
+  count: number;
+  projects: { key: string; name: string; count: number }[];
+  lastSync: string | null;
+  running: boolean;
+  progress: { scope: string; done: number; total: number; finished: number; scopes: number } | null;
+  error: string | null;
+}
+
+export interface JiraToolsSettings {
+  indexEnabled: boolean;
+  indexJql: string;
+  indexDays: number;
+  dueField: string;
+  dueSoonDays: number;
+  staleDays: number;
+  remind: boolean;
+}
+
+export type ReminderKind = "overdue" | "today" | "soon" | "stale";
+
+export interface Reminder extends IssueSummary {
+  kind: ReminderKind;
+  due: string | null;
+  days: number;
+}
+
+export interface Reminders {
+  dueField: { id: string; name: string } | null;
+  items: Reminder[];
+  dueDates: Record<string, string>;
+  remind: boolean;
+}
+
+export type ReminderIssueChange = Pick<IssueSummary, "key" | "updated" | "resolution" | "assigneeName" | "dueDate"> & {
+  dates: Record<string, string>;
+};
+
+export type ActivityKind = "comment" | "mention" | "status" | "assigned" | "field" | "created" | "edit" | "share" | "task" | "like" | "other";
+
+export interface ActivityEvent {
+  id: string;
+  issueKey: string;
+  issueSummary: string;
+  issueTypeIcon: string | null;
+  kind: ActivityKind;
+  actor: string;
+  at: string;
+  text: string;
+  read: boolean;
+  system: "jira" | "wiki";
+}
+
+export interface ActivityFeed {
+  events: ActivityEvent[];
+  unread: number;
+  lastCheck: string | null;
+}
+
+export type AttachmentPreview =
+  | { kind: "text"; text: string; truncated: boolean; encoding: string }
+  | { kind: "sheet"; sheets: { name: string; rows: string[][]; totalRows: number; totalCols: number }[] }
+  | { kind: "document"; paragraphs: string[]; truncated: boolean }
+  | { kind: "archive"; entries: { name: string; size: number; dir: boolean }[]; truncated: boolean }
+  | { kind: "unsupported"; reason: string };
+
+export interface JiraFilter {
+  id: string;
+  name: string;
+  jql: string;
+}
+
+export interface Priority {
+  id: string;
+  name: string;
+  iconUrl: string | null;
+}
+
+export interface IssueDetail extends IssueSummary {
+  id: string;
+  descriptionHtml: string | null;
+  fields: DisplayField[];
+  timeTracking: TimeTracking | null;
+  parent: IssueRef | null;
+  subtasks: IssueRef[];
+  links: IssueLink[];
+  attachments: Attachment[];
+  comments: Comment[];
+}
+
+export type FieldKind =
+  | "text"
+  | "textarea"
+  | "number"
+  | "date"
+  | "datetime"
+  | "select"
+  | "multiselect"
+  | "cascading"
+  | "user"
+  | "multiuser"
+  | "labels"
+  | "timetracking"
+  | "epic"
+  | "parent"
+  | "unsupported";
+
+export interface FieldOption {
+  id: string;
+  name: string;
+  children?: FieldOption[];
+  disabled: boolean;
+}
+
+export interface UserRef {
+  name: string;
+  displayName: string;
+}
+
+export interface IssueChoice {
+  key: string;
+  summary: string;
+}
+
+export interface TimeTrackingValue {
+  originalEstimate?: string;
+  remainingEstimate?: string;
+}
+
+export type FieldValue = string | string[] | UserRef | UserRef[] | TimeTrackingValue | IssueChoice | null;
+
+export interface FieldMeta {
+  key: string;
+  name: string;
+  required: boolean;
+  kind: FieldKind;
+  options: FieldOption[];
+  value: FieldValue;
+}
+
+export interface Transition {
+  id: string;
+  name: string;
+  to: JiraStatus;
+  fields: FieldMeta[];
+}
+
+export interface CreateIssueType {
+  id: string;
+  name: string;
+  iconUrl: string | null;
+  subtask: boolean;
+}
+
+export interface CreateProject {
+  id: string;
+  key: string;
+  name: string;
+  issueTypes: CreateIssueType[];
+}
+
+export interface LinkType {
+  id: string;
+  name: string;
+  inward: string;
+  outward: string;
+}
+
+export interface Worklog {
+  id: string;
+  author: string;
+  mine: boolean;
+  started: string;
+  timeSpent: string;
+  timeSpentSeconds: number;
+  comment: string;
+}
+
+export interface WorklogInput {
+  started: string;
+  timeSpent: string;
+  comment: string;
+}
+
+export interface HistoryItem {
+  fieldId: string;
+  field: string;
+  from: string | null;
+  to: string | null;
+}
+
+export interface HistoryEntry {
+  id: string;
+  author: string;
+  authorName: string;
+  created: string;
+  items: HistoryItem[];
+}
+
+// ---------- 周报 ----------
+
+export interface OutlineItem {
+  level: number;
+  text: string;
+}
+
+export interface SectionInfo {
+  title: string;
+  coversToday: boolean;
+}
+
+export interface WeekEntry {
+  sectionTitle: string;
+  rowFound: boolean;
+  content: OutlineItem[];
+  risk: OutlineItem[];
+  contentRaw: string;
+  riskRaw: string;
+  lossy: boolean;
+}
+
+export interface WeeklyView {
+  pageId: string;
+  pageTitle: string;
+  pageUrl: string;
+  version: number;
+  modifiedBy: string;
+  modifiedAt: string;
+  personName: string;
+  sections: SectionInfo[];
+  currentWeekTitle: string;
+  currentWeekExists: boolean;
+  entry: WeekEntry | null;
+}
+
+export interface SaveResult {
+  changed: boolean;
+  version: number;
+}
+
+export interface DraftItem {
+  text: string;
+  key: string | null;
+  evidence: string[];
+  lastWeek: string | null;
+}
+
+export interface DraftGroup {
+  title: string;
+  source: "jira" | "worklog" | "gitlab" | "wiki" | "todo" | "daily";
+  items: DraftItem[];
+}
+
+export interface CarryOver {
+  group: string;
+  text: string;
+  progress: string | null;
+  thisWeek: string | null;
+}
+
+export interface Draft {
+  from: string;
+  to: string;
+  groups: DraftGroup[];
+  carryOver: CarryOver[];
+  lastWeekTitle: string | null;
+  separator: string;
+  notes: string[];
+}
+
+// ---------- GitLab ----------
+
+export interface Project {
+  id: number;
+  name: string;
+  pathWithNamespace: string;
+  description: string | null;
+  defaultBranch: string | null;
+  webUrl: string;
+  lastActivityAt: string;
+  removeSourceBranchAfterMerge: boolean | null;
+  squashOption: "never" | "always" | "default_on" | "default_off" | null;
+}
+
+export interface Commit {
+  id: string;
+  shortId: string;
+  title: string;
+  message: string;
+  authorName: string;
+  authoredDate: string;
+  webUrl: string | null;
+}
+
+export interface CodeRefSource {
+  kind: "description" | "comment" | "mrSearch" | "commitSearch";
+  author: string | null;
+  at: string | null;
+  commentId: string | null;
+}
+
+export interface CodeRef {
+  kind: "mr" | "branch" | "commit" | "external";
+  url: string;
+  projectId: number | null;
+  projectPath: string;
+  projectName: string;
+  branch: string | null;
+  sha: string | null;
+  iid: number | null;
+  title: string;
+  state: string | null;
+  pipeline: string | null;
+  author: string | null;
+  at: string | null;
+  commits: Commit[];
+  unavailable: string | null;
+  sources: CodeRefSource[];
+}
+
+export interface IssueText {
+  source: "description" | "comment";
+  commentId?: string;
+  author?: string;
+  at?: string;
+  html: string;
+}
+
+export interface CodeTarget {
+  projectPath: string;
+  branch?: string;
+  sha?: string;
+  iid?: number;
+  text: string;
+}
+
+export interface RelatedIssue extends IssueHit {
+  via: "key" | "link";
+}
+
+export interface Branch {
+  name: string;
+  default: boolean;
+  protected: boolean;
+  merged: boolean;
+  commit: Commit;
+}
+
+export interface TreeEntry {
+  name: string;
+  path: string;
+  kind: "tree" | "blob" | "commit";
+}
+
+export interface FileContent {
+  path: string;
+  size: number;
+  text: string | null;
+  imageDataUrl: string | null;
+  tooLarge: boolean;
+  binary: boolean;
+}
+
+export interface FileDiff {
+  oldPath: string;
+  newPath: string;
+  diff: string;
+  newFile: boolean;
+  deletedFile: boolean;
+  renamedFile: boolean;
+}
+
+export interface CommitDetail {
+  commit: Commit;
+  diffs: FileDiff[];
+}
+
+export interface Comparison {
+  commits: Commit[];
+  diffs: FileDiff[];
+}
+
+export interface GlUser {
+  id: number;
+  username: string;
+  name: string;
+}
+
+export interface MergeRequest {
+  id: number;
+  iid: number;
+  projectId: number;
+  title: string;
+  description: string;
+  state: "opened" | "merged" | "closed" | "locked";
+  draft: boolean;
+  author: GlUser;
+  assignees: GlUser[];
+  reviewers: GlUser[];
+  sourceBranch: string;
+  targetBranch: string;
+  sourceProjectId: number | null;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  mergedBy: GlUser | null;
+  closedAt: string | null;
+  closedBy: GlUser | null;
+  mergeStatus: string;
+  hasConflicts: boolean;
+  userNotesCount: number;
+  upvotes: number;
+  labels: string[];
+  webUrl: string;
+  reference: string;
+  changesCount: string | null;
+  sha: string | null;
+  diffRefs: { baseSha: string; headSha: string; startSha: string } | null;
+  headPipeline: { id: number; status: string; webUrl: string | null } | null;
+  squash: boolean;
+  forceRemoveSourceBranch: boolean | null;
+  blockingDiscussionsResolved: boolean;
+  mergeError: string | null;
+  mergeWhenPipelineSucceeds: boolean;
+  canMerge: boolean;
+}
+
+export interface NotePosition {
+  baseSha: string;
+  startSha: string;
+  headSha: string;
+  oldPath: string;
+  newPath: string;
+  oldLine: number | null;
+  newLine: number | null;
+}
+
+export interface MrNote {
+  id: number;
+  body: string;
+  author: GlUser;
+  createdAt: string;
+  updatedAt: string | null;
+  system: boolean;
+  resolvable: boolean;
+  resolved: boolean;
+  resolvedBy: GlUser | null;
+  position: NotePosition | null;
+}
+
+export interface Discussion {
+  id: string;
+  individualNote: boolean;
+  notes: MrNote[];
+}
+
+export interface Approvals {
+  approved: boolean;
+  userHasApproved: boolean;
+  userCanApprove: boolean;
+  approvedBy: GlUser[];
+}
+
+export type MrScope = "created_by_me" | "assigned_to_me" | "reviewer";
+export type MrState = "opened" | "merged" | "closed" | "all";
+
+export interface MrQuery {
+  state?: MrState;
+  search?: string | null;
+  sourceBranch?: string | null;
+  page?: number;
+}
+
+export type GlProjectRef = number | string;
+
+// ---------- 工作空间 ----------
+
+export interface FileAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  createdAt: number;
+}
+
+export type Repeat = "daily" | "weekdays" | "weekly" | "monthly";
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface Todo {
+  id: string;
+  title: string;
+  notes: string;
+  markdownNotes: boolean;
+  done: boolean;
+  completedAt: number | null;
+  due: string | null;
+  priority: number;
+  sort: number;
+  refSystem: string | null;
+  refKey: string | null;
+  refTitle: string | null;
+  source: string | null;
+  sourceTitle: string | null;
+  sourceDue: string | null;
+  autoDone: boolean;
+  createdAt: number;
+  updatedAt: number;
+  remindAt: number | null;
+  repeat: Repeat | null;
+  nextId: string | null;
+  checklist: ChecklistItem[];
+  attachments: FileAttachment[];
+}
+
+export interface TodoInput {
+  id?: string | null;
+  title: string;
+  notes?: string;
+  markdownNotes?: boolean | null;
+  done?: boolean;
+  due?: string | null;
+  priority?: number;
+  refSystem?: string | null;
+  refKey?: string | null;
+  refTitle?: string | null;
+  remindAt?: number | null;
+  repeat?: Repeat | null;
+  checklist?: ChecklistItem[];
+  attachments?: FileAttachment[] | null;
+}
+
+export interface WorkEvent {
+  at: number;
+  system: "jira" | "gitlab" | "wiki" | "todo";
+  kind: string;
+  title: string;
+  key: string | null;
+  detail: string;
+  projectId: number | null;
+}
+
+export interface WorkLog {
+  day: string;
+  events: WorkEvent[];
+  notes: string[];
+}
+
+export type DocKind = "note" | "daily" | "page";
+
+export interface Doc {
+  id: string;
+  kind: DocKind;
+  title: string;
+  content: string;
+  parentId: string | null;
+  sort: number;
+  tags: string[];
+  day: string | null;
+  pinned: boolean;
+  sourceSystem: string | null;
+  sourceKey: string | null;
+  sourceUrl: string | null;
+  publishedUrl: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DocSummary {
+  id: string;
+  kind: DocKind;
+  title: string;
+  excerpt: string;
+  parentId: string | null;
+  sort: number;
+  tags: string[];
+  day: string | null;
+  pinned: boolean;
+  sourceSystem: string | null;
+  sourceKey: string | null;
+  publishedUrl: string | null;
+  updatedAt: number;
+}
+
+export const TEMPLATE_KIND = "jira-template";
+
+export interface DocInput {
+  id?: string | null;
+  kind: DocKind | typeof TEMPLATE_KIND;
+  title: string;
+  content: string;
+  parentId?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  sourceSystem?: string | null;
+  sourceKey?: string | null;
+  sourceUrl?: string | null;
+}
+
+export interface Backlink {
+  itemType: "todo" | "doc" | "task";
+  id: string;
+  kind: DocKind | "todo" | "task";
+  title: string;
+  relation: string;
+  done: boolean;
+  updatedAt: number;
+}
+
+export interface WorkspaceHit {
+  itemType: "todo" | "doc";
+  id: string;
+  kind: DocKind | "todo";
+  title: string;
+  snippet: string;
+  done: boolean;
+}
+
+export interface SyncReport {
+  exported: number;
+  imported: number;
+  conflicts: number;
+  devices: number;
+  finishedAt: number;
+}
+
+export interface WorkspaceSettings {
+  syncDir: string;
+  jiraTodos: boolean;
+  deviceId: string;
+  lastSync: SyncReport | null;
+  lastError: string | null;
+  captureShortcut: string;
+  captureError: string | null;
+}
+
+export interface JiraTodoSync {
+  added: number;
+  completed: number;
+  reopened: number;
+}
+
+// ---------- Confluence / Wiki ----------
+
+export interface WikiSpace {
+  key: string;
+  name: string;
+  homepageId: string | null;
+  description: string;
+}
+
+export interface WikiNode {
+  id: string;
+  title: string;
+  hasChildren: boolean;
+}
+
+export interface WikiAncestor {
+  id: string;
+  title: string;
+}
+
+export interface WikiPageDetail {
+  id: string;
+  kind: "page" | "blogpost";
+  title: string;
+  spaceKey: string;
+  spaceName: string;
+  version: number;
+  modifiedBy: string;
+  modified: string;
+  versionMessage: string;
+  createdBy: string;
+  created: string;
+  ancestors: WikiAncestor[];
+  labels: string[];
+  html: string;
+  url: string;
+  canEdit: boolean;
+}
+
+export interface WikiRecent {
+  id: string;
+  title: string;
+  space: string;
+  at: number;
+  source: "app" | "web";
+}
+
+export interface WikiVersion {
+  number: number;
+  by: string;
+  when: string;
+  message: string;
+  minorEdit: boolean;
+}
+
+export interface WikiComment {
+  id: string;
+  author: string;
+  created: string;
+  html: string;
+  parentId: string | null;
+  inlineText: string | null;
+  version: number;
+}
+
+export interface WikiPageHit {
+  id: string;
+  kind: string;
+  title: string;
+  spaceKey: string;
+  spaceName: string;
+  ancestors: WikiAncestor[];
+  authorName: string;
+  modified: string;
+  snippet: string;
+}
+
+export interface WikiQuery {
+  text: string;
+  space?: string;
+  mine?: boolean;
+  days?: number;
+  kind?: string;
+  limit?: number;
+}
+
+export interface WikiSearchResult {
+  source: "local" | "server";
+  total: number;
+  hits: WikiPageHit[];
+}
+
+export interface WikiTemplate {
+  id: string;
+  name: string;
+  description: string;
+  spaceKey: string | null;
+}
+
+export interface WikiEditSession {
+  pageId: string | null;
+  title: string;
+  spaceKey: string;
+  version: number;
+  html: string;
+  fragments: string[];
+  users: string[];
+}
+
+export interface WikiSavePreview {
+  storage: string;
+  diff: string;
+  changed: boolean;
+}
+
+export interface WikiDraftAttachment {
+  id: string;
+  filename: string;
+  originalName: string;
+  mimeType: string;
+}
+
+export type WikiAttachmentSource =
+  | { kind: "file"; path: string }
+  | { kind: "clipboard"; mimeType: string; data: string };
+
+export interface WikiIndexStatus {
+  enabled: boolean;
+  count: number;
+  spaces: { key: string; name: string; count: number }[];
+  lastSync: string | null;
+  running: boolean;
+  progress: { done: number; total: number } | null;
+  error: string | null;
+}
+
+export interface WikiToolsSettings {
+  indexEnabled: boolean;
+  indexSpaces: string[];
+  taskTodos: boolean;
+  activity: boolean;
+  mutedPages: string[];
+}
+
+// ---------- 全局搜索 ----------
+
+export interface WikiHit {
+  id: string;
+  title: string;
+  space: string;
+  url: string;
+  excerpt: string;
+}
+
+export interface SearchResults {
+  issues: IssueHit[];
+  issuesSource: "local" | "jira" | null;
+  projects: Project[];
+  mergeRequests: MergeRequest[];
+  pages: WikiHit[];
+  workspace: WorkspaceHit[];
+  errors: string[];
+}
+
+export interface SearchOptions {
+  phase?: "local" | "remote";
+  limit?: number;
+}
