@@ -730,18 +730,49 @@ async fn execute_tool_inner(
         }
         "ws_todo_upsert" => {
             let title = req_str("title")?;
-            let jira_key = str_arg("jira_key");
-            let input = json!({
-                "id": str_arg("id"),
-                "title": title,
-                "notes": str_arg("notes").unwrap_or_default(),
-                "markdownNotes": args.get("notes").is_some(),
-                "due": str_arg("due"),
-                "priority": args.get("priority").and_then(Value::as_i64).unwrap_or(0),
-                "refSystem": jira_key.as_ref().map(|_| "jira"),
-                "refKey": jira_key,
-            });
-            (backend.call(caller, "ws_save_todo", json!({ "input": input })).await?, None)
+            if let Some(id) = str_arg("id") {
+                let mut patch = serde_json::Map::new();
+                patch.insert("title".into(), json!(title));
+                if let Some(notes_val) = args.get("notes") {
+                    patch.insert("notes".into(), json!(notes_val.as_str().unwrap_or_default()));
+                    patch.insert("markdownNotes".into(), json!(true));
+                }
+                if let Some(due_val) = args.get("due") {
+                    patch.insert("due".into(), json!(due_val.as_str().unwrap_or_default()));
+                }
+                if let Some(prio_val) = args.get("priority").and_then(Value::as_i64) {
+                    patch.insert("priority".into(), json!(prio_val));
+                }
+                if let Some(jira_val) = args.get("jira_key") {
+                    let key_str = jira_val.as_str().unwrap_or_default().trim();
+                    if key_str.is_empty() {
+                        patch.insert("refSystem".into(), json!(""));
+                        patch.insert("refKey".into(), json!(""));
+                        patch.insert("refTitle".into(), json!(""));
+                    } else {
+                        patch.insert("refSystem".into(), json!("jira"));
+                        patch.insert("refKey".into(), json!(key_str));
+                    }
+                }
+                (
+                    backend
+                        .call(caller, "ws_patch_todo", json!({ "id": id, "patch": Value::Object(patch) }))
+                        .await?,
+                    None,
+                )
+            } else {
+                let jira_key = str_arg("jira_key");
+                let input = json!({
+                    "title": title,
+                    "notes": str_arg("notes").unwrap_or_default(),
+                    "markdownNotes": args.get("notes").is_some(),
+                    "due": str_arg("due"),
+                    "priority": args.get("priority").and_then(Value::as_i64).unwrap_or(0),
+                    "refSystem": jira_key.as_ref().map(|_| "jira"),
+                    "refKey": jira_key,
+                });
+                (backend.call(caller, "ws_save_todo", json!({ "input": input })).await?, None)
+            }
         }
         "ws_todo_complete" => {
             let action = req_str("action")?;
@@ -792,16 +823,39 @@ async fn execute_tool_inner(
             let action = req_str("action")?;
             let v = match action.as_str() {
                 "save" => {
-                    let input = json!({
-                        "id": str_arg("id"),
-                        "kind": str_arg("kind").unwrap_or_else(|| "note".into()),
-                        "title": str_arg("title").unwrap_or_default(),
-                        "content": str_arg("content").unwrap_or_default(),
-                        "parentId": str_arg("parent_id"),
-                        "tags": args.get("tags").cloned().unwrap_or_else(|| json!([])),
-                        "pinned": args.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-                    });
-                    backend.call(caller, "ws_save_doc", json!({ "input": input })).await?
+                    if let Some(id) = str_arg("id") {
+                        let mut patch = serde_json::Map::new();
+                        if let Some(t) = args.get("title").and_then(Value::as_str) {
+                            patch.insert("title".into(), json!(t));
+                        }
+                        if let Some(c) = args.get("content").and_then(Value::as_str) {
+                            patch.insert("content".into(), json!(c));
+                        }
+                        if let Some(p) = args.get("parent_id") {
+                            patch.insert("parentId".into(), json!(p.as_str().unwrap_or_default()));
+                        }
+                        if let Some(tags) = args.get("tags")
+                            && !tags.is_null()
+                        {
+                            patch.insert("tags".into(), tags.clone());
+                        }
+                        if let Some(pinned) = args.get("pinned").and_then(Value::as_bool) {
+                            patch.insert("pinned".into(), json!(pinned));
+                        }
+                        backend
+                            .call(caller, "ws_patch_doc", json!({ "id": id, "patch": Value::Object(patch) }))
+                            .await?
+                    } else {
+                        let input = json!({
+                            "kind": str_arg("kind").unwrap_or_else(|| "note".into()),
+                            "title": str_arg("title").unwrap_or_default(),
+                            "content": str_arg("content").unwrap_or_default(),
+                            "parentId": str_arg("parent_id"),
+                            "tags": args.get("tags").cloned().unwrap_or_else(|| json!([])),
+                            "pinned": args.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                        });
+                        backend.call(caller, "ws_save_doc", json!({ "input": input })).await?
+                    }
                 }
                 "append_daily" => {
                     let day = str_arg("day").unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());

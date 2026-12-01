@@ -84,6 +84,25 @@ pub struct TodoInput {
     pub attachments: Option<Vec<FileAttachment>>,
 }
 
+/// 针对已有待办的字段级局部更新：`None` 表示保持原值不变；字符串类字段传 `Some("")` 表示显式清空。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TodoPatch {
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    pub markdown_notes: Option<bool>,
+    pub done: Option<bool>,
+    pub due: Option<String>,
+    pub priority: Option<i64>,
+    pub ref_system: Option<String>,
+    pub ref_key: Option<String>,
+    pub ref_title: Option<String>,
+    pub remind_at: Option<Option<i64>>,
+    pub repeat: Option<String>,
+    pub checklist: Option<Vec<ChecklistItem>>,
+    pub attachments: Option<Vec<FileAttachment>>,
+}
+
 /// 到时间需要发出的本地提醒（仅来自待办，已彻底移除 Inbox 提醒来源）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,6 +176,17 @@ pub struct DocInput {
     pub source_key: Option<String>,
     pub source_url: Option<String>,
     pub published_url: Option<String>,
+}
+
+/// 针对已有文档的字段级局部更新：`None` 表示保持原值不变；`parent_id` 传 `Some("")` 表示移回顶层。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DocPatch {
+    pub title: Option<String>,
+    pub content: Option<String>,
+    pub parent_id: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub pinned: Option<bool>,
 }
 
 /// 反向链接（包含待办、文档以及自主任务）。

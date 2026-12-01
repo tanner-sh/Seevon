@@ -8,6 +8,16 @@ use crate::{Error, Result};
 /// - 拦截跨源重定向，避免 `Authorization` / `PRIVATE-TOKEN` / `Cookie` 泄露至外部主机；
 /// - 仅对幂等 `GET` 请求执行瞬时网络错误重试；
 /// - `proxy` 为空时沿用系统代理。
+fn parse_proxy(raw: &str) -> Result<reqwest::Proxy> {
+    let parsed = url::Url::parse(raw).map_err(|_| Error::InvalidUrl(raw.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+        || parsed.host_str().filter(|h| !h.is_empty()).is_none()
+    {
+        return Err(Error::InvalidUrl(raw.to_string()));
+    }
+    reqwest::Proxy::all(raw).map_err(|_| Error::InvalidUrl(raw.to_string()))
+}
+
 pub fn build_client(proxy: Option<&str>) -> Result<Client> {
     let mut builder = Client::builder()
         .user_agent(concat!("Seevon/", env!("CARGO_PKG_VERSION")))
@@ -17,8 +27,7 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client> {
         .redirect(same_origin_redirect_policy())
         .retry(retry_policy());
     if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|_| Error::InvalidUrl(proxy.to_string()))?;
-        builder = builder.proxy(proxy);
+        builder = builder.proxy(parse_proxy(proxy)?);
     }
     Ok(builder.build()?)
 }
@@ -32,8 +41,7 @@ pub fn build_transfer_client(proxy: Option<&str>) -> Result<Client> {
         .pool_idle_timeout(Duration::from_secs(30))
         .redirect(same_origin_redirect_policy());
     if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
-        let proxy = reqwest::Proxy::all(proxy).map_err(|_| Error::InvalidUrl(proxy.to_string()))?;
-        builder = builder.proxy(proxy);
+        builder = builder.proxy(parse_proxy(proxy)?);
     }
     Ok(builder.build()?)
 }

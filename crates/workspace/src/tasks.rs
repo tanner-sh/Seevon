@@ -131,11 +131,27 @@ impl Workspace {
         }
         task.revision += 1;
         task.updated_at = now_ms();
-        conn.execute(
-            "UPDATE tasks SET title = ?1, objective = ?2, spec_json = ?3, status = ?4, revision = ?5, updated_at = ?6 WHERE id = ?7",
-            params![task.title, task.objective, serde_json::to_string(&task.spec)?, task.status.as_str(), task.revision, task.updated_at, task.id],
-        )
-        .db()?;
+        let affected = conn
+            .execute(
+                "UPDATE tasks SET title = ?1, objective = ?2, spec_json = ?3, status = ?4, revision = ?5, updated_at = ?6 WHERE id = ?7 AND revision = ?8",
+                params![
+                    task.title,
+                    task.objective,
+                    serde_json::to_string(&task.spec)?,
+                    task.status.as_str(),
+                    task.revision,
+                    task.updated_at,
+                    task.id,
+                    expected_revision
+                ],
+            )
+            .db()?;
+        if affected == 0 {
+            return Err(Error::Conflict(format!(
+                "任务 {} 的版本已变化（可能被另一进程修改），请刷新后重试",
+                task.id
+            )));
+        }
         Ok(task)
     }
 
@@ -173,14 +189,22 @@ impl Workspace {
                 next.as_str()
             )));
         }
+        let prev_revision = task.revision;
         task.status = next;
         task.revision += 1;
         task.updated_at = now_ms();
-        conn.execute(
-            "UPDATE tasks SET status = ?1, revision = ?2, updated_at = ?3 WHERE id = ?4",
-            params![task.status.as_str(), task.revision, task.updated_at, task.id],
-        )
-        .db()?;
+        let affected = conn
+            .execute(
+                "UPDATE tasks SET status = ?1, revision = ?2, updated_at = ?3 WHERE id = ?4 AND revision = ?5",
+                params![task.status.as_str(), task.revision, task.updated_at, task.id, prev_revision],
+            )
+            .db()?;
+        if affected == 0 {
+            return Err(Error::Conflict(format!(
+                "任务 {} 的版本已变化（可能被另一进程并发修改），请刷新后重试",
+                task.id
+            )));
+        }
         Ok(task)
     }
 

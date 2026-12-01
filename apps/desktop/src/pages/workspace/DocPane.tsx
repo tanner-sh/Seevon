@@ -37,6 +37,17 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
   latest.current = doc;
   const titleTimer = useRef<number | null>(null);
   const saving = useRef<Promise<unknown>>(Promise.resolve());
+  const deletedRef = useRef(false);
+
+  useEffect(() => {
+    deletedRef.current = false;
+    return () => {
+      if (titleTimer.current) {
+        window.clearTimeout(titleTimer.current);
+        titleTimer.current = null;
+      }
+    };
+  }, [docId]);
 
   const load = useCallback(async () => {
     try {
@@ -62,6 +73,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
 
   const save = useCallback(
     (patch: Partial<Doc>) => {
+      if (deletedRef.current) return;
       const current = latest.current;
       if (!current) return;
       const next = { ...current, ...patch };
@@ -69,17 +81,19 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
       latest.current = next;
       // 空日记不保存
       if (next.kind === "daily" && next.createdAt === 0 && !next.content.trim()) return;
-      // 按顺序保存，避免较早的请求覆盖较新的内容
+      // 按顺序保存，避免较早的请求覆盖较新的内容；若已发起删除则跳过后到的保存防止恢复刚删除的文档
       saving.current = saving.current.then(async () => {
+        if (deletedRef.current) return;
         try {
           const saved = await api.wsSaveDoc(docInput(next));
+          if (deletedRef.current) return;
           // 保存期间又有新输入时只更新时间戳等字段，不覆盖正在编辑的内容
           setDoc((d) => (d ? { ...saved, title: d.title, content: d.content, tags: d.tags } : saved));
           setSaveError(null);
           onSaved?.(saved);
           workspaceChanged();
         } catch (e) {
-          setSaveError(errorMessage(e));
+          if (!deletedRef.current) setSaveError(errorMessage(e));
         }
       });
     },
@@ -88,11 +102,18 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
 
   const remove = async () => {
     if (!doc) return;
+    if (titleTimer.current) {
+      window.clearTimeout(titleTimer.current);
+      titleTimer.current = null;
+    }
+    deletedRef.current = true;
     try {
+      await saving.current.catch(() => {});
       await api.wsDeleteDoc(doc.id);
       workspaceChanged();
       onDeleted?.();
     } catch (e) {
+      deletedRef.current = false;
       setSaveError(errorMessage(e));
     }
   };

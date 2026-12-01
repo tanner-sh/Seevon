@@ -53,9 +53,12 @@ pub struct WikiSyncState {
     pub error: Option<String>,
 }
 
-/// 为外部 Agent 提供的双步无损 Wiki 编辑缓存会话。
-#[derive(Debug, Clone)]
+/// 为外部 Agent / 独立 CLI 提供的双步无损 Wiki 编辑缓存会话（按 Profile 与实例隔离）。
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CachedWikiEdit {
+    #[serde(default)]
+    pub base_url: String,
     pub page_id: String,
     pub title: String,
     pub space_key: String,
@@ -171,14 +174,48 @@ impl AppContext {
     }
 
     pub fn update_config(&self, config: AppConfig) -> Result<()> {
-        config.save(&self.paths.config_file())?;
         let mut inner = self.inner.write().unwrap();
-        if inner.config.proxy != config.proxy {
-            inner.http = http::build_client(config.proxy.as_deref())?;
-            inner.transfer_http = http::build_transfer_client(config.proxy.as_deref())?;
+        let rebuilt = if inner.config.proxy != config.proxy || config.proxy.is_some() {
+            Some((
+                http::build_client(config.proxy.as_deref())?,
+                http::build_transfer_client(config.proxy.as_deref())?,
+            ))
+        } else {
+            None
+        };
+        config.save(&self.paths.config_file())?;
+        if let Some((http, transfer_http)) = rebuilt {
+            inner.http = http;
+            inner.transfer_http = transfer_http;
         }
         inner.config = config;
         Ok(())
+    }
+
+    fn service_cache_key(&self, service: Service, key: &str) -> Option<String> {
+        let base = self.config().endpoint(service).base_url.clone();
+        if base.is_empty() {
+            return None;
+        }
+        let token = self.secret(service, Secret::Token).ok().flatten()?;
+        if token.is_empty() {
+            return None;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (base, token).hash(&mut hasher);
+        Some(format!("{}:{:016x}:{key}", service.key(), hasher.finish()))
+    }
+
+    pub fn cache_get<T: serde::de::DeserializeOwned>(&self, service: Service, key: &str) -> Option<T> {
+        let scoped = self.service_cache_key(service, key)?;
+        self.cache.get(&scoped)
+    }
+
+    pub fn cache_put<T: Serialize>(&self, service: Service, key: &str, value: &T) {
+        if let Some(scoped) = self.service_cache_key(service, key) {
+            self.cache.put(&scoped, value);
+        }
     }
 
     fn secrets(&self) -> Result<HashMap<String, String>> {

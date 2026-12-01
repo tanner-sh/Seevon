@@ -382,6 +382,64 @@ impl Workspace {
         self.finish(&conn, todo, was_done)
     }
 
+    /// 对已有待办执行字段级局部修改，未传入的业务字段严格保持原值。
+    pub fn patch_todo(&self, id: &str, patch: TodoPatch) -> Result<Todo> {
+        let conn = self.conn.lock().unwrap();
+        let old = load_todo(&conn, id)?
+            .filter(|t| !t.deleted)
+            .ok_or_else(|| Error::Other(format!("待办不存在：{id}")))?;
+        let updated_at = Self::stamp(Some(old.updated_at));
+        let was_done = old.done;
+        let next_done = patch.done.unwrap_or(old.done);
+        let todo = Todo {
+            title: patch.title.unwrap_or(old.title),
+            markdown_notes: match (&patch.markdown_notes, &patch.notes) {
+                (Some(md), _) => *md,
+                (None, Some(_)) => true,
+                (None, None) => old.markdown_notes,
+            },
+            notes: patch.notes.unwrap_or(old.notes),
+            done: next_done,
+            completed_at: match (old.done, next_done) {
+                (false, true) => Some(updated_at),
+                (_, false) => None,
+                _ => old.completed_at,
+            },
+            auto_done: old.auto_done && old.done == next_done,
+            due: match patch.due {
+                Some(d) => (!d.trim().is_empty()).then(|| d.trim().to_string()),
+                None => old.due,
+            },
+            priority: patch.priority.unwrap_or(old.priority),
+            ref_system: match patch.ref_system {
+                Some(s) => (!s.trim().is_empty()).then(|| s.trim().to_string()),
+                None => old.ref_system,
+            },
+            ref_key: match patch.ref_key {
+                Some(k) => (!k.trim().is_empty()).then(|| k.trim().to_string()),
+                None => old.ref_key,
+            },
+            ref_title: match patch.ref_title {
+                Some(t) => (!t.trim().is_empty()).then(|| t.trim().to_string()),
+                None => old.ref_title,
+            },
+            remind_at: match patch.remind_at {
+                Some(r) => r,
+                None => old.remind_at,
+            },
+            repeat: match patch.repeat {
+                Some(r) => (!r.trim().is_empty()).then(|| r.trim().to_string()),
+                None => old.repeat,
+            },
+            checklist: patch.checklist.unwrap_or(old.checklist),
+            attachments: patch.attachments.unwrap_or(old.attachments),
+            updated_at,
+            updated_by: self.device.clone(),
+            ..old
+        };
+        self.finish(&conn, todo, was_done)
+    }
+
     /// 写入待办；重复待办从未完成变为完成时生成下一次并记录 `next_id`；
     /// 取消完成时若生成的下一条仍未完成则自动撤回并恢复重复规则（移植自 Swift 版 `d9f1b07`）。
     fn finish(&self, conn: &Connection, mut todo: Todo, was_done: bool) -> Result<Todo> {
@@ -765,27 +823,38 @@ impl Workspace {
             Some(id) => load_doc(&conn, id)?,
             None => None,
         };
+        let target_id = existing
+            .as_ref()
+            .map(|d| d.id.clone())
+            .or_else(|| input.id.clone())
+            .unwrap_or_else(new_id);
+        ensure_acyclic_parent(&conn, &target_id, input.parent_id.as_deref())?;
         let updated_at = Self::stamp(existing.as_ref().map(|d| d.updated_at));
         let doc = match existing {
-            Some(old) => Doc {
-                title: input.title,
-                content: input.content,
-                parent_id: input.parent_id,
-                tags: clean_tags(input.tags),
-                pinned: input.pinned,
-                source_system: input.source_system.or(old.source_system.clone()),
-                source_key: input.source_key.or(old.source_key.clone()),
-                source_url: input.source_url.or(old.source_url.clone()),
-                published_url: input.published_url.or(old.published_url.clone()),
-                deleted: false,
-                updated_at,
-                updated_by: self.device.clone(),
-                base_at: old.updated_at,
-                ..old
-            },
+            Some(old) => {
+                if old.deleted && old.kind != "daily" {
+                    return Err(Error::Conflict("文档已在回收站中，请先恢复后再保存".into()));
+                }
+                Doc {
+                    title: input.title,
+                    content: input.content,
+                    parent_id: input.parent_id,
+                    tags: clean_tags(input.tags),
+                    pinned: input.pinned,
+                    source_system: input.source_system.or(old.source_system.clone()),
+                    source_key: input.source_key.or(old.source_key.clone()),
+                    source_url: input.source_url.or(old.source_url.clone()),
+                    published_url: input.published_url.or(old.published_url.clone()),
+                    deleted: false,
+                    updated_at,
+                    updated_by: self.device.clone(),
+                    base_at: old.updated_at,
+                    ..old
+                }
+            }
             None => {
                 let kind = if input.kind.is_empty() { "note".to_string() } else { input.kind };
-                let day = input.id.as_deref().and_then(|id| id.strip_prefix("daily-")).map(str::to_string);
+                let day = target_id.strip_prefix("daily-").map(str::to_string);
                 let sort: f64 = conn
                     .query_row(
                         "SELECT COALESCE(MAX(sort), 0) + 1 FROM docs WHERE kind = ?1 AND parent_id IS ?2 AND deleted = 0",
@@ -794,7 +863,7 @@ impl Workspace {
                     )
                     .db()?;
                 Doc {
-                    id: input.id.unwrap_or_else(new_id),
+                    id: target_id,
                     kind,
                     title: input.title,
                     content: input.content,
@@ -814,6 +883,34 @@ impl Workspace {
                     deleted: false,
                 }
             }
+        };
+        write_doc(&conn, &doc, true)?;
+        Ok(doc)
+    }
+
+    /// 对已有文档执行字段级局部修改，未传入的业务字段严格保持原值，并拒绝修改已删除文档或制造父子环。
+    pub fn patch_doc(&self, id: &str, patch: DocPatch) -> Result<Doc> {
+        let conn = self.conn.lock().unwrap();
+        let old = load_doc(&conn, id)?.ok_or_else(|| Error::Other(format!("文档不存在：{id}")))?;
+        if old.deleted {
+            return Err(Error::Conflict("文档已在回收站中，请先恢复后再编辑".into()));
+        }
+        let next_parent = match patch.parent_id {
+            Some(p) => (!p.trim().is_empty()).then(|| p.trim().to_string()),
+            None => old.parent_id.clone(),
+        };
+        ensure_acyclic_parent(&conn, id, next_parent.as_deref())?;
+        let updated_at = Self::stamp(Some(old.updated_at));
+        let doc = Doc {
+            title: patch.title.unwrap_or(old.title),
+            content: patch.content.unwrap_or(old.content),
+            parent_id: next_parent,
+            tags: patch.tags.map(clean_tags).unwrap_or(old.tags),
+            pinned: patch.pinned.unwrap_or(old.pinned),
+            updated_at,
+            updated_by: self.device.clone(),
+            base_at: old.updated_at,
+            ..old
         };
         write_doc(&conn, &doc, true)?;
         Ok(doc)
@@ -843,13 +940,7 @@ impl Workspace {
 
     pub fn move_doc(&self, id: &str, parent_id: Option<&str>, sort: f64) -> Result<Doc> {
         let conn = self.conn.lock().unwrap();
-        let mut cursor = parent_id.map(str::to_string);
-        while let Some(current) = cursor {
-            if current == id {
-                return Err(Error::Other("不能移动到自己的下级页面".into()));
-            }
-            cursor = load_doc(&conn, &current)?.and_then(|d| d.parent_id);
-        }
+        ensure_acyclic_parent(&conn, id, parent_id)?;
         let old = load_doc(&conn, id)?.ok_or_else(|| Error::Other("文档不存在".into()))?;
         let doc = Doc {
             parent_id: parent_id.map(str::to_string),
@@ -866,8 +957,12 @@ impl Workspace {
     pub fn delete_doc(&self, id: &str) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
         let mut queue = vec![id.to_string()];
+        let mut visited = HashSet::new();
         let mut count = 0;
         while let Some(current) = queue.pop() {
+            if !visited.insert(current.clone()) {
+                continue;
+            }
             let mut stmt = conn.prepare("SELECT id FROM docs WHERE parent_id = ?1 AND deleted = 0").db()?;
             let children = stmt.query_map(params![current], |r| r.get::<_, String>(0)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
             queue.extend(children);
@@ -886,19 +981,26 @@ impl Workspace {
         Ok(count)
     }
 
-    /// 恢复软删除的文档及其子节点；若原父节点已删除则挂回根层级（移植自 Swift 版）。
+    /// 恢复软删除的文档及其子节点；若原父节点已删除或形成环则挂回根层级（移植自 Swift 版）。
     pub fn restore_doc(&self, id: &str) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
         let Some(root) = load_doc(&conn, id)? else {
             return Err(Error::Other("文档不存在".into()));
         };
         let parent_alive = match &root.parent_id {
-            Some(pid) => load_doc(&conn, pid)?.is_some_and(|p| !p.deleted),
+            Some(pid) => {
+                load_doc(&conn, pid)?.is_some_and(|p| !p.deleted)
+                    && ensure_acyclic_parent(&conn, id, Some(pid)).is_ok()
+            }
             None => true,
         };
         let mut queue = vec![(id.to_string(), !parent_alive)];
+        let mut visited = HashSet::new();
         let mut count = 0;
         while let Some((current, detach_parent)) = queue.pop() {
+            if !visited.insert(current.clone()) {
+                continue;
+            }
             let mut stmt = conn.prepare("SELECT id FROM docs WHERE parent_id = ?1 AND deleted = 1").db()?;
             let children = stmt.query_map(params![current], |r| r.get::<_, String>(0)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
             for child in children {
@@ -1303,6 +1405,22 @@ fn clean_tags(tags: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+fn ensure_acyclic_parent(conn: &Connection, doc_id: &str, parent_id: Option<&str>) -> Result<()> {
+    let mut visited = HashSet::new();
+    visited.insert(doc_id.to_string());
+    let mut cursor = parent_id.filter(|p| !p.trim().is_empty()).map(str::to_string);
+    while let Some(current) = cursor {
+        if current == doc_id {
+            return Err(Error::Conflict("不能移动到自身或其下级页面".into()));
+        }
+        if !visited.insert(current.clone()) {
+            return Err(Error::Conflict("目标上级页面的祖先链存在循环引用".into()));
+        }
+        cursor = load_doc(conn, &current)?.and_then(|d| d.parent_id);
+    }
+    Ok(())
 }
 
 fn snippet(body: &str, query: &str) -> String {

@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 
 /// 文本最多显示的字节数（日志文件可能很大）。
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
+/// 表格预览最大输入字节数，防止超大文件耗尽宿主内存。
+const MAX_WORKBOOK_BYTES: usize = 64 * 1024 * 1024;
+/// Word 正文 XML 解压后的最大字节数，防止压缩炸弹耗尽内存。
+pub const MAX_DOCX_XML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 2000;
 const MAX_COLS: usize = 80;
 const MAX_SHEETS: usize = 30;
@@ -114,7 +118,20 @@ fn decode(bytes: &[u8]) -> (String, String, bool) {
 }
 
 fn workbook(bytes: &[u8]) -> Preview {
-    let mut book = match open_workbook_auto_from_rs(Cursor::new(bytes.to_vec())) {
+    if bytes.len() > MAX_WORKBOOK_BYTES {
+        return Preview::Unsupported {
+            reason: format!("表格文件过大（超过 {} MB），请下载后使用本地软件打开", MAX_WORKBOOK_BYTES / (1024 * 1024)),
+        };
+    }
+    let owned = bytes.to_vec();
+    match std::panic::catch_unwind(|| workbook_inner(owned)) {
+        Ok(res) => res,
+        Err(_) => Preview::Unsupported { reason: "无法读取表格：工作簿结构异常".into() },
+    }
+}
+
+fn workbook_inner(bytes: Vec<u8>) -> Preview {
+    let mut book = match open_workbook_auto_from_rs(Cursor::new(bytes)) {
         Ok(book) => book,
         Err(e) => return Preview::Unsupported { reason: format!("无法读取表格：{e}") },
     };
@@ -218,21 +235,49 @@ fn archive(bytes: &[u8]) -> Preview {
     let entries = (0..total.min(MAX_ENTRIES))
         .filter_map(|i| {
             let file = archive.by_index_raw(i).ok()?;
-            Some(ArchiveEntry { name: file.name().to_string(), size: file.size(), dir: file.is_dir() })
+            Some(ArchiveEntry {
+                name: file.name().ok()?.into_owned(),
+                size: file.size(),
+                dir: file.is_dir(),
+            })
         })
         .collect();
     Preview::Archive { entries, truncated: total > MAX_ENTRIES }
 }
 
-/// Word 文档：按段落取出文字（表格中的每个单元格也是段落）。
+/// Word 文档：按段落取出文字（表格中的每个单元格也是段落），并在解压阶段限制最大字节数。
 fn docx(bytes: &[u8]) -> Preview {
-    let xml = zip::ZipArchive::new(Cursor::new(bytes)).ok().and_then(|mut archive| {
-        let mut file = archive.by_name("word/document.xml").ok()?;
-        let mut xml = String::new();
-        file.read_to_string(&mut xml).ok()?;
-        Some(xml)
-    });
-    let Some(xml) = xml else { return Preview::Unsupported { reason: "无法读取 Word 文档".into() } };
+    docx_with_limit(bytes, MAX_DOCX_XML_BYTES)
+}
+
+pub fn docx_with_limit(bytes: &[u8], max_xml_bytes: usize) -> Preview {
+    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return Preview::Unsupported { reason: "无法读取 Word 文档".into() };
+    };
+    let Ok(mut file) = archive.by_name("word/document.xml") else {
+        return Preview::Unsupported { reason: "无法读取 Word 文档".into() };
+    };
+    if file.size() > max_xml_bytes as u64 {
+        return Preview::Unsupported {
+            reason: format!("Word 文档正文超过预览上限（{} 字节）", max_xml_bytes),
+        };
+    }
+    let mut raw = Vec::new();
+    if (&mut file)
+        .take((max_xml_bytes as u64).saturating_add(1))
+        .read_to_end(&mut raw)
+        .is_err()
+    {
+        return Preview::Unsupported { reason: "无法读取 Word 文档".into() };
+    }
+    if raw.len() > max_xml_bytes {
+        return Preview::Unsupported {
+            reason: format!("Word 文档正文超过预览上限（{} 字节）", max_xml_bytes),
+        };
+    }
+    let Ok(xml) = String::from_utf8(raw) else {
+        return Preview::Unsupported { reason: "Word 文档编码格式不受支持".into() };
+    };
     let mut reader = XmlReader::from_str(&xml);
     let mut paragraphs = Vec::new();
     let mut current = String::new();
@@ -336,5 +381,27 @@ mod tests {
     fn trims_empty_cells() {
         let rows = trim_rows(vec![vec!["a".into(), "".into()], vec!["".into(), "".into()]]);
         assert_eq!(rows, vec![vec!["a".to_string()]]);
+    }
+
+    #[test]
+    fn enforces_docx_xml_decompression_limit() {
+        let xml = r#"<w:document><w:body><w:p><w:r><w:t>边界测试正文</w:t></w:r></w:p></w:body></w:document>"#;
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        // 刚好达到限额时正常解析
+        assert!(matches!(
+            docx_with_limit(buf.get_ref(), xml.len()),
+            Preview::Document { .. }
+        ));
+        // 超过限额 1 字节时立即返回明确错误
+        let Preview::Unsupported { reason } = docx_with_limit(buf.get_ref(), xml.len() - 1) else {
+            panic!("expected Unsupported when exceeding docx limit");
+        };
+        assert!(reason.contains("超过预览上限"));
     }
 }

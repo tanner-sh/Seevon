@@ -211,20 +211,69 @@ pub async fn start_ipc_server(ctx: Arc<AppContext>) -> Result<IpcServerHandle> {
     }
 }
 
+async fn read_bounded_ipc_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    out.clear();
+    let mut over = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if out.is_empty() && !over {
+                return Ok(None);
+            }
+            return Ok(Some(over));
+        }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let slice = &available[..=nl];
+            if !over && out.len() + slice.len() <= max_bytes {
+                out.extend_from_slice(slice);
+            } else {
+                over = true;
+                out.clear();
+            }
+            reader.consume(nl + 1);
+            return Ok(Some(over));
+        }
+        let len = available.len();
+        if !over && out.len() + len <= max_bytes {
+            out.extend_from_slice(available);
+        } else {
+            over = true;
+            out.clear();
+        }
+        reader.consume(len);
+    }
+}
+
 async fn handle_connection<R, W>(reader: R, mut writer: W, ctx: Arc<AppContext>, expected_token: String) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    handle_connection_with_limit(reader, &mut writer, ctx, expected_token, MAX_IPC_LINE_BYTES).await
+}
+
+async fn handle_connection_with_limit<R, W>(
+    reader: R,
+    writer: &mut W,
+    ctx: Arc<AppContext>,
+    expected_token: String,
+    max_line_bytes: usize,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut lines = BufReader::new(reader);
-    let mut line = String::new();
+    let mut line_buf = Vec::new();
     loop {
-        line.clear();
-        let n = lines.read_line(&mut line).await?;
-        if n == 0 {
+        let Some(over) = read_bounded_ipc_line(&mut lines, &mut line_buf, max_line_bytes).await? else {
             return Ok(());
-        }
-        if line.len() > MAX_IPC_LINE_BYTES {
+        };
+        if over {
             let resp = WireResponse {
                 ok: false,
                 result: None,
@@ -233,10 +282,10 @@ where
                     message: "IPC 请求体超过最大限制".into(),
                 }),
             };
-            send_wire(&mut writer, &resp).await?;
-            return Ok(());
+            send_wire(writer, &resp).await?;
+            continue;
         }
-        let req: WireRequest = match serde_json::from_str(&line) {
+        let req: WireRequest = match serde_json::from_slice(&line_buf) {
             Ok(req) => req,
             Err(e) => {
                 let resp = WireResponse {
@@ -247,7 +296,7 @@ where
                         message: e.to_string(),
                     }),
                 };
-                send_wire(&mut writer, &resp).await?;
+                send_wire(writer, &resp).await?;
                 continue;
             }
         };
@@ -260,7 +309,7 @@ where
                     message: "本机 IPC 令牌校验失败".into(),
                 }),
             };
-            send_wire(&mut writer, &resp).await?;
+            send_wire(writer, &resp).await?;
             return Ok(());
         }
 
@@ -276,7 +325,7 @@ where
                 error: Some(RpcErrorPayload::from_error(&err)),
             },
         };
-        send_wire(&mut writer, &resp).await?;
+        send_wire(writer, &resp).await?;
     }
 }
 
@@ -299,63 +348,99 @@ async fn send_wire<W: AsyncWrite + Unpin>(writer: &mut W, resp: &WireResponse) -
     Ok(())
 }
 
-/// 尝试向桌面端本地 IPC 发送一次请求。连接不可达时返回 `Ok(None)` 以便调用方无缝回退；业务错误返回 `Ok(Some(Err(..)))`。
-pub async fn try_call_ipc(
+#[derive(Debug)]
+pub enum IpcCallOutcome {
+    /// 端点文件不存在或建立连接失败（请求尚未发出，可安全降级直连）。
+    Unavailable,
+    /// 请求已成功发送至桌面端，但在收到合法响应前连接中断（非幂等写操作不得自动重放）。
+    DisconnectedAfterSend,
+    /// 已收到桌面端业务回执。
+    Completed(Result<Value>),
+}
+
+/// 尝试向桌面端本地 IPC 发送一次请求，明确区分“未建立连接”与“请求已发出但丢失回执”。
+pub async fn try_call_ipc_detailed(
     paths: &AppPaths,
     caller: &CallerInfo,
     method: &str,
     params: &Value,
-) -> Option<Result<Value>> {
-    let meta_bytes = std::fs::read(paths.ipc_endpoint_file()).ok()?;
-    let meta: IpcEndpointMeta = serde_json::from_slice(&meta_bytes).ok()?;
+) -> IpcCallOutcome {
+    let Ok(meta_bytes) = std::fs::read(paths.ipc_endpoint_file()) else {
+        return IpcCallOutcome::Unavailable;
+    };
+    let Ok(meta) = serde_json::from_slice::<IpcEndpointMeta>(&meta_bytes) else {
+        return IpcCallOutcome::Unavailable;
+    };
     let wire_req = WireRequest {
         token: meta.token,
         caller: caller.clone(),
         method: method.to_string(),
         params: params.clone(),
     };
-    let mut payload = serde_json::to_vec(&wire_req).ok()?;
+    let Ok(mut payload) = serde_json::to_vec(&wire_req) else {
+        return IpcCallOutcome::Unavailable;
+    };
     payload.push(b'\n');
 
     #[cfg(unix)]
     if meta.transport == "unix" {
-        let stream = tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::UnixStream::connect(&meta.address))
-            .await
-            .ok()?
-            .ok()?;
+        let Ok(Ok(stream)) =
+            tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::UnixStream::connect(&meta.address)).await
+        else {
+            return IpcCallOutcome::Unavailable;
+        };
         let (r, w) = stream.into_split();
         return exchange_once(r, w, &payload).await;
     }
 
-    let stream = tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&meta.address))
-        .await
-        .ok()?
-        .ok()?;
+    let Ok(Ok(stream)) =
+        tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&meta.address)).await
+    else {
+        return IpcCallOutcome::Unavailable;
+    };
     let (r, w) = stream.into_split();
     exchange_once(r, w, &payload).await
 }
 
-async fn exchange_once<R, W>(reader: R, mut writer: W, payload: &[u8]) -> Option<Result<Value>>
+/// 兼容探测辅助：仅在收到回执时返回 `Some`。
+pub async fn try_call_ipc(
+    paths: &AppPaths,
+    caller: &CallerInfo,
+    method: &str,
+    params: &Value,
+) -> Option<Result<Value>> {
+    match try_call_ipc_detailed(paths, caller, method, params).await {
+        IpcCallOutcome::Completed(res) => Some(res),
+        IpcCallOutcome::Unavailable | IpcCallOutcome::DisconnectedAfterSend => None,
+    }
+}
+
+async fn exchange_once<R, W>(reader: R, mut writer: W, payload: &[u8]) -> IpcCallOutcome
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    writer.write_all(payload).await.ok()?;
-    writer.flush().await.ok()?;
-    let mut line = String::new();
-    let n = BufReader::new(reader).read_line(&mut line).await.ok()?;
-    if n == 0 {
-        return None;
+    if writer.write_all(payload).await.is_err() || writer.flush().await.is_err() {
+        return IpcCallOutcome::Unavailable;
     }
-    let resp: WireResponse = serde_json::from_str(&line).ok()?;
+    let mut line = String::new();
+    let Ok(n) = BufReader::new(reader).read_line(&mut line).await else {
+        return IpcCallOutcome::DisconnectedAfterSend;
+    };
+    if n == 0 {
+        return IpcCallOutcome::DisconnectedAfterSend;
+    }
+    let Ok(resp) = serde_json::from_str::<WireResponse>(&line) else {
+        return IpcCallOutcome::DisconnectedAfterSend;
+    };
     if resp.ok {
-        Some(Ok(resp.result.unwrap_or(Value::Null)))
+        IpcCallOutcome::Completed(Ok(resp.result.unwrap_or(Value::Null)))
     } else {
         let err = resp
             .error
             .map(RpcErrorPayload::into_error)
             .unwrap_or_else(|| Error::Other("IPC 调用失败".into()));
-        Some(Err(err))
+        IpcCallOutcome::Completed(Err(err))
     }
 }
 
@@ -416,9 +501,14 @@ impl HybridBackend {
         params: Value,
     ) -> Result<(Value, &'static str)> {
         match self.mode {
-            ExecutionMode::IpcOnly => match try_call_ipc(&self.paths, caller, method, &params).await {
-                Some(res) => res.map(|v| (v, "desktop-ipc")),
-                None => Err(Error::Other("Seevon 桌面端当前未运行，无法使用 --ipc-only 模式".into())),
+            ExecutionMode::IpcOnly => match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
+                IpcCallOutcome::Completed(res) => res.map(|v| (v, "desktop-ipc")),
+                IpcCallOutcome::DisconnectedAfterSend => Err(Error::Other(
+                    "桌面端 IPC 在请求已发出后断开连接，操作结果待核对，未自动重试".into(),
+                )),
+                IpcCallOutcome::Unavailable => Err(Error::Other(
+                    "Seevon 桌面端当前未运行，无法使用 --ipc-only 模式".into(),
+                )),
             },
             ExecutionMode::Standalone => {
                 let ctx = self.ensure_standalone().await?;
@@ -432,8 +522,14 @@ impl HybridBackend {
                     let val = rpc::dispatch(&ctx, caller, method, params).await?;
                     return Ok((val, "standalone"));
                 }
-                if let Some(res) = try_call_ipc(&self.paths, caller, method, &params).await {
-                    return res.map(|v| (v, "desktop-ipc"));
+                match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
+                    IpcCallOutcome::Completed(res) => return res.map(|v| (v, "desktop-ipc")),
+                    IpcCallOutcome::DisconnectedAfterSend if !rpc::is_read_only_method(method) => {
+                        return Err(Error::Other(
+                            "桌面端在处理请求期间退出或中断响应，写操作可能已生效；为避免重复提交未自动重放，请先核对当前状态".into(),
+                        ));
+                    }
+                    IpcCallOutcome::DisconnectedAfterSend | IpcCallOutcome::Unavailable => {}
                 }
                 let ctx = self.ensure_standalone().await?;
                 let val = rpc::dispatch(&ctx, caller, method, params).await?;
@@ -516,5 +612,98 @@ mod tests {
         assert_eq!(fallback_route, "standalone");
         assert_eq!(todos.as_array().unwrap().len(), 1);
         assert_eq!(todos[0]["title"], "通过 IPC 创建的待办");
+    }
+
+    #[tokio::test]
+    async fn does_not_replay_write_when_ipc_drops_after_request_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+
+        // 用 TCP 本地监听模拟桌面端在收到写请求后、回写响应前意外退出
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::fs::create_dir_all(&paths.cache_dir).unwrap();
+        let meta = IpcEndpointMeta {
+            pid: std::process::id(),
+            transport: "tcp".into(),
+            address: addr.to_string(),
+            token: "test-token".into(),
+            started_at: 1,
+        };
+        std::fs::write(paths.ipc_endpoint_file(), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        let accept_once = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut req_line = String::new();
+            reader.read_line(&mut req_line).await.unwrap();
+            // 不返回响应直接关闭连接，模拟宿主完成写入后崩溃
+        });
+
+        let backend = HybridBackend::new(paths.clone(), ExecutionMode::Auto);
+        let caller = CallerInfo::cli(false);
+        let res = backend
+            .call_with_route(
+                &caller,
+                "ws_save_todo",
+                json!({ "input": { "title": "绝不能被重放的写操作" } }),
+            )
+            .await;
+        accept_once.await.unwrap();
+        assert!(res.is_err(), "已发送但丢失回执的写请求不得在独立模式自动重放");
+
+        // 确认 standalone 本地库中没有因为自动重放产生记录
+        let todos = backend.call(&caller, "ws_todos", json!({})).await.unwrap();
+        assert_eq!(todos.as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn bounded_ipc_line_rejects_oversized_request_and_keeps_connection_usable() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        let (client, server) = tokio::io::duplex(8192);
+        let (srv_r, mut srv_w) = tokio::io::split(server);
+        let srv_task = tokio::spawn(async move {
+            handle_connection_with_limit(srv_r, &mut srv_w, ctx, "tok".into(), 256)
+                .await
+                .unwrap();
+        });
+
+        let (cli_r, mut cli_w) = tokio::io::split(client);
+        let mut cli_lines = BufReader::new(cli_r);
+
+        // 1. 超过 256 字节限额的请求被流式拦截并返回 PAYLOAD_TOO_LARGE
+        let big = format!(
+            "{{\"token\":\"tok\",\"caller\":{{\"channel\":\"cli\",\"actor\":\"t\"}},\"method\":\"ping\",\"params\":{{\"pad\":\"{}\"}}}}\n",
+            "x".repeat(400)
+        );
+        cli_w.write_all(big.as_bytes()).await.unwrap();
+        cli_w.flush().await.unwrap();
+        let mut resp_line = String::new();
+        cli_lines.read_line(&mut resp_line).await.unwrap();
+        let resp: WireResponse = serde_json::from_str(&resp_line).unwrap();
+        assert!(!resp.ok);
+        assert_eq!(resp.error.unwrap().code, "PAYLOAD_TOO_LARGE");
+
+        // 2. 同一连接后续正常请求继续成功处理
+        let ok_req = "{\"token\":\"tok\",\"caller\":{\"channel\":\"cli\",\"actor\":\"t\"},\"method\":\"ping\",\"params\":{}}\n";
+        cli_w.write_all(ok_req.as_bytes()).await.unwrap();
+        cli_w.flush().await.unwrap();
+        resp_line.clear();
+        cli_lines.read_line(&mut resp_line).await.unwrap();
+        let ok_resp: WireResponse = serde_json::from_str(&resp_line).unwrap();
+        assert!(ok_resp.ok);
+
+        drop(cli_w);
+        drop(cli_lines);
+        srv_task.await.unwrap();
     }
 }

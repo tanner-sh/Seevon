@@ -85,13 +85,20 @@ jobs:
 
       - run: npm ci
 
-      - name: Build installers
+      - name: Build CLI sidecar and installers
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
-        run: npm run tauri build -- --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
+          SEEVON_SKIP_CLI_BUILD: "1"
+        run: |
+          cargo build --release --locked --target "$TARGET" -p seevon-cli
+          ext=""
+          if [[ "$TARGET" == *windows* ]]; then ext=".exe"; fi
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp "target/$TARGET/release/seevon$ext" "apps/desktop/src-tauri/binaries/seevon-$TARGET$ext"
+          npm run tauri build -- --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

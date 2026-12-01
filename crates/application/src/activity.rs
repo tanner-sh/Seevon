@@ -1,7 +1,7 @@
 //! 动态中心：定期或按需查询 Jira 和 Wiki 上与当前用户有关的变化，保存在本机缓存中并维护已读状态。
 
 use chrono::{DateTime, Duration, FixedOffset, Local};
-use seevon_core::{Error, Result};
+use seevon_core::{Error, Result, Service};
 use seevon_jira::{ActivityEvent, parse_time};
 use serde::{Deserialize, Serialize};
 
@@ -37,11 +37,11 @@ pub struct ActivityPoll {
 
 impl ActivityStore {
     fn load(ctx: &AppContext) -> Self {
-        ctx.cache.get(STORE_KEY).unwrap_or_default()
+        ctx.cache_get(Service::Jira, STORE_KEY).unwrap_or_default()
     }
 
     fn save(&self, ctx: &AppContext) {
-        ctx.cache.put(STORE_KEY, self);
+        ctx.cache_put(Service::Jira, STORE_KEY, self);
     }
 
     fn feed(&self) -> ActivityFeed {

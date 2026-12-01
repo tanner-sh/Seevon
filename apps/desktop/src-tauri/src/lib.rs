@@ -23,16 +23,29 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("seevon", asset::handle)
         .setup(|app| {
-            let config_dir = app.path().app_config_dir()?;
-            let data_dir = app.path().app_data_dir()?;
-            let cache_dir = app.path().app_cache_dir()?;
-            // 开发版每次编译签名都会变，钥匙串会反复要求授权，因此改用本地私有文件
-            let store = if cfg!(debug_assertions) {
-                Store::File(config_dir.join("dev-credentials.json"))
+            let base_paths = if std::env::var_os("SEEVON_HOME").is_some_and(|v| !v.is_empty())
+                || std::env::var("SEEVON_PROFILE")
+                    .ok()
+                    .map(|p| p.trim().to_string())
+                    .is_some_and(|p| !p.is_empty() && p != "default")
+            {
+                seevon_core::AppPaths::resolve(None)?
             } else {
-                Store::Keychain
+                seevon_core::AppPaths {
+                    config_dir: app.path().app_config_dir()?,
+                    data_dir: app.path().app_data_dir()?,
+                    cache_dir: app.path().app_cache_dir()?,
+                }
             };
-            app.manage(state::AppState::load(app.handle().clone(), config_dir, cache_dir, data_dir, store)?);
+            // 开发版每次编译签名都会变，钥匙串会反复要求授权，因此统一由 Store::default_for 按构建模式与 Profile 选择后端
+            let store = Store::default_for(&base_paths.config_dir);
+            app.manage(state::AppState::load(
+                app.handle().clone(),
+                base_paths.config_dir,
+                base_paths.cache_dir,
+                base_paths.data_dir,
+                store,
+            )?);
             app.manage(viewer_window::ViewerWindows::default());
             appearance::setup(app.handle());
             {

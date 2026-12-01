@@ -78,12 +78,14 @@ export function KnowledgePage() {
     return map;
   }, [pages]);
 
-  // 选中的页面所在的上级都展开
+  // 选中的页面所在的上级都展开（带访问集合防成环死循环）
   useEffect(() => {
     if (!selected || !pages) return;
     const chain: string[] = [];
+    const seen = new Set<string>([selected]);
     let cursor = pages.find((p) => p.id === selected)?.parentId ?? null;
-    while (cursor) {
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
       chain.push(cursor);
       cursor = pages.find((p) => p.id === cursor)?.parentId ?? null;
     }
@@ -109,8 +111,12 @@ export function KnowledgePage() {
     }
   };
 
-  /** 某个页面的所有下级页面 id。 */
-  const descendants = (id: string): string[] => (byParent.get(id) ?? []).flatMap((c) => [c.id, ...descendants(c.id)]);
+  /** 某个页面的所有下级页面 id（防环安全遍历）。 */
+  const descendants = (id: string, visited = new Set<string>()): string[] => {
+    if (visited.has(id)) return [];
+    visited.add(id);
+    return (byParent.get(id) ?? []).flatMap((c) => (visited.has(c.id) ? [] : [c.id, ...descendants(c.id, visited)]));
+  };
 
   const openPageDialog = (kind: "move" | "publish", id: string) =>
     guarded(async () => {

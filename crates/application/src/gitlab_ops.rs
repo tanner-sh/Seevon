@@ -1,6 +1,6 @@
 //! GitLab 应用服务：仓库项目缓存与合并请求审查全链路上下文聚合。
 
-use seevon_core::Result;
+use seevon_core::{Result, Service};
 use seevon_gitlab::{Approvals, Commit, Discussion, MergeRequest, MrChanges, Project};
 use serde::Serialize;
 
@@ -10,13 +10,13 @@ use crate::context::AppContext;
 const PROJECTS_CACHE_KEY: &str = "gitlab:projects";
 
 pub fn cached_projects(ctx: &AppContext) -> Option<Vec<Project>> {
-    ctx.cache.get(PROJECTS_CACHE_KEY)
+    ctx.cache_get(Service::Gitlab, PROJECTS_CACHE_KEY)
 }
 
 pub async fn projects(ctx: &AppContext, search: Option<&str>) -> Result<Vec<Project>> {
     let list = ctx.gitlab()?.projects(search, 300).await?;
     if search.is_none_or(|s| s.trim().is_empty()) {
-        ctx.cache.put(PROJECTS_CACHE_KEY, &list);
+        ctx.cache_put(Service::Gitlab, PROJECTS_CACHE_KEY, &list);
     }
     Ok(list)
 }

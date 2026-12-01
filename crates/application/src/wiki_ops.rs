@@ -62,7 +62,7 @@ impl From<Space> for SpaceOut {
 }
 
 pub fn cached_spaces(ctx: &AppContext) -> Option<Vec<SpaceOut>> {
-    ctx.cache.get(SPACES_CACHE)
+    ctx.cache_get(Service::Confluence, SPACES_CACHE)
 }
 
 pub async fn wiki_spaces(ctx: &AppContext) -> Result<Vec<SpaceOut>> {
@@ -73,7 +73,7 @@ pub async fn wiki_spaces(ctx: &AppContext) -> Result<Vec<SpaceOut>> {
         .into_iter()
         .map(SpaceOut::from)
         .collect();
-    ctx.cache.put(SPACES_CACHE, &spaces);
+    ctx.cache_put(Service::Confluence, SPACES_CACHE, &spaces);
     Ok(spaces)
 }
 
@@ -82,11 +82,11 @@ pub async fn wiki_page(ctx: &AppContext, page: &str) -> Result<PageDetail> {
     let cache_key = format!("wiki-page-{id}");
     let detail = match ctx.confluence()?.page_detail(&id).await {
         Ok(detail) => {
-            ctx.cache.put(&cache_key, &detail);
+            ctx.cache_put(Service::Confluence, &cache_key, &detail);
             detail
         }
         // 网络不可用时退回到上次打开过的内容，界面以只读的离线状态显示
-        Err(e) if e.is_network() => match ctx.cache.get::<PageDetail>(&cache_key) {
+        Err(e) if e.is_network() => match ctx.cache_get::<PageDetail>(Service::Confluence, &cache_key) {
             Some(cached) => PageDetail { offline: true, can_edit: false, ..cached },
             None => return Err(e),
         },
@@ -448,30 +448,127 @@ pub struct AgentCommitResult {
     pub url: String,
 }
 
-/// 面向 Agent 的第一步：准备无损可编辑会话，将复杂宏隐藏为不可变占位标签并缓存还原表。
+const WIKI_EDIT_TTL_MS: i64 = 2 * 3600 * 1000;
+
+fn wiki_edit_sessions_dir(ctx: &AppContext) -> PathBuf {
+    ctx.paths.cache_dir.join("wiki-edit-sessions")
+}
+
+fn valid_edit_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn store_wiki_edit_session(ctx: &AppContext, token: &str, session: &CachedWikiEdit, now_ms: i64) -> Result<()> {
+    let dir = wiki_edit_sessions_dir(ctx);
+    std::fs::create_dir_all(&dir)?;
+    // 顺手清理超过 2 小时的过期会话文件
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let expired = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<CachedWikiEdit>(&raw).ok())
+                .is_none_or(|s| now_ms - s.created_at_ms >= WIKI_EDIT_TTL_MS);
+            if expired {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let path = dir.join(format!("{token}.json"));
+    let tmp = dir.join(format!(".{token}.json.tmp"));
+    let text = serde_json::to_string(session)?;
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path)?;
+    ctx.wiki_edit_tokens
+        .lock()
+        .unwrap()
+        .insert(token.to_string(), session.clone());
+    Ok(())
+}
+
+fn load_wiki_edit_session(ctx: &AppContext, token: &str) -> Result<CachedWikiEdit> {
+    if !valid_edit_token(token) {
+        return Err(Error::Other("非法的编辑会话令牌（editToken）".into()));
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let current_base = ctx.config().base_url(Service::Confluence)?.to_string();
+    let path = wiki_edit_sessions_dir(ctx).join(format!("{token}.json"));
+    let from_disk = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<CachedWikiEdit>(&raw).ok());
+    let session = match from_disk {
+        Some(s) => s,
+        None => ctx
+            .wiki_edit_tokens
+            .lock()
+            .unwrap()
+            .get(token)
+            .cloned()
+            .ok_or_else(|| {
+                Error::Other("编辑会话（editToken）不存在或已过期，请重新执行 wiki_edit_prepare".into())
+            })?,
+    };
+    if now_ms - session.created_at_ms >= WIKI_EDIT_TTL_MS {
+        let _ = remove_wiki_edit_session(ctx, token);
+        return Err(Error::Other(
+            "编辑会话（editToken）已超过 2 小时有效期，请重新执行 wiki_edit_prepare".into(),
+        ));
+    }
+    if !session.base_url.is_empty() && session.base_url != current_base {
+        return Err(Error::Conflict(
+            "当前 Confluence 实例地址已变更，原编辑会话失效，请重新执行 wiki_edit_prepare".into(),
+        ));
+    }
+    Ok(session)
+}
+
+fn remove_wiki_edit_session(ctx: &AppContext, token: &str) -> Result<()> {
+    ctx.wiki_edit_tokens.lock().unwrap().remove(token);
+    if valid_edit_token(token) {
+        let path = wiki_edit_sessions_dir(ctx).join(format!("{token}.json"));
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
+/// 面向 Agent / CLI 的第一步：准备无损可编辑会话，将复杂宏隐藏为不可变占位标签并落盘短期还原表。
 pub async fn wiki_agent_prepare_edit(ctx: &AppContext, page: &str) -> Result<AgentPreparedEdit> {
     let id = resolve_page_id(ctx, page).await?;
-    let p = ctx.confluence()?.page(&id).await?;
+    let confluence = ctx.confluence()?;
+    let base_url = confluence.base_url().trim_end_matches('/').to_string();
+    let p = confluence.page(&id).await?;
     let editable = edit::to_editable(&p.storage)?;
     let token = Uuid::new_v4().simple().to_string();
     let placeholder_count = editable.fragments.len();
     let now = chrono::Utc::now().timestamp_millis();
-    {
-        let mut cache = ctx.wiki_edit_tokens.lock().unwrap();
-        // 清理超过 2 小时的过期编辑会话
-        cache.retain(|_, v| now - v.created_at_ms < 2 * 3600 * 1000);
-        cache.insert(
-            token.clone(),
-            CachedWikiEdit {
-                page_id: p.id.clone(),
-                title: p.title.clone(),
-                space_key: p.space_key.clone(),
-                base_version: p.version,
-                fragments: editable.fragments,
-                created_at_ms: now,
-            },
-        );
-    }
+    store_wiki_edit_session(
+        ctx,
+        &token,
+        &CachedWikiEdit {
+            base_url,
+            page_id: p.id.clone(),
+            title: p.title.clone(),
+            space_key: p.space_key.clone(),
+            base_version: p.version,
+            fragments: editable.fragments,
+            created_at_ms: now,
+        },
+        now,
+    )?;
     Ok(AgentPreparedEdit {
         edit_token: token,
         page_id: p.id,
@@ -480,11 +577,11 @@ pub async fn wiki_agent_prepare_edit(ctx: &AppContext, page: &str) -> Result<Age
         base_version: p.version,
         editable_xhtml: editable.html,
         placeholder_count,
-        instructions: "请仅修改需要调整的 XHTML 段落，完整保留所有带有 data-nwz-fragment 属性的占位标签不删改；先以 dry_run=true 调用提交工具核对 diff，确认无误后再以 dry_run=false 保存。".into(),
+        instructions: "请仅修改需要调整的普通 XHTML 段落，完整保留所有带有 data-sv / data-sv-open / data-sv-close 属性的受保护占位标签（或 <!--seevon:N--> 标记）不删改；先以 dry_run=true 预览核对 diff，确认无误后再以 dry_run=false 保存。".into(),
     })
 }
 
-/// 面向 Agent 的第二步：凭 `edit_token` 还原字节级无损 Storage，支持 `dry_run` 预览与乐观锁提交。
+/// 面向 Agent / CLI 的第二步：凭 `edit_token` 还原字节级无损 Storage，支持跨进程 `dry_run` 预览与乐观锁提交。
 pub async fn wiki_agent_commit_edit(
     ctx: &AppContext,
     edit_token: &str,
@@ -494,43 +591,46 @@ pub async fn wiki_agent_commit_edit(
     message: &str,
     dry_run: bool,
 ) -> Result<AgentCommitResult> {
-    let cached = ctx
-        .wiki_edit_tokens
-        .lock()
-        .unwrap()
-        .get(edit_token)
-        .cloned()
-        .ok_or_else(|| Error::Other("编辑会话（editToken）不存在或已过期，请重新执行 wiki_edit_prepare".into()))?;
-    let preview = wiki_preview_save(ctx, Some(&cached.page_id), editable_xhtml, &cached.fragments).await?;
+    let cached = load_wiki_edit_session(ctx, edit_token)?;
+    let storage = edit::from_editable_preserving_all(editable_xhtml, &cached.fragments)?;
     let confluence = ctx.confluence()?;
+    let current = confluence.page(&cached.page_id).await?;
+    let diff_text = diff::unified(&current.storage, &storage);
+    let changed = normalize_entities(&current.storage) != normalize_entities(&storage);
     let url = confluence.page_url(&cached.page_id);
     if dry_run {
         return Ok(AgentCommitResult {
             dry_run: true,
-            changed: preview.changed,
-            diff: preview.diff,
+            changed,
+            diff: diff_text,
             new_version: None,
             url,
         });
     }
-    let final_title = title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&cached.title);
-    let version = wiki_save(
-        ctx,
-        &cached.page_id,
-        final_title,
-        editable_xhtml,
-        &cached.fragments,
-        cached.base_version,
-        minor_edit,
-        message,
-        None,
-    )
-    .await?;
-    ctx.wiki_edit_tokens.lock().unwrap().remove(edit_token);
+    let final_title = title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&cached.title);
+    if final_title.trim().is_empty() {
+        return Err(Error::Other("页面标题不能为空".into()));
+    }
+    let version = confluence
+        .save_page(
+            &cached.page_id,
+            final_title.trim(),
+            &storage,
+            cached.base_version,
+            minor_edit,
+            message.trim(),
+        )
+        .await?;
+    ctx.emit(WIKI_PAGE_CHANGED_EVENT, &cached.page_id);
+    wake_wiki_index(ctx);
+    let _ = remove_wiki_edit_session(ctx, edit_token);
     Ok(AgentCommitResult {
         dry_run: false,
-        changed: preview.changed,
-        diff: preview.diff,
+        changed,
+        diff: diff_text,
         new_version: Some(version),
         url,
     })
@@ -852,11 +952,15 @@ pub struct Published {
     pub doc: Option<Doc>,
 }
 
-fn published_url(confluence: &ConfluenceClient, page_id: &str, version: u64) -> String {
-    format!("{}&pageVersion={version}", confluence.page_url(page_id))
+fn published_url(confluence: &ConfluenceClient, page_id: &str, version: u64, pending_attachments: bool) -> String {
+    if pending_attachments {
+        format!("{}&pageVersion={version}&pendingAttachments=1", confluence.page_url(page_id))
+    } else {
+        format!("{}&pageVersion={version}", confluence.page_url(page_id))
+    }
 }
 
-fn parse_published(url: &str) -> Option<(String, u64)> {
+fn parse_published(url: &str) -> Option<(String, u64, bool)> {
     let id = parse_page_id(url)?;
     let version = url
         .split("pageVersion=")
@@ -865,7 +969,25 @@ fn parse_published(url: &str) -> Option<(String, u64)> {
         .next()?
         .parse()
         .ok()?;
-    Some((id, version))
+    let pending = url.contains("pendingAttachments=1");
+    Some((id, version, pending))
+}
+
+fn matches_confluence_instance(published_url: &str, base_url: &str) -> bool {
+    let base = base_url.trim_end_matches('/');
+    !base.is_empty() && (published_url == base || published_url.starts_with(&format!("{base}/")))
+}
+
+async fn persist_doc_published(ctx: &AppContext, doc_id: &Option<String>, url: String) -> Result<Option<Doc>> {
+    match doc_id {
+        Some(id) => {
+            let doc_id_owned = id.clone();
+            let updated_doc = ctx.run_ws(move |ws| ws.set_published(&doc_id_owned, &url)).await?;
+            ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+            Ok(Some(updated_doc))
+        }
+        None => Ok(None),
+    }
 }
 
 /// 将前端已转换（或 Rust 转换）的 Storage 发布到 Wiki。
@@ -880,6 +1002,7 @@ pub async fn ws_publish_to_wiki(
 ) -> Result<Published> {
     let confluence = ctx.confluence()?;
     let mode = mode.unwrap_or_else(|| "create".into());
+    let trimmed_title = title.trim();
     let mut storage = storage;
     let mut files = Vec::new();
     for id in assets {
@@ -890,54 +1013,104 @@ pub async fn ws_publish_to_wiki(
             files.push((filename, mime, data));
         }
     }
-    let (page_id, version, updated) = if mode == "create" {
-        let parent_id = parse_page_id(&parent).ok_or_else(|| Error::Other("无法识别的上级页面地址".into()))?;
-        let id = confluence.create_page(&parent_id, title.trim(), &storage).await?;
-        (id, 1, false)
-    } else {
-        let id = doc_id.clone().ok_or_else(|| Error::Other("缺少知识库页面".into()))?;
-        let doc = ctx
-            .run_ws(move |ws| ws.doc(&id))
-            .await?
-            .ok_or_else(|| Error::Other("知识库页面不存在".into()))?;
-        let (page_id, published_version) = doc
-            .published_url
-            .as_deref()
-            .and_then(parse_published)
-            .ok_or_else(|| Error::Other("这篇知识库页面还没有发布过".into()))?;
-        let base = if mode == "overwrite" {
-            confluence.page(&page_id).await?.version
-        } else {
-            published_version
-        };
-        let message = "从 Seevon 知识库更新";
-        let version = confluence
-            .save_page(&page_id, title.trim(), &storage, base, false, message)
-            .await?;
-        (page_id, version, true)
-    };
-    let existing = if updated {
-        confluence.attachment_names(&page_id).await.unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    for (filename, mime, data) in files.into_iter().filter(|(name, ..)| !existing.contains(name)) {
-        confluence.attach(&page_id, &filename, &mime, data).await?;
-    }
-    let url = published_url(&confluence, &page_id, version);
-    let doc = match doc_id {
+
+    let existing_doc = match &doc_id {
         Some(id) => {
-            let u = url.clone();
-            let updated_doc = ctx.run_ws(move |ws| ws.set_published(&id, &u)).await?;
-            ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
-            Some(updated_doc)
+            let lookup = id.clone();
+            ctx.run_ws(move |ws| ws.doc(&lookup)).await?
         }
         None => None,
     };
+
+    // 若上一次创建页面后在上传附件阶段中断，直接重试 create 时自动衔接到已创建的同实例页面补传附件，避免同名冲突与重复创建
+    let resume_incomplete_create = mode == "create"
+        && existing_doc
+            .as_ref()
+            .and_then(|d| d.published_url.as_deref())
+            .is_some_and(|u| {
+                matches_confluence_instance(u, confluence.base_url())
+                    && parse_published(u).is_some_and(|(_, _, pending)| pending)
+            });
+
+    let (page_id, version, updated) = if mode == "create" && !resume_incomplete_create {
+        let parent_id = parse_page_id(&parent).ok_or_else(|| Error::Other("无法识别的上级页面地址".into()))?;
+        let id = confluence.create_page(&parent_id, trimmed_title, &storage).await?;
+        (id, 1, false)
+    } else {
+        let doc = existing_doc.ok_or_else(|| {
+            if doc_id.is_some() {
+                Error::Other("知识库页面不存在".into())
+            } else {
+                Error::Other("缺少知识库页面".into())
+            }
+        })?;
+        let raw_published_url = doc
+            .published_url
+            .as_deref()
+            .ok_or_else(|| Error::Other("这篇知识库页面还没有发布过".into()))?;
+        if !matches_confluence_instance(raw_published_url, confluence.base_url()) {
+            return Err(Error::Conflict(
+                "这篇知识库页面发布在另一个 Confluence 实例，无法直接更新当前实例；请选择新建页面重新发布".into(),
+            ));
+        }
+        let (page_id, published_version, _) = parse_published(raw_published_url)
+            .ok_or_else(|| Error::Other("这篇知识库页面还没有发布过".into()))?;
+        let remote = confluence.page(&page_id).await?;
+        let base = if mode == "overwrite" {
+            remote.version
+        } else if remote.version != published_version {
+            return Err(Error::Conflict(format!(
+                "远端页面已更新至版本 {}（本地记录版本 {}），请刷新确认或选择覆盖发布",
+                remote.version, published_version
+            )));
+        } else {
+            published_version
+        };
+        // 若远端正文与标题已与本次提交一致（例如上次仅部分附件失败后的重试），跳过重复保存避免版本号无谓递增
+        let version = if remote.title.trim() == trimmed_title
+            && normalize_entities(&remote.storage) == normalize_entities(&storage)
+        {
+            remote.version
+        } else {
+            let message = "从 Seevon 知识库更新";
+            confluence
+                .save_page(&page_id, trimmed_title, &storage, base, false, message)
+                .await?
+        };
+        (page_id, version, !resume_incomplete_create)
+    };
+
+    // 正文已成功落入远端：在上传附件前先持久化发布记录，确保中途任一附件失败后可安全续传
+    let mut saved_doc = if !files.is_empty() {
+        persist_doc_published(
+            ctx,
+            &doc_id,
+            published_url(&confluence, &page_id, version, true),
+        )
+        .await?
+    } else {
+        None
+    };
+
+    if !files.is_empty() {
+        let existing = if updated || resume_incomplete_create {
+            confluence.attachment_names(&page_id).await?
+        } else {
+            Vec::new()
+        };
+        for (filename, mime, data) in files.into_iter().filter(|(name, ..)| !existing.contains(name)) {
+            confluence.attach(&page_id, &filename, &mime, data).await?;
+        }
+    }
+
+    let final_url = published_url(&confluence, &page_id, version, false);
+    if doc_id.is_some() {
+        saved_doc = persist_doc_published(ctx, &doc_id, final_url).await?;
+    }
     Ok(Published {
         url: confluence.page_url(&page_id),
         updated,
-        doc,
+        doc: saved_doc,
     })
 }
 
@@ -1096,4 +1269,347 @@ pub async fn clip_wiki_to_kb(
 
 pub fn wiki_users_map(list: Vec<(String, String)>) -> HashMap<String, String> {
     list.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::NoopEventSink;
+    use seevon_core::AppPaths;
+    use seevon_core::secrets::{Secret, Store};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Default)]
+    struct MockWikiState {
+        pages: HashMap<String, (String, u64, String)>, // id -> (title, version, storage)
+        attachments: HashMap<String, Vec<String>>,     // page_id -> filenames
+        created_count: usize,
+        fail_second_attach_once: bool,
+        attach_calls: usize,
+    }
+
+    async fn spawn_mock_confluence(state: Arc<Mutex<MockWikiState>>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let st = state.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut header_end = None;
+                    let mut tmp = [0u8; 4096];
+                    loop {
+                        let Ok(n) = stream.read(&mut tmp).await else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                        }
+                        if let Some(hend) = header_end {
+                            let head_str = String::from_utf8_lossy(&buf[..hend]);
+                            let cl = head_str
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= hend + cl {
+                                break;
+                            }
+                        }
+                    }
+                    let Some(hend) = header_end else { return };
+                    let head_str = String::from_utf8_lossy(&buf[..hend]).into_owned();
+                    let req_line = head_str.lines().next().unwrap_or_default();
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default();
+                    let full_path = parts.next().unwrap_or_default();
+                    let path = full_path.split('?').next().unwrap_or(full_path);
+                    let body_bytes = &buf[hend..];
+
+                    let (status, resp_json) = {
+                        let mut guard = st.lock().unwrap();
+                        if method == "GET" && path.ends_with("/child/attachment") {
+                            let page_id = path
+                                .trim_start_matches("/rest/api/content/")
+                                .trim_end_matches("/child/attachment");
+                            let names = guard.attachments.get(page_id).cloned().unwrap_or_default();
+                            let results: Vec<Value> = names
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, name)| json!({ "id": format!("att-{i}"), "title": name }))
+                                .collect();
+                            ("200 OK", json!({ "results": results }))
+                        } else if method == "POST" && path.ends_with("/child/attachment") {
+                            let page_id = path
+                                .trim_start_matches("/rest/api/content/")
+                                .trim_end_matches("/child/attachment")
+                                .to_string();
+                            guard.attach_calls += 1;
+                            if guard.fail_second_attach_once && guard.attach_calls == 2 {
+                                guard.fail_second_attach_once = false;
+                                ("500 Internal Server Error", json!({ "message": "simulated upload failure" }))
+                            } else {
+                                let raw_body = String::from_utf8_lossy(body_bytes);
+                                if let Some(fname) = raw_body
+                                    .split("filename=\"")
+                                    .nth(1)
+                                    .and_then(|s| s.split('"').next())
+                                {
+                                    guard
+                                        .attachments
+                                        .entry(page_id)
+                                        .or_default()
+                                        .push(fname.to_string());
+                                }
+                                ("200 OK", json!({ "results": [] }))
+                            }
+                        } else if method == "GET" && path.starts_with("/rest/api/content/") {
+                            let id = path.trim_start_matches("/rest/api/content/");
+                            if let Some((title, ver, storage)) = guard.pages.get(id).cloned() {
+                                (
+                                    "200 OK",
+                                    json!({
+                                        "id": id,
+                                        "title": title,
+                                        "space": { "key": "ENG" },
+                                        "version": { "number": ver },
+                                        "body": { "storage": { "value": storage } }
+                                    }),
+                                )
+                            } else {
+                                ("404 Not Found", json!({ "message": "not found" }))
+                            }
+                        } else if method == "POST" && path == "/rest/api/content" {
+                            let payload: Value = serde_json::from_slice(body_bytes).unwrap();
+                            guard.created_count += 1;
+                            let id = format!("{}", 100 + guard.created_count - 1);
+                            let title = payload["title"].as_str().unwrap_or_default().to_string();
+                            let storage = payload["body"]["storage"]["value"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string();
+                            guard.pages.insert(id.clone(), (title, 1, storage));
+                            ("200 OK", json!({ "id": id }))
+                        } else if method == "PUT" && path.starts_with("/rest/api/content/") {
+                            let id = path.trim_start_matches("/rest/api/content/").to_string();
+                            let payload: Value = serde_json::from_slice(body_bytes).unwrap();
+                            let ver = payload["version"]["number"].as_u64().unwrap_or(1);
+                            let title = payload["title"].as_str().unwrap_or_default().to_string();
+                            let storage = payload["body"]["storage"]["value"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string();
+                            guard.pages.insert(id.clone(), (title, ver, storage));
+                            ("200 OK", json!({ "id": id }))
+                        } else {
+                            ("404 Not Found", json!({}))
+                        }
+                    };
+
+                    let body_out = serde_json::to_vec(&resp_json).unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body_out.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body_out).await;
+                });
+            }
+        });
+        base
+    }
+
+    fn open_ctx_with_wiki(paths: AppPaths, base_url: &str) -> Arc<AppContext> {
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let mut cfg = ctx.config();
+        cfg.confluence.base_url = base_url.to_string();
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Confluence, Secret::Token, "pat-wiki")
+            .unwrap();
+        ctx
+    }
+
+    #[tokio::test]
+    async fn cross_process_agent_wiki_edit_preserves_macros_and_isolates_profiles() {
+        let original = r#"<ac:layout><ac:layout-section ac:type="single"><ac:layout-cell><p>旧段落</p><ac:structured-macro ac:name="jira" ac:schema-version="1"><ac:parameter ac:name="key">SV-1</ac:parameter></ac:structured-macro></ac:layout-cell></ac:layout-section></ac:layout>"#;
+        let mock_state = Arc::new(Mutex::new(MockWikiState::default()));
+        mock_state
+            .lock()
+            .unwrap()
+            .pages
+            .insert("55".into(), ("架构规范".into(), 3, original.into()));
+        let base_url = spawn_mock_confluence(mock_state.clone()).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base_paths = AppPaths::from_home(dir.path());
+        let p_alpha = base_paths.with_profile("alpha").unwrap();
+        let p_beta = base_paths.with_profile("beta").unwrap();
+
+        // 进程 1（Profile alpha）：执行 prepare 后直接释放整个 AppContext
+        let prepared = {
+            let ctx1 = open_ctx_with_wiki(p_alpha.clone(), &base_url);
+            wiki_agent_prepare_edit(&ctx1, "55").await.unwrap()
+        };
+
+        // 另一 Profile beta 不得读取 alpha 的编辑会话
+        let ctx_beta = open_ctx_with_wiki(p_beta, &base_url);
+        assert!(
+            wiki_agent_commit_edit(
+                &ctx_beta,
+                &prepared.edit_token,
+                None,
+                &prepared.editable_xhtml,
+                true,
+                "",
+                true
+            )
+            .await
+            .is_err()
+        );
+
+        // 进程 2（Profile alpha 新实例）：跨进程预览并提交段落修改，原宏与容器逐字节保留
+        let ctx2 = open_ctx_with_wiki(p_alpha, &base_url);
+        let edited_xhtml = prepared.editable_xhtml.replacen("<p>旧段落</p>", "<p>新段落</p>", 1);
+        let preview = wiki_agent_commit_edit(&ctx2, &prepared.edit_token, None, &edited_xhtml, true, "", true)
+            .await
+            .unwrap();
+        assert!(preview.dry_run);
+        assert!(preview.changed);
+
+        let committed = wiki_agent_commit_edit(
+            &ctx2,
+            &prepared.edit_token,
+            None,
+            &edited_xhtml,
+            true,
+            "更新段落",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(committed.new_version, Some(4));
+
+        let (_, ver, saved_storage) = mock_state.lock().unwrap().pages.get("55").cloned().unwrap();
+        assert_eq!(ver, 4);
+        assert_eq!(
+            saved_storage,
+            original.replacen("<p>旧段落</p>", "<p>新段落</p>", 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_to_wiki_resumes_failed_attachment_without_version_bump_and_blocks_cross_instance() {
+        let state_a = Arc::new(Mutex::new(MockWikiState {
+            fail_second_attach_once: true,
+            ..Default::default()
+        }));
+        state_a
+            .lock()
+            .unwrap()
+            .pages
+            .insert("10".into(), ("根目录".into(), 1, "<p>root</p>".into()));
+        let base_a = spawn_mock_confluence(state_a.clone()).await;
+
+        let state_b = Arc::new(Mutex::new(MockWikiState::default()));
+        state_b
+            .lock()
+            .unwrap()
+            .pages
+            .insert("100".into(), ("另一实例同ID页面".into(), 1, "<p>instance-b</p>".into()));
+        let base_b = spawn_mock_confluence(state_b.clone()).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = open_ctx_with_wiki(paths, &base_a);
+
+        let a1 = ctx.workspace.save_asset("image/png", b"png1").unwrap();
+        let a2 = ctx.workspace.save_asset("image/png", b"png2").unwrap();
+        let doc = ctx
+            .workspace
+            .save_doc(DocInput {
+                kind: "page".into(),
+                title: "发布测试".into(),
+                content: "正文".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let storage = format!(
+            "<p>图1 <ac:image><ri:attachment ri:filename=\"ws-asset:{}\" /></ac:image> 图2 <ac:image><ri:attachment ri:filename=\"ws-asset:{}\" /></ac:image></p>",
+            a1.id, a2.id
+        );
+
+        // 第一次发布：页面创建成功 + 附件1成功 + 附件2模拟失败
+        let first = ws_publish_to_wiki(
+            &ctx,
+            Some(doc.id.clone()),
+            Some("create".into()),
+            "10".into(),
+            "发布测试".into(),
+            storage.clone(),
+            vec![a1.id.clone(), a2.id.clone()],
+        )
+        .await;
+        assert!(first.is_err());
+        assert_eq!(state_a.lock().unwrap().created_count, 1);
+
+        // 重试发布：不重复新建页面，正文版本号保持 1 不重复递增，缺失的第 2 个附件成功补齐
+        let retried = ws_publish_to_wiki(
+            &ctx,
+            Some(doc.id.clone()),
+            Some("create".into()),
+            "10".into(),
+            "发布测试".into(),
+            storage.clone(),
+            vec![a1.id.clone(), a2.id.clone()],
+        )
+        .await
+        .unwrap();
+        assert!(retried.url.contains("pageId=100"));
+        {
+            let guard = state_a.lock().unwrap();
+            assert_eq!(guard.created_count, 1, "重试后仍只有一个页面");
+            assert_eq!(guard.pages.get("100").unwrap().1, 1, "正文版本不得重复增长");
+            assert_eq!(guard.attachments.get("100").unwrap().len(), 2, "两个附件均已齐全");
+        }
+
+        // 切换至具有相同页面 ID=100 的实例 B 后，更新与覆盖均不得修改实例 B 的页面
+        let mut cfg = ctx.config();
+        cfg.confluence.base_url = base_b;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Confluence, Secret::Token, "pat-b").unwrap();
+
+        for mode in ["update", "overwrite"] {
+            let blocked = ws_publish_to_wiki(
+                &ctx,
+                Some(doc.id.clone()),
+                Some(mode.into()),
+                String::new(),
+                "试图跨实例覆盖".into(),
+                "<p>bad</p>".into(),
+                vec![],
+            )
+            .await;
+            assert!(matches!(blocked, Err(Error::Conflict(_))));
+        }
+        assert_eq!(
+            state_b.lock().unwrap().pages.get("100").unwrap().2,
+            "<p>instance-b</p>"
+        );
+    }
 }

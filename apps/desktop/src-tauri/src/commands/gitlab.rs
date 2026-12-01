@@ -7,21 +7,15 @@ use tauri::State;
 
 use crate::state::AppState;
 
-const PROJECTS_CACHE_KEY: &str = "gitlab:projects";
-
 /// 上一次的项目列表，用于界面秒开。
 #[tauri::command]
 pub async fn gl_cached_projects(state: State<'_, AppState>) -> Result<Option<Vec<Project>>> {
-    Ok(state.cache.get(PROJECTS_CACHE_KEY))
+    Ok(seevon_application::gitlab_ops::cached_projects(&state))
 }
 
 #[tauri::command]
 pub async fn gl_projects(state: State<'_, AppState>, search: Option<String>) -> Result<Vec<Project>> {
-    let projects = state.gitlab()?.projects(search.as_deref(), 300).await?;
-    if search.as_deref().is_none_or(|s| s.trim().is_empty()) {
-        state.cache.put(PROJECTS_CACHE_KEY, &projects);
-    }
-    Ok(projects)
+    seevon_application::gitlab_ops::projects(&state, search.as_deref()).await
 }
 
 #[tauri::command]

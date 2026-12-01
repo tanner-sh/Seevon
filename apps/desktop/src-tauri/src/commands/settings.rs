@@ -67,22 +67,38 @@ fn bin_name() -> &'static str {
     if cfg!(windows) { "seevon.exe" } else { "seevon" }
 }
 
-fn find_seevon_binary() -> Option<PathBuf> {
+fn is_usable_binary(path: &std::path::Path) -> bool {
+    path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn find_seevon_binary(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join(bin_name());
-        if sibling.is_file() {
+        if is_usable_binary(&sibling) {
             return Some(sibling);
         }
     }
-    // 开发模式下查找 cargo target 目录
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
-        for profile in ["release", "debug"] {
-            let candidate = repo_root.join("target").join(profile).join(bin_name());
-            if candidate.is_file() {
+    if let Some(app) = app
+        && let Ok(res_dir) = tauri::Manager::path(app).resource_dir()
+    {
+        for candidate in [res_dir.join(bin_name()), res_dir.join("binaries").join(bin_name())] {
+            if is_usable_binary(&candidate) {
                 return Some(candidate);
+            }
+        }
+    }
+    // 仅在开发构建下回退查找本地仓库 cargo target 目录；正式安装包一律从随包 sidecar / 资源目录解析
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(repo_root) = manifest_dir.parent().and_then(|p| p.parent()) {
+            for profile in ["release", "debug"] {
+                let candidate = repo_root.join("target").join(profile).join(bin_name());
+                if is_usable_binary(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -98,8 +114,8 @@ fn user_local_bin_target() -> Result<PathBuf> {
 }
 
 #[tauri::command]
-pub fn cli_mcp_status(state: State<'_, AppState>) -> Result<CliMcpStatus> {
-    let binary = find_seevon_binary();
+pub fn cli_mcp_status(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<CliMcpStatus> {
+    let binary = find_seevon_binary(Some(&app));
     let symlink = user_local_bin_target()?;
     let installed_in_local_bin = symlink.exists();
     let local_bin_dir = symlink.parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -145,9 +161,9 @@ pub fn cli_mcp_status(state: State<'_, AppState>) -> Result<CliMcpStatus> {
 }
 
 #[tauri::command]
-pub fn cli_install_path(state: State<'_, AppState>) -> Result<CliMcpStatus> {
-    let binary = find_seevon_binary().ok_or_else(|| {
-        Error::Other("尚未找到已构建的 seevon 可执行文件，请先执行 `cargo build -p seevon-cli`".into())
+pub fn cli_install_path(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<CliMcpStatus> {
+    let binary = find_seevon_binary(Some(&app)).ok_or_else(|| {
+        Error::Other("尚未找到随包安装的 seevon 命令行组件，请重新安装桌面应用或运行 `cargo build -p seevon-cli`".into())
     })?;
     let target = user_local_bin_target()?;
     if let Some(parent) = target.parent() {
@@ -157,8 +173,19 @@ pub fn cli_install_path(state: State<'_, AppState>) -> Result<CliMcpStatus> {
         let _ = std::fs::remove_file(&target);
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&binary, &target)?;
+    {
+        // AppImage 运行在临时 FUSE 挂载目录下，退出即卸载，需直接复制可执行文件而非建软链
+        if binary.to_string_lossy().starts_with("/tmp/.mount_")
+            || std::env::var_os("APPIMAGE").is_some()
+        {
+            std::fs::copy(&binary, &target)?;
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        } else {
+            std::os::unix::fs::symlink(&binary, &target)?;
+        }
+    }
     #[cfg(not(unix))]
     std::fs::copy(&binary, &target)?;
-    cli_mcp_status(state)
+    cli_mcp_status(app, state)
 }

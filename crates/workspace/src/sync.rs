@@ -77,6 +77,7 @@ impl Workspace {
             report.imported += imported;
             report.conflicts += conflicts;
         }
+        report.conflicts += break_doc_cycles(&conn, &self.device)?;
         fill_assets(&conn, &assets_dir)?;
         report.finished_at = now_ms();
         Ok(report)
@@ -155,8 +156,7 @@ fn export(conn: &Connection, file: &Path, assets_dir: &Path) -> Result<usize> {
     Ok(todos.len() + docs.len() + assets.len())
 }
 
-fn compact(conn: &Connection, file: &Path) -> Result<()> {
-    let me: String = conn.query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| r.get(0)).db()?;
+pub(crate) fn compact(conn: &Connection, file: &Path) -> Result<()> {
     let mut text = serde_json::to_string(&Record::Header { generation: new_id() })?;
     text.push('\n');
     {
@@ -166,16 +166,18 @@ fn compact(conn: &Connection, file: &Path) -> Result<()> {
             text.push('\n');
         }
     }
+    // 完整写入本库已知的全部待办与文档快照（含软删除墓碑及自旧同步目录迁移来的其他设备记录），
+    // 确保新同步根目录压缩后仍可作为任意新设备的完整基线（导入端按 (updated_at, updated_by) LWW 幂等合并）。
     {
-        let mut stmt = conn.prepare(&format!("SELECT {} FROM todos WHERE updated_by = ?1", crate::TODO_COLUMNS)).db()?;
-        for todo in stmt.query_map(params![me], crate::todo_from_row).db()? {
+        let mut stmt = conn.prepare(&format!("SELECT {} FROM todos", crate::TODO_COLUMNS)).db()?;
+        for todo in stmt.query_map([], crate::todo_from_row).db()? {
             text.push_str(&serde_json::to_string(&Record::Todo(todo.db()?))?);
             text.push('\n');
         }
     }
     {
-        let mut stmt = conn.prepare(&format!("SELECT {} FROM docs WHERE updated_by = ?1", crate::DOC_COLUMNS)).db()?;
-        for doc in stmt.query_map(params![me], crate::doc_from_row).db()? {
+        let mut stmt = conn.prepare(&format!("SELECT {} FROM docs", crate::DOC_COLUMNS)).db()?;
+        for doc in stmt.query_map([], crate::doc_from_row).db()? {
             text.push_str(&serde_json::to_string(&Record::Doc(doc.db()?))?);
             text.push('\n');
         }
@@ -184,6 +186,55 @@ fn compact(conn: &Connection, file: &Path) -> Result<()> {
     fs::write(&tmp, text)?;
     fs::rename(&tmp, file)?;
     Ok(())
+}
+
+/// 检测并拆解多设备各自合法移动页面、合并后形成的 `parent_id` 环路：将成环节点挂回顶层并计入冲突数。
+fn break_doc_cycles(conn: &Connection, me: &str) -> Result<usize> {
+    let pairs: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, parent_id FROM docs WHERE parent_id IS NOT NULL")
+            .db()?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<_>>()
+            .db()?
+    };
+    let mut parent_map: std::collections::HashMap<String, String> = pairs.into_iter().collect();
+    let mut ids: Vec<String> = parent_map.keys().cloned().collect();
+    ids.sort();
+    let mut broken = 0usize;
+    for start in ids {
+        let mut path = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = Some(start);
+        while let Some(node) = cur {
+            if !seen.insert(node.clone()) {
+                // 在环上选取字典序最大的节点断掉父引用，保证多设备收敛一致
+                let cycle_pos = path.iter().position(|x| x == &node).unwrap_or(0);
+                let detach_id = path[cycle_pos..]
+                    .iter()
+                    .max()
+                    .cloned()
+                    .unwrap_or(node);
+                parent_map.remove(&detach_id);
+                if let Some(old) = load_doc(conn, &detach_id)? {
+                    let fixed = Doc {
+                        parent_id: None,
+                        updated_at: Workspace::stamp(Some(old.updated_at)),
+                        updated_by: me.to_string(),
+                        base_at: old.updated_at,
+                        ..old
+                    };
+                    write_doc(conn, &fixed, true)?;
+                    broken += 1;
+                }
+                break;
+            }
+            path.push(node.clone());
+            cur = parent_map.get(&node).cloned();
+        }
+    }
+    Ok(broken)
 }
 
 fn import(conn: &Connection, device: &str, file: &Path, assets_dir: &Path, me: &str) -> Result<(usize, usize)> {

@@ -54,7 +54,7 @@ pub fn search_cache_key(jql: &str, fields: &[String]) -> String {
 }
 
 pub fn cached_search(ctx: &AppContext, jql: &str, fields: &[String]) -> Option<SearchResult> {
-    ctx.cache.get(&search_cache_key(jql, fields))
+    ctx.cache_get(Service::Jira, &search_cache_key(jql, fields))
 }
 
 pub async fn search(
@@ -66,7 +66,7 @@ pub async fn search(
 ) -> Result<SearchResult> {
     let result = ctx.jira()?.search_with_fields(jql, start_at, max_results, fields).await?;
     if start_at == 0 {
-        ctx.cache.put(&search_cache_key(jql, fields), &result);
+        ctx.cache_put(Service::Jira, &search_cache_key(jql, fields), &result);
     }
     Ok(result)
 }
@@ -94,31 +94,31 @@ pub async fn my_worklogs(ctx: &AppContext, from: &str, to: &str) -> Result<Vec<W
 
 pub async fn fields(ctx: &AppContext, refresh: bool) -> Result<Vec<FieldInfo>> {
     if !refresh
-        && let Some(cached) = ctx.cache.get::<Vec<FieldInfo>>(FIELDS_CACHE)
+        && let Some(cached) = ctx.cache_get::<Vec<FieldInfo>>(Service::Jira, FIELDS_CACHE)
     {
         return Ok(cached);
     }
     let list = ctx.jira()?.list_fields().await?;
-    ctx.cache.put(FIELDS_CACHE, &list);
+    ctx.cache_put(Service::Jira, FIELDS_CACHE, &list);
     Ok(list)
 }
 
 pub async fn priorities(ctx: &AppContext) -> Result<Vec<Priority>> {
-    if let Some(cached) = ctx.cache.get::<Vec<Priority>>(PRIORITIES_CACHE) {
+    if let Some(cached) = ctx.cache_get::<Vec<Priority>>(Service::Jira, PRIORITIES_CACHE) {
         return Ok(cached);
     }
     let list = ctx.jira()?.priorities().await?;
-    ctx.cache.put(PRIORITIES_CACHE, &list);
+    ctx.cache_put(Service::Jira, PRIORITIES_CACHE, &list);
     Ok(list)
 }
 
 pub fn cached_create_projects(ctx: &AppContext) -> Option<Vec<CreateProject>> {
-    ctx.cache.get(CREATE_PROJECTS_CACHE)
+    ctx.cache_get(Service::Jira, CREATE_PROJECTS_CACHE)
 }
 
 pub async fn create_projects(ctx: &AppContext) -> Result<Vec<CreateProject>> {
     let projects = ctx.jira()?.create_projects().await?;
-    ctx.cache.put(CREATE_PROJECTS_CACHE, &projects);
+    ctx.cache_put(Service::Jira, CREATE_PROJECTS_CACHE, &projects);
     Ok(projects)
 }
 
@@ -154,7 +154,7 @@ pub async fn transition_issue(
 pub async fn comment_levels(ctx: &AppContext, key: &str) -> Result<Vec<CommentLevel>> {
     let project = key.rsplit_once('-').map_or(key, |(p, _)| p);
     let cache_key = format!("jira:comment-levels:{project}");
-    if let Some(cached) = ctx.cache.get::<Vec<CommentLevel>>(&cache_key) {
+    if let Some(cached) = ctx.cache_get::<Vec<CommentLevel>>(Service::Jira, &cache_key) {
         return Ok(cached);
     }
     let issue_id = ctx
@@ -172,7 +172,7 @@ pub async fn comment_levels(ctx: &AppContext, key: &str) -> Result<Vec<CommentLe
     };
     let levels = parse_comment_levels(&html);
     if !levels.is_empty() {
-        ctx.cache.put(&cache_key, &levels);
+        ctx.cache_put(Service::Jira, &cache_key, &levels);
     }
     Ok(levels)
 }

@@ -30,9 +30,10 @@ pub fn key(service: Service, kind: Secret) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Store {
     Keychain,
+    KeychainProfile(String),
     File(PathBuf),
 }
 
@@ -68,15 +69,45 @@ impl Store {
         if headless.is_file() {
             return Store::File(headless);
         }
+        Self::keychain_for_config_dir(config_dir)
+    }
+
+    /// 根据配置目录推导系统钥匙串条目：默认 Profile 保持 `"credentials"` 向下兼容，
+    /// 命名 Profile（`<base>/profiles/<name>`）隔离到 `"credentials:<name>"`。
+    pub fn keychain_for_config_dir(config_dir: &std::path::Path) -> Self {
+        if config_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("profiles")
+            && let Some(profile) = config_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|p| !p.is_empty() && *p != "default")
+        {
+            return Store::KeychainProfile(profile.to_string());
+        }
         Store::Keychain
     }
+
+    pub fn keychain_account(&self) -> Option<String> {
+        match self {
+            Store::Keychain => Some(KEYCHAIN_ACCOUNT.to_string()),
+            Store::KeychainProfile(profile) => Some(format!("{KEYCHAIN_ACCOUNT}:{profile}")),
+            Store::File(_) => None,
+        }
+    }
+
     pub fn load(&self) -> Result<HashMap<String, String>> {
         let text = match self {
-            Store::Keychain => match Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?.get_password() {
-                Ok(text) => text,
-                Err(keyring::Error::NoEntry) => return Ok(HashMap::new()),
-                Err(e) => return Err(e.into()),
-            },
+            Store::Keychain | Store::KeychainProfile(_) => {
+                let account = self.keychain_account().unwrap();
+                match Entry::new(KEYCHAIN_SERVICE, &account)?.get_password() {
+                    Ok(text) => text,
+                    Err(keyring::Error::NoEntry) => return Ok(HashMap::new()),
+                    Err(e) => return Err(e.into()),
+                }
+            }
             Store::File(path) => match std::fs::read_to_string(path) {
                 Ok(text) => text,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
@@ -89,7 +120,10 @@ impl Store {
     pub fn save(&self, secrets: &HashMap<String, String>) -> Result<()> {
         let text = serde_json::to_string(secrets)?;
         match self {
-            Store::Keychain => Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?.set_password(&text)?,
+            Store::Keychain | Store::KeychainProfile(_) => {
+                let account = self.keychain_account().unwrap();
+                Entry::new(KEYCHAIN_SERVICE, &account)?.set_password(&text)?;
+            }
             Store::File(path) => write_private_atomic(path, &text)?,
         }
         Ok(())
@@ -128,5 +162,18 @@ mod tests {
         store.save(&map).unwrap();
         assert_eq!(store.load().unwrap(), map);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolates_keychain_accounts_across_profiles() {
+        let base = PathBuf::from("/tmp/com.seevon.desktop");
+        let default_store = Store::keychain_for_config_dir(&base);
+        let alpha_store = Store::keychain_for_config_dir(&base.join("profiles").join("alpha"));
+        let beta_store = Store::keychain_for_config_dir(&base.join("profiles").join("beta"));
+
+        assert_eq!(default_store.keychain_account().as_deref(), Some("credentials"));
+        assert_eq!(alpha_store.keychain_account().as_deref(), Some("credentials:alpha"));
+        assert_eq!(beta_store.keychain_account().as_deref(), Some("credentials:beta"));
+        assert_ne!(alpha_store.keychain_account(), beta_store.keychain_account());
     }
 }

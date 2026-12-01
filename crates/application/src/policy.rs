@@ -1,6 +1,6 @@
 //! 统一权限控制与外部写操作本地审计门禁（PRD §10.3 & §15）。
 
-use seevon_core::{Error, McpAccessConfig, Result, Service};
+use seevon_core::{Error, McpPolicyOverride, Result, Service};
 use seevon_workspace::AuditLogInput;
 use serde::{Deserialize, Serialize};
 
@@ -29,9 +29,9 @@ impl Channel {
 pub struct CallerInfo {
     pub channel: Channel,
     pub actor: String,
-    /// MCP 启动参数传入的临时策略覆盖（只能收紧或按命令行授权放开，不影响磁盘配置）。
+    /// MCP 启动参数传入的临时增量策略覆盖（仅覆盖显式传入的字段，不影响磁盘配置）。
     #[serde(default)]
-    pub mcp_override: Option<McpAccessConfig>,
+    pub mcp_override: Option<McpPolicyOverride>,
     /// CLI 显式开启 `--read-only` 时的强制只读开关。
     #[serde(default)]
     pub force_read_only: bool,
@@ -56,7 +56,7 @@ impl CallerInfo {
         }
     }
 
-    pub fn mcp(client_name: impl Into<String>, policy_override: Option<McpAccessConfig>) -> Self {
+    pub fn mcp(client_name: impl Into<String>, policy_override: Option<McpPolicyOverride>) -> Self {
         Self {
             channel: Channel::Mcp,
             actor: client_name.into(),
@@ -123,10 +123,7 @@ pub fn check_policy(ctx: &AppContext, caller: &CallerInfo, risk: RiskLevel) -> R
     match caller.channel {
         Channel::Desktop | Channel::Cli => Ok(()),
         Channel::Mcp => {
-            let policy = caller
-                .mcp_override
-                .clone()
-                .unwrap_or_else(|| ctx.config().mcp);
+            let policy = ctx.config().mcp.with_override(caller.mcp_override.as_ref());
             match risk {
                 RiskLevel::ReadOnly => Ok(()),
                 RiskLevel::WorkspaceWrite => {
@@ -201,10 +198,10 @@ mod tests {
         // 显式授权 Jira 写入后放行
         let mcp_jira_write = CallerInfo::mcp(
             "claude-code",
-            Some(McpAccessConfig {
-                read_only: false,
-                allow_write_services: vec![Service::Jira],
-                enabled_toolsets: Vec::new(),
+            Some(McpPolicyOverride {
+                read_only: None,
+                allow_write_services: Some(vec![Service::Jira]),
+                enabled_toolsets: None,
             }),
         );
         assert!(enforce_and_audit(&ctx, &mcp_jira_write, "jira_transition", "ABC-1", RiskLevel::ExternalWrite(Service::Jira), "流转").is_ok());

@@ -6,7 +6,6 @@
 //! 3. 后续企业版 HTTP/JSON-RPC 网关。
 
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -21,7 +20,9 @@ use seevon_gitlab::{MergeOptions, MrQuery, MrScope, MrUpdate, NewMergeRequest, N
 use seevon_jira::CommentVisibility;
 use seevon_jira::WorklogInput;
 use seevon_jira::index::IndexQuery;
-use seevon_workspace::{CreateTaskInput, DocInput, SaveAgentProfileInput, TodoInput};
+use seevon_workspace::{
+    CreateTaskInput, DocInput, DocPatch, SaveAgentProfileInput, TodoInput, TodoPatch,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -246,10 +247,33 @@ async fn dispatch_inner(
             ctx.emit_empty(ATTENTION_EVENT);
             out(saved)
         }
+        "ws_patch_todo" => {
+            let id = req_str(&params, "id")?;
+            let patch: TodoPatch = parse_field(&params, "patch")?;
+            let detail = patch.title.as_deref().unwrap_or("局部更新待办");
+            guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), detail)?;
+            let saved = ctx.run_ws(move |ws| ws.patch_todo(&id, patch)).await?;
+            ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+            ctx.emit_empty(ATTENTION_EVENT);
+            out(saved)
+        }
         "ws_set_todo_done" => {
             let id = req_str(&params, "id")?;
             let done = opt_bool(&params, "done", true);
-            guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), if done { "完成待办" } else { "取消完成待办" })?;
+            let action_desc = if done { "完成待办" } else { "取消完成待办" };
+            let lookup = id.clone();
+            let existing = ctx.run_ws(move |ws| ws.todo(&lookup)).await?;
+            if let Some(todo) = existing.as_ref().filter(|t| workspace_ops::is_wiki_inline_todo(t))
+                && let Some(page) = todo.ref_key.as_deref()
+            {
+                guard(
+                    RiskLevel::ExternalWrite(Service::Confluence),
+                    &format!("wiki:{page}"),
+                    &format!("{action_desc}（同步 Confluence 页面内联任务）"),
+                )?;
+            } else {
+                guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), action_desc)?;
+            }
             let updated = workspace_ops::set_todo_done(ctx, &id, done).await?;
             ctx.emit_empty(ATTENTION_EVENT);
             out(updated)
@@ -317,6 +341,15 @@ async fn dispatch_inner(
             let res_id = input.id.clone().unwrap_or_else(|| "new".into());
             guard(RiskLevel::WorkspaceWrite, &format!("doc:{res_id}"), &format!("[{}] {}", input.kind, input.title))?;
             let doc = ctx.run_ws(move |ws| ws.save_doc(input)).await?;
+            ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+            out(doc)
+        }
+        "ws_patch_doc" => {
+            let id = req_str(&params, "id")?;
+            let patch: DocPatch = parse_field(&params, "patch")?;
+            let detail = patch.title.as_deref().unwrap_or("局部更新文档");
+            guard(RiskLevel::WorkspaceWrite, &format!("doc:{id}"), detail)?;
+            let doc = ctx.run_ws(move |ws| ws.patch_doc(&id, patch)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             out(doc)
         }
@@ -1256,15 +1289,33 @@ async fn dispatch_inner(
 
         // ==================== 本地文件直接预览辅助 ====================
         "preview_local_file" => {
-            guard(RiskLevel::ReadOnly, "preview", "")?;
             let path = req_str(&params, "path")?;
-            let p = Path::new(&path);
-            let filename = p
+            let resolved_path = if caller.channel == crate::policy::Channel::Mcp {
+                let allowed = ctx.config().workspace.sync_dir.trim().to_string();
+                let resolved = if allowed.is_empty() {
+                    None
+                } else {
+                    match (std::fs::canonicalize(&allowed), std::fs::canonicalize(&path)) {
+                        (Ok(root), Ok(target)) if target.starts_with(&root) => Some(target),
+                        _ => None,
+                    }
+                };
+                let Some(target) = resolved else {
+                    return Err(Error::PolicyDenied(
+                        "MCP 仅允许通过 asset_id 预览工作空间资产（或已配置同步目录内的真实文件），拒绝读取未授权本机路径或外部符号链接".into(),
+                    ));
+                };
+                target
+            } else {
+                std::path::PathBuf::from(&path)
+            };
+            guard(RiskLevel::ReadOnly, "preview", "")?;
+            let filename = resolved_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
-            let mime = mime_guess::from_path(p).first_or_octet_stream().to_string();
-            let bytes = tokio::fs::read(p).await?;
+            let mime = mime_guess::from_path(&resolved_path).first_or_octet_stream().to_string();
+            let bytes = tokio::fs::read(&resolved_path).await?;
             let res = tokio::task::spawn_blocking(move || seevon_preview::preview(&filename, &mime, &bytes))
                 .await
                 .map_err(|e| Error::Other(e.to_string()))?;
@@ -1273,4 +1324,114 @@ async fn dispatch_inner(
 
         other => Err(Error::Other(format!("未知的应用层方法：{other}"))),
     }
+}
+
+/// 判断指定 RPC 方法是否为无副作用的只读查询（供本机 IPC 中途断连时决定是否可安全回退重连）。
+pub fn is_read_only_method(method: &str) -> bool {
+    matches!(
+        method,
+        "ping"
+            | "doctor"
+            | "get_settings"
+            | "test_connection"
+            | "web_access_status"
+            | "mcp_get_settings"
+            | "audit_logs"
+            | "today_attention"
+            | "global_search"
+            | "ws_worklog"
+            | "jira_activity"
+            | "jira_activity_poll"
+            | "ws_todos"
+            | "ws_todo_get"
+            | "ws_deleted_todos"
+            | "ws_docs"
+            | "ws_full_docs"
+            | "ws_doc"
+            | "ws_daily"
+            | "ws_daily_days"
+            | "ws_deleted_docs"
+            | "ws_tags"
+            | "ws_backlinks"
+            | "ws_search"
+            | "ws_preview_asset"
+            | "ws_get_settings"
+            | "weekly_load"
+            | "weekly_draft"
+            | "jira_cached_search"
+            | "jira_search"
+            | "jira_lookup_issue"
+            | "jira_fields"
+            | "jira_priorities"
+            | "jira_my_worklogs"
+            | "jira_issue"
+            | "jira_issue_context"
+            | "jira_transitions"
+            | "jira_comment_levels"
+            | "jira_me"
+            | "jira_watchers"
+            | "jira_votes"
+            | "jira_favourite_filters"
+            | "jira_similar_issues"
+            | "jira_index_status"
+            | "jira_index_search"
+            | "jira_viewed"
+            | "jira_tools_settings"
+            | "jira_reminders"
+            | "jira_preview_attachment"
+            | "jira_edit_fields"
+            | "jira_cached_create_projects"
+            | "jira_create_projects"
+            | "jira_create_fields"
+            | "jira_search_users"
+            | "jira_suggested_assignees"
+            | "jira_issue_history"
+            | "jira_worklogs"
+            | "jira_my_stats"
+            | "wiki_cached_spaces"
+            | "wiki_spaces"
+            | "wiki_roots"
+            | "wiki_children"
+            | "wiki_page"
+            | "wiki_page_markdown"
+            | "wiki_search"
+            | "wiki_pages_for_issue"
+            | "wiki_recent"
+            | "wiki_resolve_link"
+            | "wiki_versions"
+            | "wiki_version_diff"
+            | "wiki_preview_attachment"
+            | "wiki_index_status"
+            | "wiki_tools_settings"
+            | "ws_wiki_page"
+            | "gl_cached_projects"
+            | "gl_projects"
+            | "gl_project"
+            | "gl_project_by_path"
+            | "gl_merge_requests"
+            | "gl_merge_request"
+            | "gl_mr_changes"
+            | "gl_mr_discussions"
+            | "gl_mr_commits"
+            | "gl_mr_approvals"
+            | "gl_mr_context"
+            | "gl_branches"
+            | "gl_commits"
+            | "gl_commit"
+            | "gl_compare"
+            | "gl_tree"
+            | "gl_file"
+            | "gl_search_code"
+            | "gl_search_users"
+            | "code_for_issue"
+            | "code_related_issues"
+            | "task_list"
+            | "task_get"
+            | "task_templates"
+            | "agent_profiles"
+            | "task_approvals"
+            | "artifact_list"
+            | "object_links_for"
+            | "preview_local_file"
+    )
 }

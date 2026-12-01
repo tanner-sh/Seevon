@@ -849,44 +849,57 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd) -> Result
 }
 
 fn build_mcp_override(
+    caller_force_read_only: bool,
     read_only: bool,
     toolsets: Vec<String>,
     allow_write: Vec<String>,
-) -> Result<Option<McpAccessConfig>> {
-    if !read_only && toolsets.is_empty() && allow_write.is_empty() {
+) -> Result<Option<seevon_core::McpPolicyOverride>> {
+    let effective_read_only = caller_force_read_only || read_only;
+    if !effective_read_only && toolsets.is_empty() && allow_write.is_empty() {
         return Ok(None);
     }
-    for ts in &toolsets {
-        if !ALL_TOOLSETS.iter().any(|k| k.eq_ignore_ascii_case(ts)) {
-            return Err(Error::Other(format!(
-                "未知的工具集 `{ts}`（可选：{}）",
-                ALL_TOOLSETS.join(", ")
-            )));
+    let enabled_toolsets = if toolsets.is_empty() {
+        None
+    } else {
+        for ts in &toolsets {
+            if !ALL_TOOLSETS.iter().any(|k| k.eq_ignore_ascii_case(ts)) {
+                return Err(Error::Other(format!(
+                    "未知的工具集 `{ts}`（可选：{}）",
+                    ALL_TOOLSETS.join(", ")
+                )));
+            }
         }
-    }
-    let services = allow_write
-        .into_iter()
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| parse_service(&s))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Some(McpAccessConfig {
-        read_only,
-        allow_write_services: services,
-        enabled_toolsets: toolsets,
+        Some(toolsets)
+    };
+    let allow_write_services = if allow_write.is_empty() {
+        None
+    } else if allow_write.len() == 1 && allow_write[0].trim().eq_ignore_ascii_case("none") {
+        Some(Vec::new())
+    } else {
+        let services = allow_write
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| parse_service(&s))
+            .collect::<Result<Vec<_>>>()?;
+        Some(services)
+    };
+    Ok(Some(seevon_core::McpPolicyOverride {
+        read_only: effective_read_only.then_some(true),
+        allow_write_services,
+        enabled_toolsets,
     }))
 }
 
 pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpCmd, json_mode: bool) -> Result<()> {
     match cmd {
         McpCmd::Serve { read_only, toolsets, allow_write } => {
-            let policy_override = build_mcp_override(read_only, toolsets, allow_write)?;
-            serve_stdio(backend, McpServerOptions { policy_override }).await
+            let policy_override = build_mcp_override(caller.force_read_only, read_only, toolsets, allow_write)?;
+            serve_stdio(backend, McpServerOptions { policy_override, ..Default::default() }).await
         }
         McpCmd::Tools { read_only, toolsets, allow_write } => {
-            let policy = match build_mcp_override(read_only, toolsets, allow_write)? {
-                Some(p) => p,
-                None => serde_json::from_value(backend.call(caller, "mcp_get_settings", json!({})).await?)?,
-            };
+            let ov = build_mcp_override(caller.force_read_only, read_only, toolsets, allow_write)?;
+            let base: McpAccessConfig = serde_json::from_value(backend.call(caller, "mcp_get_settings", json!({})).await?)?;
+            let policy = base.with_override(ov.as_ref());
             let catalog = seevon_mcp::tools::catalog();
             let active: Vec<Value> = catalog
                 .iter()

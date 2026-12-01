@@ -301,3 +301,225 @@ fn doc_cascade_delete_and_restore() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn patch_todo_and_doc_preserve_all_unspecified_fields_and_block_deleted_revival() {
+    let dir = temp_dir("patch-preserve");
+    let ws = Workspace::open(&dir.join("workspace.db")).unwrap();
+
+    let created = ws
+        .save_todo(TodoInput {
+            title: "初始待办".into(),
+            notes: "保留备注".into(),
+            markdown_notes: Some(true),
+            due: Some("2026-12-20".into()),
+            priority: 3,
+            ref_system: Some("jira".into()),
+            ref_key: Some("SV-99".into()),
+            ref_title: Some("关联单据".into()),
+            remind_at: Some(1_765_000_000_000),
+            repeat: Some("monthly".into()),
+            checklist: vec![ChecklistItem {
+                id: "c1".into(),
+                text: "核对清单".into(),
+                done: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let completed = ws.set_todo_done(&created.id, true).unwrap();
+    assert!(completed.done);
+
+    // 仅修改标题，其他全部字段必须保持原值
+    let renamed = ws
+        .patch_todo(
+            &completed.id,
+            TodoPatch {
+                title: Some("仅改名后的待办".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(renamed.title, "仅改名后的待办");
+    assert!(renamed.done);
+    assert_eq!(renamed.completed_at, completed.completed_at);
+    assert_eq!(renamed.notes, "保留备注");
+    assert!(renamed.markdown_notes);
+    assert_eq!(renamed.due.as_deref(), Some("2026-12-20"));
+    assert_eq!(renamed.priority, 3);
+    assert_eq!(renamed.remind_at, Some(1_765_000_000_000));
+    assert_eq!(renamed.next_id, completed.next_id);
+    assert_eq!(renamed.checklist, completed.checklist);
+    assert_eq!(renamed.ref_key.as_deref(), Some("SV-99"));
+
+    // 文档局部更新保留正文、标签、父节点与置顶；删除后延迟普通保存不得将其复活
+    let parent = ws
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "根目录".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let doc = ws
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "原文档".into(),
+            content: "# 正文不丢".into(),
+            parent_id: Some(parent.id.clone()),
+            tags: vec!["架构".into()],
+            pinned: true,
+            published_url: Some("https://wiki.example.com/pages/viewpage.action?pageId=1&pageVersion=1".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let patched_doc = ws
+        .patch_doc(
+            &doc.id,
+            DocPatch {
+                title: Some("新文档标题".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(patched_doc.title, "新文档标题");
+    assert_eq!(patched_doc.content, "# 正文不丢");
+    assert_eq!(patched_doc.parent_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(patched_doc.tags, vec!["架构"]);
+    assert!(patched_doc.pinned);
+    assert!(patched_doc.published_url.is_some());
+
+    ws.delete_doc(&doc.id).unwrap();
+    let late_save = ws.save_doc(DocInput {
+        id: Some(doc.id.clone()),
+        kind: "page".into(),
+        title: "迟到的自动保存".into(),
+        content: "旧内容".into(),
+        ..Default::default()
+    });
+    assert!(late_save.is_err(), "软删除后的普通延迟保存必须被拒绝");
+    assert!(ws.doc(&doc.id).unwrap().unwrap().deleted, "文档必须仍在回收站");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sync_migration_compaction_preserves_peer_records_and_resolves_parent_cycles() {
+    let dir = temp_dir("sync-migrate-compact");
+    let root_old = dir.join("old-sync");
+    let root_new = dir.join("new-sync");
+    let ws_a = Workspace::open(&dir.join("a.db")).unwrap();
+    let ws_b = Workspace::open(&dir.join("b.db")).unwrap();
+    let ws_c = Workspace::open(&dir.join("c.db")).unwrap();
+
+    // A 创建两条记录并软删除其中一条；B 创建一条记录，通过旧目录同步
+    let todo_a = ws_a.save_todo(TodoInput { title: "来自设备A的待办".into(), ..Default::default() }).unwrap();
+    let todo_a_del = ws_a.save_todo(TodoInput { title: "A已删除的待办".into(), ..Default::default() }).unwrap();
+    ws_a.delete_todo(&todo_a_del.id).unwrap();
+    ws_a.sync(&root_old).unwrap();
+
+    let todo_b = ws_b.save_todo(TodoInput { title: "来自设备B的待办".into(), ..Default::default() }).unwrap();
+    ws_b.sync(&root_old).unwrap();
+
+    // 仅由 B 迁移至新同步目录，并强制触发日志压缩
+    ws_b.sync(&root_new).unwrap();
+    {
+        let conn = ws_b.conn.lock().unwrap();
+        let b_log = root_new.join("devices").join(format!("{}.jsonl", ws_b.device_id()));
+        crate::sync::compact(&conn, &b_log).unwrap();
+    }
+
+    // 全新空设备 C 从压缩后的新同步目录恢复，必须同时拿到 A 和 B 的记录及删除状态
+    ws_c.sync(&root_new).unwrap();
+    let c_active: Vec<String> = ws_c.todos().unwrap().into_iter().map(|t| t.id).collect();
+    assert!(c_active.contains(&todo_a.id), "设备C应恢复设备A的待办");
+    assert!(c_active.contains(&todo_b.id), "设备C应恢复设备B的待办");
+    assert!(ws_c.todo(&todo_a_del.id).unwrap().unwrap().deleted, "设备C应保留设备A的删除墓碑");
+
+    // 验证两台设备各自合法移动知识库页面、合并后成环时能自动破环且不卡死
+    let page_1 = ws_b.save_doc(DocInput { kind: "page".into(), title: "页面1".into(), ..Default::default() }).unwrap();
+    let page_2 = ws_b.save_doc(DocInput { kind: "page".into(), title: "页面2".into(), ..Default::default() }).unwrap();
+    // 直接保存自身为父节点必须报错拦截
+    assert!(ws_b.save_doc(DocInput {
+        id: Some(page_1.id.clone()),
+        kind: "page".into(),
+        title: "页面1".into(),
+        parent_id: Some(page_1.id.clone()),
+        ..Default::default()
+    }).is_err());
+
+    ws_b.sync(&root_new).unwrap();
+    ws_c.sync(&root_new).unwrap();
+
+    // B 将 page_1 移入 page_2；C 离线将 page_2 移入 page_1
+    ws_b.move_doc(&page_1.id, Some(&page_2.id), 0.0).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    ws_c.move_doc(&page_2.id, Some(&page_1.id), 0.0).unwrap();
+
+    ws_b.sync(&root_new).unwrap();
+    let cyc_report = ws_c.sync(&root_new).unwrap();
+    assert!(cyc_report.conflicts >= 1, "成环合并应被识别并计入冲突处理");
+
+    // 同步破环后可正常新建和移动其他页面，不会死循环持锁
+    let page_3 = ws_c.save_doc(DocInput { kind: "page".into(), title: "页面3".into(), ..Default::default() }).unwrap();
+    assert!(ws_c.move_doc(&page_3.id, Some(&page_1.id), 0.0).is_ok());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn task_optimistic_lock_rejects_concurrent_cross_connection_overwrite() {
+    let dir = temp_dir("task-cross-proc");
+    let db_path = dir.join("workspace.db");
+    let ws1 = Workspace::open(&db_path).unwrap();
+    let ws2 = Workspace::open(&db_path).unwrap();
+
+    let spec = TaskSpec {
+        schema_version: 1,
+        source: TaskSource::default(),
+        objective: "初始目标".into(),
+        project_id: None,
+        workflow_id: "software-delivery-v1".into(),
+        role_profiles: HashMap::new(),
+        acceptance_criteria: vec![],
+        context_refs: vec![],
+        approval: Default::default(),
+        execution: Default::default(),
+        deliverables: vec![],
+    };
+    let created = ws1
+        .create_task(CreateTaskInput {
+            title: Some("跨进程并发测试".into()),
+            spec: spec.clone(),
+            submit: false,
+        })
+        .unwrap();
+    assert_eq!(created.revision, 1);
+
+    // 两个独立连接均基于 revision=1 提交修改：第一个成功升至 2，第二个必须收到 Conflict
+    let ok_res = ws1
+        .update_task_draft(
+            &created.id,
+            CreateTaskInput {
+                title: Some("进程1修改".into()),
+                spec: spec.clone(),
+                submit: false,
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(ok_res.revision, 2);
+
+    let err_res = ws2.update_task_draft(
+        &created.id,
+        CreateTaskInput {
+            title: Some("进程2过期覆盖".into()),
+            spec,
+            submit: false,
+        },
+        1,
+    );
+    assert!(matches!(err_res, Err(Error::Conflict(_))));
+    assert_eq!(ws1.get_task(&created.id).unwrap().unwrap().revision, 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

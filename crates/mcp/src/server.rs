@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use seevon_application::{CallerInfo, HybridBackend};
-use seevon_core::{McpAccessConfig, Result};
+use seevon_core::{McpAccessConfig, McpPolicyOverride, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -12,11 +12,14 @@ use crate::{prompts, resources, tools};
 
 const SUPPORTED_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const MAX_MCP_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct McpServerOptions {
-    /// 若设置，覆盖 `config.json` 中的 `mcp` 访问控制配置（例如命令行传入 `--read-only` 或 `--allow-write`）。
-    pub policy_override: Option<McpAccessConfig>,
+    /// 若设置，按字段增量覆盖 `config.json` 中的 `mcp` 访问控制配置（未传入的字段保留持久化配置）。
+    pub policy_override: Option<McpPolicyOverride>,
+    /// 单条请求消息字节上限（默认 32 MiB；测试可注入较小值）。
+    pub max_message_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,8 +66,21 @@ where
 {
     let mut client_name = String::from("mcp-client");
     let all_tools = tools::catalog();
+    let max_bytes = options.max_message_bytes.unwrap_or(MAX_MCP_MESSAGE_BYTES);
 
-    while let Some((raw_msg, use_content_length)) = read_next_message(&mut reader).await? {
+    while let Some(frame) = read_next_message(&mut reader, max_bytes).await? {
+        let (raw_msg, use_content_length) = match frame {
+            IncomingFrame::Message(raw, cl) => (raw, cl),
+            IncomingFrame::TooLarge(cl) => {
+                let err_resp = err_resp(
+                    Value::Null,
+                    -32600,
+                    format!("MCP 请求消息超过最大限制（{max_bytes} 字节）"),
+                );
+                write_message(&mut writer, &err_resp, cl).await?;
+                continue;
+            }
+        };
         let msg: JsonRpcMessage = match serde_json::from_str(&raw_msg) {
             Ok(m) => m,
             Err(e) => {
@@ -91,15 +107,13 @@ where
         };
 
         let caller = CallerInfo::mcp(client_name.clone(), options.policy_override.clone());
-        let effective_policy = match &options.policy_override {
-            Some(p) => p.clone(),
-            None => backend
-                .call(&caller, "mcp_get_settings", json!({}))
-                .await
-                .ok()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
-        };
+        let base_policy: McpAccessConfig = backend
+            .call(&caller, "mcp_get_settings", json!({}))
+            .await
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let effective_policy = base_policy.with_override(options.policy_override.as_ref());
 
         let response = match method {
             "initialize" => {
@@ -260,15 +274,63 @@ fn err_resp(id: Value, code: i64, message: String) -> JsonRpcResponse {
     }
 }
 
-/// 同时兼容标准 MCP 换行分隔 JSON-RPC 与 `Content-Length` 头分帧格式。
-async fn read_next_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<(String, bool)>> {
-    let mut line = String::new();
+enum IncomingFrame {
+    Message(String, bool),
+    TooLarge(bool),
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    out.clear();
+    let mut over = false;
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 {
-            return Ok(None);
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if out.is_empty() && !over {
+                return Ok(None);
+            }
+            return Ok(Some(over));
         }
+        if let Some(nl) = available.iter().position(|&b| b == b'\n') {
+            let slice = &available[..=nl];
+            if !over && out.len() + slice.len() <= max_bytes {
+                out.extend_from_slice(slice);
+            } else {
+                over = true;
+                out.clear();
+            }
+            reader.consume(nl + 1);
+            return Ok(Some(over));
+        }
+        let len = available.len();
+        if !over && out.len() + len <= max_bytes {
+            out.extend_from_slice(available);
+        } else {
+            over = true;
+            out.clear();
+        }
+        reader.consume(len);
+    }
+}
+
+/// 同时兼容标准 MCP 换行分隔 JSON-RPC 与 `Content-Length` 头分帧格式，并在分配前拦截超限帧。
+async fn read_next_message<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<IncomingFrame>> {
+    let mut line_buf = Vec::new();
+    let header_cap = max_bytes.max(4096);
+    loop {
+        let Some(over) = read_bounded_line(reader, &mut line_buf, header_cap).await? else {
+            return Ok(None);
+        };
+        if over {
+            return Ok(Some(IncomingFrame::TooLarge(false)));
+        }
+        let line = String::from_utf8_lossy(&line_buf);
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -277,23 +339,48 @@ async fn read_next_message<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Op
             .strip_prefix("Content-Length:")
             .or_else(|| trimmed.strip_prefix("content-length:"))
         {
-            let len: usize = rest
+            let len: u64 = rest
                 .trim()
                 .parse()
                 .map_err(|_| seevon_core::Error::Other("非法的 Content-Length 头".into()))?;
-            // 读到空行结束头部
+            // 读到空行结束头部（限制头部总长防滥用）
+            let mut header_lines = 0usize;
             loop {
-                line.clear();
-                let hn = reader.read_line(&mut line).await?;
-                if hn == 0 || line == "\r\n" || line == "\n" {
+                header_lines += 1;
+                if header_lines > 64 {
+                    return Err(seevon_core::Error::Other("MCP 帧头部行数过多".into()));
+                }
+                let Some(h_over) = read_bounded_line(reader, &mut line_buf, 8192).await? else {
+                    break;
+                };
+                if h_over {
+                    return Err(seevon_core::Error::Other("MCP 帧头部单行过长".into()));
+                }
+                if line_buf == b"\r\n" || line_buf == b"\n" {
                     break;
                 }
             }
-            let mut buf = vec![0u8; len];
+            if len > max_bytes as u64 {
+                // 不分配大内存，流式丢弃该帧体以保持后续请求可继续读取（极端超大声明直接断开）
+                if len > (MAX_MCP_MESSAGE_BYTES as u64) * 4 {
+                    return Err(seevon_core::Error::Other(format!(
+                        "MCP Content-Length ({len}) 远超允许上限"
+                    )));
+                }
+                tokio::io::copy(&mut reader.take(len), &mut tokio::io::sink()).await?;
+                return Ok(Some(IncomingFrame::TooLarge(true)));
+            }
+            let mut buf = vec![0u8; len as usize];
             reader.read_exact(&mut buf).await?;
-            return Ok(Some((String::from_utf8_lossy(&buf).into_owned(), true)));
+            return Ok(Some(IncomingFrame::Message(
+                String::from_utf8_lossy(&buf).into_owned(),
+                true,
+            )));
         }
-        return Ok(Some((trimmed.to_string(), false)));
+        if trimmed.len() > max_bytes {
+            return Ok(Some(IncomingFrame::TooLarge(false)));
+        }
+        return Ok(Some(IncomingFrame::Message(trimmed.to_string(), false)));
     }
 }
 
@@ -438,6 +525,231 @@ mod tests {
         )
         .await;
         assert_eq!(blocked["result"]["isError"], true);
+
+        cli_w.shutdown().await.unwrap();
+        drop(cli_w);
+        drop(cli_lines);
+        server_task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn mcp_preserves_saved_read_only_with_toolsets_and_enforces_preview_and_frame_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+
+        let outside_secret = dir.path().join("outside-secret.txt");
+        std::fs::write(&outside_secret, "TOP_SECRET").unwrap();
+        let sync_allowed = dir.path().join("allowed-sync");
+        std::fs::create_dir_all(&sync_allowed).unwrap();
+        #[cfg(unix)]
+        let symlink_escape = {
+            let link = sync_allowed.join("escape.txt");
+            std::os::unix::fs::symlink(&outside_secret, &link).unwrap();
+            link
+        };
+
+        let mut init_cfg = seevon_core::AppConfig::default();
+        init_cfg.workspace.sync_dir = sync_allowed.to_string_lossy().into_owned();
+        init_cfg.workspace.jira_todos = false;
+        init_cfg.save(&paths.config_file()).unwrap();
+
+        let asset_id = {
+            let tmp_ctx = seevon_application::AppContext::open(
+                paths.clone(),
+                seevon_core::secrets::Store::File(paths.dev_credentials_file()),
+                Arc::new(seevon_application::NoopEventSink),
+                false,
+            )
+            .unwrap();
+            tmp_ctx
+                .workspace
+                .save_asset("text/csv", b"h1,h2\n1,2\n")
+                .unwrap()
+                .id
+        };
+
+        let backend = Arc::new(HybridBackend::new(paths.clone(), ExecutionMode::Standalone));
+        let admin = CallerInfo::desktop();
+
+        // 1. 验证通过 MCP ws_todo_upsert 仅修改已完成待办标题时，备注、完成状态、截止日、优先级均保留
+        {
+            let created = backend
+                .call(
+                    &admin,
+                    "ws_save_todo",
+                    json!({
+                        "input": {
+                            "title": "原待办",
+                            "notes": "关键备注",
+                            "markdownNotes": true,
+                            "due": "2026-12-31",
+                            "priority": 2,
+                            "checklist": [{ "id": "c1", "text": "子项", "done": true }]
+                        }
+                    }),
+                )
+                .await
+                .unwrap();
+            let tid = created["id"].as_str().unwrap().to_string();
+            backend
+                .call(&admin, "ws_set_todo_done", json!({ "id": tid, "done": true }))
+                .await
+                .unwrap();
+
+            let mcp_caller = CallerInfo::mcp("test-mcp", None);
+            let patched_raw = crate::tools::execute_tool(
+                &backend,
+                &mcp_caller,
+                "ws_todo_upsert",
+                json!({ "id": tid, "title": "改名后的已完成待办" }),
+            )
+            .await
+            .unwrap();
+            let patched: Value = serde_json::from_str(&patched_raw).unwrap();
+            assert_eq!(patched["title"], "改名后的已完成待办");
+            assert_eq!(patched["done"], true);
+            assert_eq!(patched["notes"], "关键备注");
+            assert_eq!(patched["due"], "2026-12-31");
+            assert_eq!(patched["priority"], 2);
+            assert_eq!(patched["checklist"].as_array().unwrap().len(), 1);
+
+            // 验证 MCP 文件预览：已授权资产成功，未授权本机文件与越界软链均被拒绝
+            let ok_asset_raw = crate::tools::execute_tool(
+                &backend,
+                &mcp_caller,
+                "ws_preview_file_or_asset",
+                json!({ "asset_id": asset_id, "filename": "table.csv" }),
+            )
+            .await
+            .unwrap();
+            let ok_asset: Value = serde_json::from_str(&ok_asset_raw).unwrap();
+            assert_eq!(ok_asset["kind"], "sheet");
+
+            assert!(
+                crate::tools::execute_tool(
+                    &backend,
+                    &mcp_caller,
+                    "ws_preview_file_or_asset",
+                    json!({ "file_path": outside_secret.to_string_lossy() }),
+                )
+                .await
+                .is_err()
+            );
+            #[cfg(unix)]
+            assert!(
+                crate::tools::execute_tool(
+                    &backend,
+                    &mcp_caller,
+                    "ws_preview_file_or_asset",
+                    json!({ "file_path": symlink_escape.to_string_lossy() }),
+                )
+                .await
+                .is_err()
+            );
+        }
+
+        // 2. 持久化保存 readOnly=true 后，仅传入 toolsets=["workspace"] 启动 MCP：只读限制必须继续生效
+        backend
+            .call(
+                &admin,
+                "mcp_save_settings",
+                json!({
+                    "settings": {
+                        "readOnly": true,
+                        "allowWriteServices": [],
+                        "enabledToolsets": []
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+
+        let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_stream);
+        let server_task = tokio::spawn(serve_stream(
+            BufReader::new(srv_r),
+            srv_w,
+            backend.clone(),
+            McpServerOptions {
+                policy_override: Some(McpPolicyOverride {
+                    read_only: None,
+                    allow_write_services: None,
+                    enabled_toolsets: Some(vec!["workspace".into()]),
+                }),
+                max_message_bytes: Some(512),
+            },
+        ));
+
+        let (cli_r, mut cli_w) = tokio::io::split(client_stream);
+        let mut cli_lines = BufReader::new(cli_r);
+
+        // tools/list 必须隐藏本地写工具 ws_todo_upsert
+        cli_w
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+            .await
+            .unwrap();
+        cli_w.flush().await.unwrap();
+        let mut line = String::new();
+        cli_lines.read_line(&mut line).await.unwrap();
+        let listed: Value = serde_json::from_str(&line).unwrap();
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"ws_todo_list"));
+        assert!(!names.contains(&"ws_todo_upsert"), "只读策略下仅变更工具集仍须隐藏写工具");
+
+        // 直接越权调用 ws_todo_upsert 同样被拒绝
+        cli_w
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ws_todo_upsert\",\"arguments\":{\"title\":\"x\"}}}\n")
+            .await
+            .unwrap();
+        cli_w.flush().await.unwrap();
+        line.clear();
+        cli_lines.read_line(&mut line).await.unwrap();
+        let call_resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(call_resp["result"]["isError"], true);
+
+        // 3. 发送超过 512 字节上限的帧：及时拦截报错，且后续正常 ping 请求继续可用
+        let over_body = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\",\"params\":{{\"pad\":\"{}\"}}}}",
+            "a".repeat(700)
+        );
+        let cl_frame = format!("Content-Length: {}\r\n\r\n{}", over_body.len(), over_body);
+        cli_w.write_all(cl_frame.as_bytes()).await.unwrap();
+        cli_w.flush().await.unwrap();
+        // Content-Length 响应头 + 空行 + JSON
+        line.clear();
+        cli_lines.read_line(&mut line).await.unwrap();
+        let resp_len: usize = line
+            .trim()
+            .strip_prefix("Content-Length:")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        line.clear();
+        cli_lines.read_line(&mut line).await.unwrap();
+        let mut resp_buf = vec![0u8; resp_len];
+        tokio::io::AsyncReadExt::read_exact(&mut cli_lines, &mut resp_buf)
+            .await
+            .unwrap();
+        let over_resp: Value = serde_json::from_slice(&resp_buf).unwrap();
+        assert_eq!(over_resp["error"]["code"], -32600);
+
+        // 后续正常请求继续成功
+        cli_w
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        cli_w.flush().await.unwrap();
+        line.clear();
+        cli_lines.read_line(&mut line).await.unwrap();
+        let ping_resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(ping_resp["id"], 4);
+        assert!(ping_resp["result"].is_object());
 
         cli_w.shutdown().await.unwrap();
         drop(cli_w);

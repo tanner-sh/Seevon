@@ -4,7 +4,7 @@ use std::io::Read;
 
 use clap::{Args, Subcommand};
 use seevon_application::{CallerInfo, HybridBackend};
-use seevon_core::{Error, Result};
+use seevon_core::Result;
 use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
 use serde_json::{Value, json};
 
@@ -430,24 +430,23 @@ pub async fn run_todo(b: &HybridBackend, c: &CallerInfo, cmd: TodoCmd, json_mode
             }
         }
         TodoCmd::Edit { id, title, due, priority, notes } => {
-            let cur = b.call(c, "ws_todo_get", json!({ "id": id })).await?;
-            if cur.is_null() {
-                return Err(Error::Other(format!("待办不存在：{id}")));
+            let mut patch = serde_json::Map::new();
+            if let Some(t) = title {
+                patch.insert("title".into(), json!(t));
             }
-            let input = json!({
-                "id": id,
-                "title": title.unwrap_or_else(|| s(&cur, "title").to_string()),
-                "notes": notes.unwrap_or_else(|| s(&cur, "notes").to_string()),
-                "markdownNotes": true,
-                "done": cur.get("done").and_then(Value::as_bool).unwrap_or(false),
-                "due": due.or_else(|| cur.get("due").and_then(Value::as_str).map(str::to_string)),
-                "priority": priority.or_else(|| cur.get("priority").and_then(Value::as_i64)).unwrap_or(0),
-                "refSystem": cur.get("refSystem"),
-                "refKey": cur.get("refKey"),
-                "refTitle": cur.get("refTitle"),
-                "checklist": cur.get("checklist").cloned().unwrap_or_else(|| json!([])),
-            });
-            let v = b.call(c, "ws_save_todo", json!({ "input": input })).await?;
+            if let Some(n) = notes {
+                patch.insert("notes".into(), json!(n));
+                patch.insert("markdownNotes".into(), json!(true));
+            }
+            if let Some(d) = due {
+                patch.insert("due".into(), json!(d));
+            }
+            if let Some(p) = priority {
+                patch.insert("priority".into(), json!(p));
+            }
+            let v = b
+                .call(c, "ws_patch_todo", json!({ "id": id, "patch": Value::Object(patch) }))
+                .await?;
             if json_mode { print_json(&v) } else { println!("✓ 已更新待办 {}", s(&v, "id")) }
         }
         TodoCmd::Done { id, undo } => {
@@ -509,30 +508,18 @@ pub async fn run_note(b: &HybridBackend, c: &CallerInfo, cmd: NoteCmd, json_mode
             if json_mode { print_json(&v) } else { println!("✓ 已创建笔记 {}", s(&v, "id")) }
         }
         NoteCmd::Edit { id, title, body, body_file, tags } => {
-            let cur = b.call(c, "ws_doc", json!({ "id": id })).await?;
-            if cur.is_null() {
-                return Err(Error::Other(format!("笔记不存在：{id}")));
+            let mut patch = serde_json::Map::new();
+            if let Some(t) = title {
+                patch.insert("title".into(), json!(t));
             }
-            let new_body = if body.is_some() || body_file.is_some() {
-                read_body_input(body, body_file)?
-            } else {
-                s(&cur, "content").to_string()
-            };
+            if body.is_some() || body_file.is_some() {
+                patch.insert("content".into(), json!(read_body_input(body, body_file)?));
+            }
+            if let Some(t) = tags {
+                patch.insert("tags".into(), json!(t));
+            }
             let v = b
-                .call(
-                    c,
-                    "ws_save_doc",
-                    json!({
-                        "input": {
-                            "id": id,
-                            "kind": "note",
-                            "title": title.unwrap_or_else(|| s(&cur, "title").to_string()),
-                            "content": new_body,
-                            "tags": tags.map(|t| json!(t)).unwrap_or_else(|| cur.get("tags").cloned().unwrap_or_else(|| json!([]))),
-                            "pinned": cur.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-                        }
-                    }),
-                )
+                .call(c, "ws_patch_doc", json!({ "id": id, "patch": Value::Object(patch) }))
                 .await?;
             if json_mode { print_json(&v) } else { println!("✓ 已保存笔记 {}", s(&v, "id")) }
         }
@@ -612,35 +599,15 @@ pub async fn run_kb(b: &HybridBackend, c: &CallerInfo, cmd: KbCmd, json_mode: bo
             if json_mode { print_json(&v) } else { println!("✓ 已创建知识库页面 {}", s(&v, "id")) }
         }
         KbCmd::Edit { id, title, body, body_file } => {
-            let cur = b.call(c, "ws_doc", json!({ "id": id })).await?;
-            if cur.is_null() {
-                return Err(Error::Other(format!("知识库页面不存在：{id}")));
+            let mut patch = serde_json::Map::new();
+            if let Some(t) = title {
+                patch.insert("title".into(), json!(t));
             }
-            let content = if body.is_some() || body_file.is_some() {
-                read_body_input(body, body_file)?
-            } else {
-                s(&cur, "content").to_string()
-            };
+            if body.is_some() || body_file.is_some() {
+                patch.insert("content".into(), json!(read_body_input(body, body_file)?));
+            }
             let v = b
-                .call(
-                    c,
-                    "ws_save_doc",
-                    json!({
-                        "input": {
-                            "id": id,
-                            "kind": "page",
-                            "title": title.unwrap_or_else(|| s(&cur, "title").to_string()),
-                            "content": content,
-                            "parentId": cur.get("parentId"),
-                            "tags": cur.get("tags").cloned().unwrap_or_else(|| json!([])),
-                            "pinned": cur.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-                            "sourceSystem": cur.get("sourceSystem"),
-                            "sourceKey": cur.get("sourceKey"),
-                            "sourceUrl": cur.get("sourceUrl"),
-                            "publishedUrl": cur.get("publishedUrl"),
-                        }
-                    }),
-                )
+                .call(c, "ws_patch_doc", json!({ "id": id, "patch": Value::Object(patch) }))
                 .await?;
             if json_mode { print_json(&v) } else { println!("✓ 已更新知识库页面 {}", s(&v, "id")) }
         }

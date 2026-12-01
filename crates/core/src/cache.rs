@@ -33,4 +33,14 @@ impl Cache {
         let _ = fs::create_dir_all(&self.dir);
         let _ = fs::write(self.path(key), text);
     }
+
+    pub fn clear(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") && path.is_file() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
 }

@@ -79,7 +79,7 @@ pub struct Settings {
     pub weekly_person_name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsInput {
     #[serde(default)]
@@ -128,11 +128,18 @@ pub fn get_settings(ctx: &AppContext) -> Result<Settings> {
 }
 
 pub fn save_settings(ctx: &AppContext, input: SettingsInput) -> Result<Settings> {
-    let mut config = ctx.config();
+    let prev = ctx.config();
+    let mut config = prev.clone();
     let proxy = input.proxy.trim();
     config.proxy = (!proxy.is_empty()).then(|| proxy.to_string());
+    let mut rebound_services = Vec::new();
     for (service, url) in &input.base_urls {
-        config.endpoint_mut(*service).base_url = normalize_base_url(url)?;
+        let normalized = normalize_base_url(url)?;
+        let prev_base = prev.endpoint(*service).base_url.as_str();
+        if !prev_base.is_empty() && prev_base != normalized {
+            rebound_services.push(*service);
+        }
+        config.endpoint_mut(*service).base_url = normalized;
     }
     let weekly_page = input.weekly_page.trim();
     config.weekly.page_id = if weekly_page.is_empty() {
@@ -141,6 +148,40 @@ pub fn save_settings(ctx: &AppContext, input: SettingsInput) -> Result<Settings>
         parse_page_id(weekly_page).ok_or_else(|| Error::InvalidUrl(weekly_page.to_string()))?
     };
     config.weekly.person_name = input.weekly_person_name.trim().to_string();
+
+    // 先校验代理配置可正常构建客户端，避免在校验失败时误删凭据或落盘坏配置
+    if prev.proxy != config.proxy || config.proxy.is_some() {
+        seevon_core::http::build_client(config.proxy.as_deref())?;
+        seevon_core::http::build_transfer_client(config.proxy.as_deref())?;
+    }
+
+    // 切换实例地址前先停用旧会话与未显式替换的旧凭据，防止后台保活或后续请求向新地址发送旧凭据
+    for service in &rebound_services {
+        let had_session = ctx.secret(*service, Secret::Session)?.is_some();
+        ctx.delete_secret(*service, Secret::Session)?;
+        if had_session {
+            ctx.emit(crate::context::SESSION_EVENT, service);
+        }
+        let has_new_token = input
+            .tokens
+            .get(service)
+            .is_some_and(|t| !t.trim().is_empty());
+        if !has_new_token {
+            ctx.delete_secret(*service, Secret::Token)?;
+        }
+        let has_new_web = input
+            .web_accounts
+            .get(service)
+            .is_some_and(|a| !a.username.trim().is_empty());
+        if !has_new_web {
+            ctx.delete_secret(*service, Secret::WebUsername)?;
+            ctx.delete_secret(*service, Secret::WebPassword)?;
+        }
+        if *service == Service::Gitlab {
+            ctx.gl_project_names.lock().unwrap().clear();
+        }
+    }
+
     ctx.update_config(config)?;
 
     for (service, token) in &input.tokens {
@@ -170,6 +211,14 @@ pub fn save_settings(ctx: &AppContext, input: SettingsInput) -> Result<Settings>
 
 pub fn clear_token(ctx: &AppContext, service: Service) -> Result<Settings> {
     ctx.delete_secret(service, Secret::Token)?;
+    let had_session = ctx.secret(service, Secret::Session)?.is_some();
+    ctx.delete_secret(service, Secret::Session)?;
+    if had_session {
+        ctx.emit(crate::context::SESSION_EVENT, &service);
+    }
+    if service == Service::Gitlab {
+        ctx.gl_project_names.lock().unwrap().clear();
+    }
     get_settings(ctx)
 }
 
@@ -275,4 +324,175 @@ pub async fn doctor_report(ctx: &AppContext, probe_network: bool) -> Result<Doct
         mcp_policy: cfg.mcp,
         services,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::NoopEventSink;
+    use crate::policy::CallerInfo;
+    use crate::rpc;
+    use seevon_core::AppPaths;
+    use seevon_core::secrets::Store;
+    use seevon_workspace::AssignedWikiTask;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn invalid_proxy_does_not_corrupt_persisted_config_or_block_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        save_settings(
+            &ctx,
+            SettingsInput {
+                proxy: "http://127.0.0.1:7890".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let err = save_settings(
+            &ctx,
+            SettingsInput {
+                proxy: "not-a-valid-proxy://".into(),
+                ..Default::default()
+            },
+        );
+        assert!(err.is_err(), "无效代理必须报错拒绝");
+        assert_eq!(ctx.config().proxy.as_deref(), Some("http://127.0.0.1:7890"));
+
+        // 模拟重启重新加载磁盘配置并执行离线 doctor，均应正常成功
+        let restarted = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        assert_eq!(restarted.config().proxy.as_deref(), Some("http://127.0.0.1:7890"));
+        assert!(doctor_report(&restarted, false).await.is_ok());
+    }
+
+    #[test]
+    fn switching_service_url_clears_old_credentials_and_isolates_scoped_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        let mut base_urls = HashMap::new();
+        base_urls.insert(Service::Jira, "https://jira-a.example.com".into());
+        let mut tokens = HashMap::new();
+        tokens.insert(Service::Jira, "pat-instance-a".into());
+        save_settings(
+            &ctx,
+            SettingsInput {
+                base_urls,
+                tokens,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ctx.set_secret(Service::Jira, Secret::Session, "JSESSIONID=instance-a")
+            .unwrap();
+        ctx.cache_put(Service::Jira, "jira:search:project = DEMO", &vec!["A-1"]);
+        assert_eq!(
+            ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:project = DEMO"),
+            Some(vec!["A-1".into()])
+        );
+
+        // 切换至新企业实例且留空 Token：旧 Token、旧网页会话及旧实例缓存视图均不得带入新实例
+        let mut next_urls = HashMap::new();
+        next_urls.insert(Service::Jira, "https://jira-b.example.com".into());
+        let updated = save_settings(
+            &ctx,
+            SettingsInput {
+                base_urls: next_urls,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let jira_view = updated.services.iter().find(|s| s.service == Service::Jira).unwrap();
+        assert!(!jira_view.has_token);
+        assert!(ctx.secret(Service::Jira, Secret::Token).unwrap().is_none());
+        assert!(ctx.secret(Service::Jira, Secret::Session).unwrap().is_none());
+        assert!(
+            ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:project = DEMO")
+                .is_none()
+        );
+
+        // 为新实例绑定新账号后，仍不会命中旧实例缓存
+        ctx.set_secret(Service::Jira, Secret::Token, "pat-instance-b").unwrap();
+        assert!(
+            ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:project = DEMO")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_completing_wiki_inline_todo_requires_confluence_write_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        // 普通本地待办：仅开放本地写权限时可正常完成
+        let local_todo = ctx
+            .workspace
+            .save_todo(seevon_workspace::TodoInput {
+                title: "普通本地待办".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mcp_default = CallerInfo::mcp("test-agent", None);
+        let ok = rpc::dispatch(
+            &ctx,
+            &mcp_default,
+            "ws_set_todo_done",
+            json!({ "id": local_todo.id, "done": true }),
+        )
+        .await;
+        assert!(ok.is_ok());
+
+        // 来自 Wiki 的内联待办：未授权 Confluence 外部写时必须在发起任何远端请求前拦截并记录 L2_WIKI_WRITE 拒绝审计
+        ctx.workspace
+            .sync_wiki_todos(&[AssignedWikiTask {
+                page_id: "42".into(),
+                page_title: "发布检查单".into(),
+                task_id: "7".into(),
+                text: "核对数据库备份".into(),
+                due: None,
+            }])
+            .unwrap();
+        let denied = rpc::dispatch(
+            &ctx,
+            &mcp_default,
+            "ws_set_todo_done",
+            json!({ "id": "wiki-42-7", "done": true }),
+        )
+        .await;
+        assert!(matches!(denied, Err(Error::PolicyDenied(_))));
+        let logs = ctx.workspace.list_audit_logs(5).unwrap();
+        assert_eq!(logs[0].risk_level, "L2_WIKI_WRITE");
+        assert!(!logs[0].allowed);
+        assert!(!ctx.workspace.todo("wiki-42-7").unwrap().unwrap().done);
+    }
 }

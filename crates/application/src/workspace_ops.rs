@@ -9,11 +9,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::context::{AppContext, WORKSPACE_SYNCED_EVENT};
 
+/// 判断该待办是否为关联到 Confluence 页面的内联任务（完成状态变更会同步写入远端页面）。
+pub fn is_wiki_inline_todo(todo: &Todo) -> bool {
+    todo.source.as_deref() == Some("wiki")
+        && todo.ref_key.as_deref().is_some_and(|k| !k.is_empty())
+        && wiki_task_id(&todo.id).is_some()
+}
+
 /// 勾选或取消完成待办；若来源为 Wiki 页面内联任务，自动同步更新 Confluence 页面与本机索引。
 pub async fn set_todo_done(ctx: &AppContext, id: &str, done: bool) -> Result<Todo> {
     let lookup = id.to_string();
     let todo = ctx.run_ws(move |ws| ws.todo(&lookup)).await?;
-    if let Some(todo) = todo.filter(|t| t.source.as_deref() == Some("wiki"))
+    if let Some(todo) = todo.filter(is_wiki_inline_todo)
         && let (Some(page), Some(task)) = (todo.ref_key.as_deref(), wiki_task_id(&todo.id))
     {
         ctx.confluence()?.set_task_status(page, &task, done).await?;

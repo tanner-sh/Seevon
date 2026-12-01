@@ -132,6 +132,34 @@ pub struct McpAccessConfig {
     pub enabled_toolsets: Vec<String>,
 }
 
+/// MCP 启动参数传入的字段级增量覆盖：仅覆盖命令行显式指定的字段，其余继承已持久化的 `McpAccessConfig`。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpPolicyOverride {
+    pub read_only: Option<bool>,
+    pub allow_write_services: Option<Vec<Service>>,
+    pub enabled_toolsets: Option<Vec<String>>,
+}
+
+impl McpAccessConfig {
+    pub fn with_override(&self, ov: Option<&McpPolicyOverride>) -> Self {
+        let Some(ov) = ov else {
+            return self.clone();
+        };
+        Self {
+            read_only: ov.read_only.unwrap_or(self.read_only),
+            allow_write_services: ov
+                .allow_write_services
+                .clone()
+                .unwrap_or_else(|| self.allow_write_services.clone()),
+            enabled_toolsets: ov
+                .enabled_toolsets
+                .clone()
+                .unwrap_or_else(|| self.enabled_toolsets.clone()),
+        }
+    }
+}
+
 impl AppConfig {
     /// 应用当前进程环境变量中的地址与代理覆盖（不写回磁盘，供无头 CLI/CI 临时覆盖）。
     pub fn with_env_overrides(mut self) -> Self {

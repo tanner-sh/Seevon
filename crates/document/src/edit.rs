@@ -171,10 +171,10 @@ fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
         "ac:image" => {
             let label = if let Some(a) = child(doc, i, "ri:attachment") {
                 let file = attr(&doc.src[doc.toks[a].span.clone()], "ri:filename").unwrap_or_default();
-                format!(r#"<img data-sv-attachment="{}" alt="{}">"#, escape_attr(&file), escape_attr(&file))
+                format!(r#"<img data-sv-attachment="{}" alt="{}" />"#, escape_attr(&file), escape_attr(&file))
             } else if let Some(u) = child(doc, i, "ri:url") {
                 let url = attr(&doc.src[doc.toks[u].span.clone()], "ri:value").unwrap_or_default();
-                format!(r#"<img data-sv-url="{}" alt="">"#, escape_attr(&url))
+                format!(r#"<img data-sv-url="{}" alt="" />"#, escape_attr(&url))
             } else {
                 "[图片]".to_string()
             };
@@ -256,13 +256,107 @@ fn emoticon(name: &str) -> &'static str {
     }
 }
 
+fn normalize_placeholder_elements(xhtml: &str) -> Result<String> {
+    if !xhtml.contains("data-sv") && !xhtml.contains("sv-opaque") && !xhtml.contains("sv-container") {
+        return Ok(xhtml.to_string());
+    }
+    let doc = Doc::parse(xhtml).map_err(|e| Error::Other(e.to_string()))?;
+    let mut out = String::with_capacity(xhtml.len());
+    emit_normalized(&doc, 0..doc.toks.len(), &mut out)?;
+    Ok(out)
+}
+
+fn emit_normalized(doc: &Doc, range: std::ops::Range<usize>, out: &mut String) -> Result<()> {
+    let mut i = range.start;
+    while i < range.end {
+        let tok = &doc.toks[i];
+        let src = &doc.src[tok.span.clone()];
+        match tok.kind {
+            TokKind::Text | TokKind::Other => out.push_str(src),
+            TokKind::End => {}
+            TokKind::Start | TokKind::Empty => {
+                let data_sv = attr(src, "data-sv");
+                let data_open = attr(src, "data-sv-open");
+                let data_close = attr(src, "data-sv-close");
+                let class_val = attr(src, "class").unwrap_or_default();
+                let has_sv_class = class_val
+                    .split_whitespace()
+                    .any(|c| c == "sv-opaque" || c == "sv-container");
+
+                if let Some(raw_n) = data_sv {
+                    let n: usize = raw_n
+                        .parse()
+                        .map_err(|_| Error::Other(format!("编辑内容中的占位块编号无效：{raw_n}")))?;
+                    if tok.kind == TokKind::Start {
+                        let Some(close) = tok.close else {
+                            return Err(Error::Other(format!("编辑内容中的占位块（{n}）未正常闭合")));
+                        };
+                        out.push_str(&format!("<!--seevon:{n}-->"));
+                        i = close;
+                    } else {
+                        out.push_str(&format!("<!--seevon:{n}-->"));
+                    }
+                } else if data_open.is_some() || data_close.is_some() {
+                    let (Some(raw_open), Some(raw_close)) = (data_open, data_close) else {
+                        return Err(Error::Other("编辑内容中的布局容器占位属性不完整".into()));
+                    };
+                    let open_n: usize = raw_open
+                        .parse()
+                        .map_err(|_| Error::Other(format!("无效的容器占位块编号：{raw_open}")))?;
+                    let close_n: usize = raw_close
+                        .parse()
+                        .map_err(|_| Error::Other(format!("无效的容器占位块编号：{raw_close}")))?;
+                    let Some(close) = tok.close else {
+                        return Err(Error::Other(format!(
+                            "布局容器占位块（{open_n}/{close_n}）未正常闭合"
+                        )));
+                    };
+                    out.push_str(&format!("<!--seevon:{open_n}-->"));
+                    emit_normalized(doc, doc.children(i), out)?;
+                    out.push_str(&format!("<!--seevon:{close_n}-->"));
+                    i = close;
+                } else if has_sv_class {
+                    return Err(Error::Other(
+                        "编辑内容中残留缺少还原编号的编辑器占位元素，已停止保存".into(),
+                    ));
+                } else {
+                    out.push_str(src);
+                    if tok.kind == TokKind::Start
+                        && let Some(close) = tok.close
+                    {
+                        emit_normalized(doc, doc.children(i), out)?;
+                        out.push_str(&doc.src[doc.toks[close].span.clone()]);
+                        i = close;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
 pub fn from_editable(xhtml: &str, fragments: &[String]) -> Result<String> {
+    from_editable_inner(xhtml, fragments, false)
+}
+
+/// 严格还原模式（供 Agent / CLI 双步无损编辑使用）：要求原页面的全部受保护片段均被完整保留。
+pub fn from_editable_preserving_all(xhtml: &str, fragments: &[String]) -> Result<String> {
+    from_editable_inner(xhtml, fragments, true)
+}
+
+fn from_editable_inner(xhtml: &str, fragments: &[String], require_all: bool) -> Result<String> {
+    let normalized = normalize_placeholder_elements(xhtml)?;
     let mut missing = None;
+    let mut used = vec![false; fragments.len()];
     let storage = MARKER
-        .replace_all(xhtml, |c: &regex::Captures| {
+        .replace_all(&normalized, |c: &regex::Captures| {
             let n: usize = c[1].parse().unwrap_or(usize::MAX);
             match fragments.get(n) {
-                Some(f) => f.clone(),
+                Some(f) => {
+                    used[n] = true;
+                    f.clone()
+                }
                 None => {
                     missing = Some(n);
                     String::new()
@@ -272,6 +366,11 @@ pub fn from_editable(xhtml: &str, fragments: &[String]) -> Result<String> {
         .into_owned();
     if let Some(n) = missing {
         return Err(Error::Other(format!("编辑内容中有无法识别的占位块（{n}）")));
+    }
+    if require_all && let Some(idx) = used.iter().position(|&u| !u) {
+        return Err(Error::Other(format!(
+            "受保护的宏或容器占位片段（#{idx}）在提交内容中缺失，为防止页面内容损失已拒绝写入"
+        )));
     }
     validate(&storage)?;
     Ok(storage)
@@ -284,6 +383,24 @@ pub fn validate(storage: &str) -> Result<()> {
     loop {
         match reader.read_event() {
             Ok(Event::Eof) => return Ok(()),
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                for a in e.attributes().flatten() {
+                    let key = a.key.into_inner();
+                    if matches!(
+                        key,
+                        "data-sv"
+                            | "data-sv-open"
+                            | "data-sv-close"
+                            | "data-sv-attachment"
+                            | "data-sv-url"
+                            | "data-sv-user"
+                    ) {
+                        return Err(Error::Other(
+                            "页面内容含有未还原的编辑器占位元素，已停止保存".into(),
+                        ));
+                    }
+                }
+            }
             Ok(_) => {}
             Err(e) => return Err(Error::Other(format!("页面内容格式不正确，未保存：{e}"))),
         }
@@ -378,5 +495,27 @@ mod tests {
         let s = r#"<at:declarations><at:string at:name="x" /></at:declarations><p>日期 <at:var at:name="x" /></p>"#;
         assert_eq!(strip_template_variables(s), "<p>日期 </p>");
         assert_eq!(plain_to_storage("a<b\n\nc"), "<p>a&lt;b</p><p>&nbsp;</p><p>c</p>");
+    }
+
+    #[test]
+    fn direct_agent_editable_round_trip_preserves_macros_and_rejects_dropped_fragments() {
+        let ed = to_editable(PAGE).unwrap();
+        // 不经前端 DOM 转换、直接把 to_editable 返回的 data-sv HTML 原样提交，必须逐字节一致
+        assert_eq!(from_editable_preserving_all(&ed.html, &ed.fragments).unwrap(), PAGE);
+
+        // 仅修改普通段落文字，宏与布局容器保持逐字节原样
+        let edited_html = ed.html.replacen("文字 <strong>粗</strong>", "新段落 <strong>加粗</strong>", 1);
+        let expected = PAGE.replacen("文字 <strong>粗</strong>", "新段落 <strong>加粗</strong>", 1);
+        assert_eq!(from_editable_preserving_all(&edited_html, &ed.fragments).unwrap(), expected);
+
+        // 删掉某个受保护片段（jira 宏为 #6）时严格模式必须拒绝保存
+        let jira_placeholder = r#"<span class="sv-opaque" contenteditable="false" data-sv="6"><span class="sv-jira" data-jira-key="AB-1">AB-1</span></span>"#;
+        assert!(ed.html.contains(jira_placeholder));
+        let dropped = ed.html.replacen(jira_placeholder, "", 1);
+        assert!(from_editable_preserving_all(&dropped, &ed.fragments).is_err());
+
+        // 破坏了 data-sv 属性但残留编辑器占位 class 时必须拒绝保存
+        let corrupted = ed.html.replacen(r#"data-sv="6""#, "", 1);
+        assert!(from_editable(&corrupted, &ed.fragments).is_err());
     }
 }
