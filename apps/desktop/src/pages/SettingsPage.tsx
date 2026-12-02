@@ -16,6 +16,48 @@ type TestState =
 
 type WebAccounts = Partial<Record<Service, { username: string; password: string }>>;
 
+interface ConnectionDraft {
+  proxy: string;
+  baseUrls: Partial<Record<Service, string>>;
+  tokens: Partial<Record<Service, string>>;
+  webAccounts: WebAccounts;
+  weeklyPage: string;
+  weeklyName: string;
+}
+
+function createDraft(next: Settings | null): ConnectionDraft {
+  if (!next) {
+    return { proxy: "", baseUrls: {}, tokens: {}, webAccounts: {}, weeklyPage: "", weeklyName: "" };
+  }
+  return {
+    proxy: next.proxy,
+    baseUrls: Object.fromEntries(next.services.map((s) => [s.service, s.baseUrl])),
+    tokens: {},
+    webAccounts: Object.fromEntries(
+      next.services.filter((s) => s.supportsWebLogin).map((s) => [s.service, { username: s.webUsername, password: "" }]),
+    ),
+    weeklyPage: next.weeklyPageId,
+    weeklyName: next.weeklyPersonName,
+  };
+}
+
+function isDraftDirty(draft: ConnectionDraft, target: Settings | null): boolean {
+  if (!target) return false;
+  return (
+    draft.proxy !== target.proxy ||
+    target.services.some((s) => {
+      const account = draft.webAccounts[s.service];
+      return (
+        (draft.baseUrls[s.service] ?? "") !== s.baseUrl ||
+        Boolean(draft.tokens[s.service]?.trim()) ||
+        (s.supportsWebLogin && ((account?.username ?? "") !== s.webUsername || (account?.password ?? "") !== ""))
+      );
+    }) ||
+    draft.weeklyPage !== target.weeklyPageId ||
+    draft.weeklyName !== target.weeklyPersonName
+  );
+}
+
 const SERVICE_META: Record<Service, { kind: string; placeholder: string; icon: ComponentType<LucideProps> }> = {
   jira: { kind: "Jira Server / Data Center", placeholder: "https://jira.example.com", icon: CircleDot },
   confluence: { kind: "Confluence Server / Data Center", placeholder: "https://wiki.example.com", icon: BookOpen },
@@ -26,23 +68,15 @@ export function SettingsPage() {
   const { settings, setSettings, webAccess, refreshSessions } = useSettings();
   const layoutRef = useRef<HTMLDivElement>(null);
   const clickedRef = useRef<string | null>(null);
-  const [proxy, setProxy] = useState("");
-  const [baseUrls, setBaseUrls] = useState<Partial<Record<Service, string>>>({});
-  const [tokens, setTokens] = useState<Partial<Record<Service, string>>>({});
-  const [webAccounts, setWebAccounts] = useState<WebAccounts>({});
-  const [weeklyPage, setWeeklyPage] = useState("");
-  const [weeklyName, setWeeklyName] = useState("");
+  const [baseline, setBaseline] = useState<Settings | null>(settings);
+  const [draft, setDraft] = useState<ConnectionDraft>(() => createDraft(settings));
   const [tests, setTests] = useState<Partial<Record<Service, TestState>>>({});
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   const fill = (next: Settings) => {
-    setProxy(next.proxy);
-    setBaseUrls(Object.fromEntries(next.services.map((s) => [s.service, s.baseUrl])));
-    setTokens({});
-    setWebAccounts(Object.fromEntries(next.services.filter((s) => s.supportsWebLogin).map((s) => [s.service, { username: s.webUsername, password: "" }])));
-    setWeeklyPage(next.weeklyPageId);
-    setWeeklyName(next.weeklyPersonName);
+    setBaseline(next);
+    setDraft(createDraft(next));
   };
 
   const apply = (next: Settings) => {
@@ -50,25 +84,19 @@ export function SettingsPage() {
     fill(next);
   };
 
-  useEffect(() => {
-    if (settings && !dirty) fill(settings);
-    // 未在编辑连接表单时随外部设置变更同步刷新，避免覆盖正在编辑的内容
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings]);
+  // 初次拿到设置，或未基于旧基线编辑连接表单时，随外部设置变更同步刷新，避免覆盖正在编辑的内容
+  if (settings !== baseline) {
+    if (settings === null) {
+      setBaseline(null);
+    } else if (baseline === null || !isDraftDirty(draft, baseline)) {
+      fill(settings);
+    } else {
+      setBaseline(settings);
+    }
+  }
 
-  const dirty =
-    settings !== null &&
-    (proxy !== settings.proxy ||
-      settings.services.some((s) => {
-        const account = webAccounts[s.service];
-        return (
-          (baseUrls[s.service] ?? "") !== s.baseUrl ||
-          Boolean(tokens[s.service]?.trim()) ||
-          (s.supportsWebLogin && account !== undefined && (account.username !== s.webUsername || account.password !== ""))
-        );
-      }) ||
-      weeklyPage !== settings.weeklyPageId ||
-      weeklyName !== settings.weeklyPersonName);
+  const { proxy, baseUrls, tokens, webAccounts, weeklyPage, weeklyName } = draft;
+  const dirty = isDraftDirty(draft, settings);
 
   const save = async () => {
     setSaving(true);
@@ -110,8 +138,18 @@ export function SettingsPage() {
     }
   };
 
+  const setProxy = (value: string) => setDraft((d) => ({ ...d, proxy: value }));
+  const setBaseUrl = (service: Service, value: string) =>
+    setDraft((d) => ({ ...d, baseUrls: { ...d.baseUrls, [service]: value } }));
+  const setToken = (service: Service, value: string) =>
+    setDraft((d) => ({ ...d, tokens: { ...d.tokens, [service]: value } }));
   const setAccount = (service: Service, patch: Partial<{ username: string; password: string }>) =>
-    setWebAccounts((all) => ({ ...all, [service]: { username: "", password: "", ...all[service], ...patch } }));
+    setDraft((d) => ({
+      ...d,
+      webAccounts: { ...d.webAccounts, [service]: { username: "", password: "", ...d.webAccounts[service], ...patch } },
+    }));
+  const setWeeklyPage = (value: string) => setDraft((d) => ({ ...d, weeklyPage: value }));
+  const setWeeklyName = (value: string) => setDraft((d) => ({ ...d, weeklyName: value }));
 
   const jiraConnected = Boolean(settings?.services.some((s) => s.service === "jira" && s.baseUrl && s.hasToken));
   const wikiConnected = Boolean(settings?.services.some((s) => s.service === "confluence" && s.baseUrl && s.hasToken));
@@ -220,7 +258,7 @@ export function SettingsPage() {
                 </div>
                 <label className="field">
                   <span>地址</span>
-                  <input value={baseUrls[s.service] ?? ""} placeholder={meta.placeholder} onChange={(e) => setBaseUrls((u) => ({ ...u, [s.service]: e.target.value }))} />
+                  <input value={baseUrls[s.service] ?? ""} placeholder={meta.placeholder} onChange={(e) => setBaseUrl(s.service, e.target.value)} />
                 </label>
                 <label className="field">
                   <span>访问令牌</span>
@@ -228,7 +266,7 @@ export function SettingsPage() {
                     type="password"
                     value={tokens[s.service] ?? ""}
                     placeholder={s.hasToken ? "已保存（留空则不修改）" : "个人访问令牌（Personal Access Token）"}
-                    onChange={(e) => setTokens((t) => ({ ...t, [s.service]: e.target.value }))}
+                    onChange={(e) => setToken(s.service, e.target.value)}
                   />
                 </label>
                 <div className="card-actions">
