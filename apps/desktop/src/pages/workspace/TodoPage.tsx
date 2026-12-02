@@ -185,38 +185,54 @@ export function TodoPage() {
   return (
     <ResizableSplit paneKey="todos" label="待办列表" className="todo-page" listClassName="todo-list-pane" list={<>
         <div className="list-toolbar">
-          <div className="list-meta">
-            <div className="segmented todo-views grow">
-              {VIEWS.map((v) => (
-                <button
-                  key={v.id}
-                  className={!showTrash && view === v.id ? "active" : ""}
-                  onClick={() => {
-                    setShowTrash(false);
-                    setView(v.id);
-                  }}
-                >
-                  {v.label}
-                  {v.id !== "done" && counts[v.id] > 0 && <span className="seg-count">{counts[v.id]}</span>}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={`btn subtle small-btn${showTrash ? " active" : ""}`}
-              title="最近 30 天删除的待办"
-              onClick={() => setShowTrash((v) => !v)}
-            >
-              <Trash2 size={13} /> 最近删除{deletedTodos.length > 0 ? ` (${deletedTodos.length})` : ""}
-            </button>
+          <div className="segmented todo-views" role="tablist" aria-label="待办视图">
+            {VIEWS.map((v) => (
+              <button
+                key={v.id}
+                type="button"
+                role="tab"
+                aria-selected={!showTrash && view === v.id}
+                className={!showTrash && view === v.id ? "active" : ""}
+                onClick={() => {
+                  setShowTrash(false);
+                  setView(v.id);
+                }}
+              >
+                <span>{v.label}</span>
+                {v.id !== "done" && counts[v.id] > 0 && <span className="seg-count">{counts[v.id]}</span>}
+              </button>
+            ))}
           </div>
-          {!showTrash && (
+          {showTrash ? (
+            <div className="list-meta todo-trash-bar">
+              <span className="todo-trash-title">
+                <Trash2 size={14} />
+                <span>最近删除</span>
+                <span className="muted small">保留 30 天{deletedTodos.length > 0 ? ` · ${deletedTodos.length} 条` : ""}</span>
+              </span>
+              <button type="button" className="btn small-btn" onClick={() => setShowTrash(false)}>
+                返回待办
+              </button>
+            </div>
+          ) : (
             <QuickAdd
               view={view}
               onAdded={(todo) => {
                 replace(todo);
                 setSelected(todo.id);
               }}
+              trailing={
+                <button
+                  type="button"
+                  className="btn todo-trash-btn"
+                  title="最近 30 天删除的待办"
+                  onClick={() => setShowTrash(true)}
+                >
+                  <Trash2 size={13} />
+                  <span className="todo-trash-text">最近删除</span>
+                  {deletedTodos.length > 0 && <span className="todo-trash-count">{deletedTodos.length}</span>}
+                </button>
+              }
             />
           )}
           {syncNote && (
@@ -347,7 +363,7 @@ const EMPTY: Record<View, string> = {
   done: "还没有完成的待办",
 };
 
-function QuickAdd({ view, onAdded }: { view: View; onAdded: (todo: Todo) => void }) {
+function QuickAdd({ view, onAdded, trailing }: { view: View; onAdded: (todo: Todo) => void; trailing?: React.ReactNode }) {
   const [title, setTitle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const add = async () => {
@@ -365,19 +381,22 @@ function QuickAdd({ view, onAdded }: { view: View; onAdded: (todo: Todo) => void
   };
   return (
     <>
-      <div className="input-icon quick-add">
-        <Plus size={15} />
-        <input
-          value={title}
-          placeholder={view === "today" ? "添加今天的待办，回车保存" : "添加待办，回车保存"}
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void add();
-            }
-          }}
-        />
+      <div className="list-meta todo-toolbar-row">
+        <div className="input-icon quick-add">
+          <Plus size={15} />
+          <input
+            value={title}
+            placeholder={view === "today" ? "添加今天的待办，回车保存" : "添加待办，回车保存"}
+            onChange={(e) => setTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void add();
+              }
+            }}
+          />
+        </div>
+        {trailing}
       </div>
       {error && <ErrorBox message={error} />}
     </>

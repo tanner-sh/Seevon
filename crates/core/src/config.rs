@@ -77,7 +77,7 @@ impl Default for JiraToolsConfig {
         Self {
             index_enabled: true,
             index_jql: String::new(),
-            index_days: 730,
+            index_days: 180,
             due_field: String::new(),
             due_soon_days: 2,
             stale_days: 7,
@@ -315,5 +315,6 @@ mod tests {
         let cfg: super::AppConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.jira.base_url, "https://jira.example.com");
         assert!(cfg.mcp.read_only);
+        assert_eq!(cfg.jira_tools.index_days, 180);
     }
 }
