@@ -119,36 +119,6 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Verify all workspace manifest versions match tag
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const tag = process.env.RELEASE_TAG;
-            const jsonFiles = [
-              "package.json",
-              "apps/desktop/package.json",
-              "apps/desktop/src-tauri/tauri.conf.json",
-              "packages/types/package.json",
-              "packages/sdk/package.json",
-            ];
-            for (const f of jsonFiles) {
-              const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
-              if (`v${v}` !== tag) {
-                console.error(`Version mismatch in ${f}: expected ${tag}, got v${v}`);
-                process.exit(1);
-              }
-            }
-            const cargo = fs.readFileSync("Cargo.toml", "utf8");
-            const m = cargo.match(/\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/);
-            if (!m || `v${m[1]}` !== tag) {
-              console.error(`Version mismatch in Cargo.toml: expected ${tag}, got v${m ? m[1] : "unknown"}`);
-              process.exit(1);
-            }
-          '
-
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -178,15 +148,10 @@ jobs:
           ext=""
           if [[ "$TARGET" == *windows* ]]; then ext=".exe"; fi
           rm -rf "target/$TARGET/release/bundle" dist-release
-          mkdir -p apps/desktop/src-tauri/binaries dist-release
+          mkdir -p apps/desktop/src-tauri/binaries dist-release/stable dist-release/beta
 
           cargo build --release --locked --no-default-features --target "$TARGET" -p seevon-cli
           cp "target/$TARGET/release/seevon$ext" "apps/desktop/src-tauri/binaries/seevon-$TARGET$ext"
-          if [[ "$TARGET" == *windows* ]]; then
-            7z a "dist-release/seevon-cli-$TARGET.zip" "./target/$TARGET/release/seevon$ext"
-          else
-            tar -C "target/$TARGET/release" -czf "dist-release/seevon-cli-$TARGET.tar.gz" "seevon"
-          fi
 
           npx -w @seevon/desktop tauri build --ci --target "$TARGET" --bundles "$BUNDLES" -- --no-default-features --locked
 
@@ -210,7 +175,7 @@ jobs:
               if (!fs.existsSync(dir)) continue;
               for (const name of fs.readdirSync(dir)) {
                 if (!/\.(dmg|exe|deb|AppImage)$/.test(name)) continue;
-                fs.copyFileSync(path.join(dir, name), path.join("dist-release", name));
+                fs.copyFileSync(path.join(dir, name), path.join("dist-release", "stable", name));
                 found.push(name);
               }
             }
@@ -236,11 +201,6 @@ jobs:
 
           cargo build --release --locked --target "$TARGET" -p seevon-cli
           cp "target/$TARGET/release/seevon$ext" "apps/desktop/src-tauri/binaries/seevon-$TARGET$ext"
-          if [[ "$TARGET" == *windows* ]]; then
-            7z a "dist-release/seevon-cli-beta-$TARGET.zip" "./target/$TARGET/release/seevon$ext"
-          else
-            tar -C "target/$TARGET/release" -czf "dist-release/seevon-cli-beta-$TARGET.tar.gz" "seevon"
-          fi
 
           npx -w @seevon/desktop tauri build --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
 
@@ -259,7 +219,7 @@ jobs:
                   : name.startsWith("seevon_")
                     ? name.replace(/^seevon_/, "seevon-beta_")
                     : name.replace(/(\.(?:dmg|exe|deb|AppImage))$/, "-beta$1");
-                fs.copyFileSync(path.join(dir, name), path.join("dist-release", betaName));
+                fs.copyFileSync(path.join(dir, name), path.join("dist-release", "beta", betaName));
                 found.push(betaName);
               }
             }
@@ -272,13 +232,20 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ matrix.target }}
-          path: dist-release/*
+          name: stable-${{ matrix.target }}
+          path: dist-release/stable/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: beta-${{ matrix.target }}
+          path: dist-release/beta/*
           if-no-files-found: error
           compression-level: 0
 
   publish:
-    name: Publish Stable + Beta GitHub Release assets
+    name: Publish separate Stable & Beta GitHub Releases
     needs:
       - verify
       - build
@@ -287,33 +254,67 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          path: release-artifacts
+          pattern: stable-*
+          path: release-stable
           merge-multiple: true
 
-      - name: Generate SHA256SUMS and upload to GitHub Release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: beta-*
+          path: release-beta
+          merge-multiple: true
+
+      - name: Publish Beta Pre-release and Stable Latest Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          cd release-artifacts
-          find . -mindepth 2 -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' -o -name 'seevon-cli-*' \) -exec mv -t . {} + 2>/dev/null || true
-          sha256sum *.dmg *.exe *.deb *.AppImage seevon-cli-* > SHA256SUMS.txt
-          cat > release-notes.md <<EOF
-          Seevon（思沃）${RELEASE_TAG} 同步提供**正式版**与**测试版（Beta）**两套构建产物：
+          BETA_TAG="${RELEASE_TAG}-beta"
 
-          - **正式版**（\`Seevon_*\` / \`seevon-cli-*\`）：包含完整个人工作空间（待办、笔记、知识库、备份恢复与多设备同步）、企业连接器（Jira、Confluence、GitLab）、命令行与 MCP Server，不包含「智能工作」模块。
-          - **测试版**（\`Seevon-Beta_*\` / \`seevon-cli-beta-*\`）：在正式版基础上开启「智能工作」模块，安装后应用标识仍为 \`Seevon\`，与本机数据目录无缝共享。
+          # 解析原 Tag 指向的真实 Commit SHA，并为 Beta 自动创建/对齐指向同一 Commit 的标签
+          OBJ_TYPE=$(gh api "repos/$REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type')
+          OBJ_SHA=$(gh api "repos/$REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+          if [[ "$OBJ_TYPE" == "tag" ]]; then
+            COMMIT_SHA=$(gh api "repos/$REPO/git/tags/$OBJ_SHA" --jq '.object.sha')
+          else
+            COMMIT_SHA="$OBJ_SHA"
+          fi
+          if gh api "repos/$REPO/git/ref/tags/$BETA_TAG" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$REPO/git/refs/tags/$BETA_TAG" -f sha="$COMMIT_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$BETA_TAG" -f sha="$COMMIT_SHA" >/dev/null
+          fi
 
-          平台说明：
-          - macOS 提供 Apple Silicon 和 Intel 的 \`.dmg\`（临时签名，首次打开可能需在「系统设置 → 隐私与安全性」中确认）。
-          - Windows 提供 x64 和 ARM64 的 \`.exe\` 安装包（未包含发布者证书签名，可能显示 SmartScreen 提示）。
+          cat > beta-notes.md <<EOF
+          Seevon（思沃）${RELEASE_TAG} 测试版（Beta），在正式版全部能力基础上开启「智能工作」模块。安装包内置对应版本的 \`seevon\` CLI 与 MCP Server，安装后应用名称与标识仍为 \`Seevon\`，直接共享本机数据目录。
+
+          - macOS 提供 Apple Silicon 和 Intel 的 \`.dmg\`。应用采用临时签名（ad hoc），尚未通过 Apple 公证；首次打开时，macOS 可能要求在「系统设置 → 隐私与安全性」中确认。
+          - Windows 提供 x64 和 ARM64 的 \`.exe\` 安装包。安装包尚未使用发布者证书签名，Windows 可能显示 SmartScreen 提示。
           - Linux 提供 x64 和 ARM64 的 \`.deb\` 与 \`.AppImage\`，基于 Ubuntu 22.04 构建。
           EOF
-          sed -i 's/^          //' release-notes.md
-          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" --repo "$REPO" --clobber *.dmg *.exe *.deb *.AppImage seevon-cli-* SHA256SUMS.txt
+          sed -i 's/^          //' beta-notes.md
+
+          if gh release view "$BETA_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$BETA_TAG" --repo "$REPO" --title "Seevon ${RELEASE_TAG} Beta" --notes-file beta-notes.md --prerelease --latest=false
+            gh release upload "$BETA_TAG" --repo "$REPO" --clobber release-beta/*
           else
-            gh release create "$RELEASE_TAG" --repo "$REPO" --title "$RELEASE_TAG" --notes-file release-notes.md *.dmg *.exe *.deb *.AppImage seevon-cli-* SHA256SUMS.txt
+            gh release create "$BETA_TAG" --repo "$REPO" --title "Seevon ${RELEASE_TAG} Beta" --notes-file beta-notes.md --prerelease --latest=false release-beta/*
+          fi
+
+          cat > stable-notes.md <<EOF
+          Seevon（思沃）${RELEASE_TAG} 正式版。提供本地待办、笔记、知识库、备份恢复与多设备同步，集成 Jira、Confluence 和 GitLab，并内置 \`seevon\` 命令行与 MCP Server（可在「设置 → 命令行与 MCP」中一键安装）。
+
+          - macOS 提供 Apple Silicon 和 Intel 的 \`.dmg\`。应用采用临时签名（ad hoc），尚未通过 Apple 公证；首次打开时，macOS 可能要求在「系统设置 → 隐私与安全性」中确认。
+          - Windows 提供 x64 和 ARM64 的 \`.exe\` 安装包。安装包尚未使用发布者证书签名，Windows 可能显示 SmartScreen 提示。
+          - Linux 提供 x64 和 ARM64 的 \`.deb\` 与 \`.AppImage\`，基于 Ubuntu 22.04 构建。
+          EOF
+          sed -i 's/^          //' stable-notes.md
+
+          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --repo "$REPO" --title "Seevon ${RELEASE_TAG}" --notes-file stable-notes.md --prerelease=false --latest
+            gh release upload "$RELEASE_TAG" --repo "$REPO" --clobber release-stable/*
+          else
+            gh release create "$RELEASE_TAG" --repo "$REPO" --title "Seevon ${RELEASE_TAG}" --notes-file stable-notes.md --latest release-stable/*
           fi
