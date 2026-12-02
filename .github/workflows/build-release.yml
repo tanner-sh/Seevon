@@ -1,26 +1,149 @@
 name: Build desktop release
-run-name: Build desktop release ${{ inputs.tag }} (Stable + Beta)
+run-name: Build desktop release ${{ inputs.tag || '(Nightly Auto)' }} (Stable + Beta)
 
 on:
+  schedule:
+    # 北京时间每天凌晨 02:00（UTC 前一日 18:00）自动检查 main 新提交并构建发布正式版 + 测试版
+    - cron: "0 18 * * *"
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build (e.g. v0.1.1)
-        required: true
+        description: Existing version tag to build (e.g. v0.1.1); leave empty to auto-check & bump version from main
+        required: false
+        default: ""
         type: string
 
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  prepare:
+    name: Check new commits & prepare version tag
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      should_release: ${{ steps.decide.outputs.should_release }}
+      tag: ${{ steps.decide.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+
+      - name: Determine target tag or bump version on main
+        id: decide
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          git fetch origin --tags --force
+
+          INPUT_TAG="${INPUT_TAG#"${INPUT_TAG%%[![:space:]]*}"}"
+          INPUT_TAG="${INPUT_TAG%"${INPUT_TAG##*[![:space:]]*}"}"
+
+          if [[ -n "$INPUT_TAG" ]]; then
+            if [[ "$INPUT_TAG" != v* ]]; then
+              INPUT_TAG="v${INPUT_TAG}"
+            fi
+            if ! git rev-parse -q --verify "refs/tags/${INPUT_TAG}" >/dev/null; then
+              echo "::error::Specified tag ${INPUT_TAG} does not exist in repository."
+              exit 1
+            fi
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Manual Release Triggered"
+              echo "- Target tag: \`${INPUT_TAG}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          HEAD_SHA=$(git rev-parse HEAD)
+          HIGHEST_TAG=$(node scripts/sync-version.mjs highest-tag)
+
+          if [[ -n "$HIGHEST_TAG" ]]; then
+            TAG_SHA=$(git rev-list -n 1 "$HIGHEST_TAG")
+            if [[ "$HEAD_SHA" == "$TAG_SHA" ]]; then
+              STABLE_OK=$(gh api "repos/$REPO/releases/tags/$HIGHEST_TAG" --jq '(.draft == false)' 2>/dev/null || echo "false")
+              BETA_OK=$(gh api "repos/$REPO/releases/tags/${HIGHEST_TAG}-beta" --jq '(.draft == false)' 2>/dev/null || echo "false")
+              if [[ "$STABLE_OK" == "true" && "$BETA_OK" == "true" ]]; then
+                echo "No new commits on main since ${HIGHEST_TAG} (${TAG_SHA}); both Stable & Beta releases exist. Skipping."
+                echo "should_release=false" >> "$GITHUB_OUTPUT"
+                echo "tag=" >> "$GITHUB_OUTPUT"
+                {
+                  echo "### Nightly Release Skipped"
+                  echo "- No new commits on \`main\` since \`${HIGHEST_TAG}\` (\`${TAG_SHA:0:7}\`), and both Stable & Beta releases are already published."
+                } >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+
+              echo "Tag ${HIGHEST_TAG} is at main HEAD (${HEAD_SHA}) with unpublished release(s) (stable=${STABLE_OK}, beta=${BETA_OK}). Proceeding to build ${HIGHEST_TAG}."
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+              echo "tag=${HIGHEST_TAG}" >> "$GITHUB_OUTPUT"
+              {
+                echo "### Building Existing Tag at HEAD"
+                echo "- Target tag: \`${HIGHEST_TAG}\` (\`${HEAD_SHA:0:7}\`)"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          NEXT_VERSION=$(node scripts/sync-version.mjs next)
+          NEW_TAG="v${NEXT_VERSION}"
+
+          if git rev-parse -q --verify "refs/tags/${NEW_TAG}" >/dev/null; then
+            echo "::error::Computed next tag ${NEW_TAG} already exists in repository."
+            exit 1
+          fi
+
+          node scripts/sync-version.mjs set "$NEXT_VERSION"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet; then
+            git add -u
+            git commit -m "chore(release): ${NEW_TAG} [skip ci]"
+          fi
+
+          git tag -a "$NEW_TAG" -m "Seevon ${NEW_TAG}"
+
+          if ! git push --atomic origin HEAD:refs/heads/main "refs/tags/${NEW_TAG}"; then
+            echo "::error::Failed to push release commit and tag ${NEW_TAG} to main. Ensure branch protection allows GitHub Actions to push."
+            exit 1
+          fi
+
+          NEW_SHA=$(git rev-parse HEAD)
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Automated Nightly Release Prepared"
+            echo "- Previous tag: \`${HIGHEST_TAG:-none}\`"
+            echo "- New release tag: \`${NEW_TAG}\` (\`${NEW_SHA:0:7}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   verify:
     name: Verify versions, types & tests (Stable + Beta)
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -31,32 +154,36 @@ jobs:
       - name: Verify all workspace manifest versions match tag
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const tag = process.env.RELEASE_TAG;
-            const jsonFiles = [
-              "package.json",
-              "apps/desktop/package.json",
-              "apps/desktop/src-tauri/tauri.conf.json",
-              "packages/types/package.json",
-              "packages/sdk/package.json",
-            ];
-            for (const f of jsonFiles) {
-              const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
-              if (`v${v}` !== tag) {
-                console.error(`Version mismatch in ${f}: expected ${tag}, got v${v}`);
+          if [[ -f scripts/sync-version.mjs ]]; then
+            node scripts/sync-version.mjs verify "$RELEASE_TAG"
+          else
+            node -e '
+              const fs = require("node:fs");
+              const tag = process.env.RELEASE_TAG;
+              const jsonFiles = [
+                "package.json",
+                "apps/desktop/package.json",
+                "apps/desktop/src-tauri/tauri.conf.json",
+                "packages/types/package.json",
+                "packages/sdk/package.json",
+              ];
+              for (const f of jsonFiles) {
+                const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
+                if (`v${v}` !== tag) {
+                  console.error(`Version mismatch in ${f}: expected ${tag}, got v${v}`);
+                  process.exit(1);
+                }
+              }
+              const cargo = fs.readFileSync("Cargo.toml", "utf8");
+              const m = cargo.match(/\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/);
+              if (!m || `v${m[1]}` !== tag) {
+                console.error(`Version mismatch in Cargo.toml: expected ${tag}, got v${m ? m[1] : "unknown"}`);
                 process.exit(1);
               }
-            }
-            const cargo = fs.readFileSync("Cargo.toml", "utf8");
-            const m = cargo.match(/\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/);
-            if (!m || `v${m[1]}` !== tag) {
-              console.error(`Version mismatch in Cargo.toml: expected ${tag}, got v${m ? m[1] : "unknown"}`);
-              process.exit(1);
-            }
-          '
+            '
+          fi
 
       - name: Set up Rust
         shell: bash
@@ -77,6 +204,8 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 65
     strategy:
@@ -111,7 +240,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -247,10 +376,14 @@ jobs:
   publish:
     name: Publish separate Stable & Beta GitHub Releases
     needs:
+      - prepare
       - verify
       - build
+    if: success() && needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -268,7 +401,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
           BETA_TAG="${RELEASE_TAG}-beta"
