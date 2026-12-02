@@ -7,12 +7,17 @@ use serde_json::{Value, json};
 use crate::guard::{DEFAULT_MAX_CHARS, format_json_result, truncate_output, wrap_untrusted};
 
 pub fn list_resources() -> Value {
+    #[cfg(feature = "intelligence")]
+    let attention_desc = "实时聚合的待介入自主任务、逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
+    #[cfg(not(feature = "intelligence"))]
+    let attention_desc = "实时聚合的逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
+
     json!({
         "resources": [
             {
                 "uri": "seevon://today/attention",
                 "name": "今天需要关注",
-                "description": "实时聚合的待介入自主任务、逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR",
+                "description": attention_desc,
                 "mimeType": "application/json"
             },
             {
@@ -32,39 +37,42 @@ pub fn list_resources() -> Value {
 }
 
 pub fn list_resource_templates() -> Value {
+    #[allow(unused_mut)]
+    let mut templates = vec![
+        json!({
+            "uriTemplate": "seevon://workspace/doc/{id}",
+            "name": "工作空间笔记或知识库文档",
+            "description": "按文档 ID 读取 Markdown 正文与元数据",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uriTemplate": "seevon://jira/issue/{key}",
+            "name": "Jira 问题全链路上下文",
+            "description": "读取指定单号（如 PROJ-123）的 Markdown 详情、相似历史问题、关联 Wiki 与代码",
+            "mimeType": "application/json"
+        }),
+        json!({
+            "uriTemplate": "seevon://wiki/page/{id}",
+            "name": "Confluence 页面 Markdown",
+            "description": "按页面 ID 读取清洗后的 Confluence 页面 Markdown 内容",
+            "mimeType": "text/markdown"
+        }),
+        json!({
+            "uriTemplate": "seevon://gitlab/mr/{project}/{iid}",
+            "name": "GitLab 合并请求审查上下文",
+            "description": "读取指定项目与 MR 编号（iid）的详情、变更 Diff 与关联 Jira 问题",
+            "mimeType": "application/json"
+        }),
+    ];
+    #[cfg(feature = "intelligence")]
+    templates.push(json!({
+        "uriTemplate": "seevon://tasks/{id}",
+        "name": "自主任务详情",
+        "description": "按任务 ID 读取 TaskSpec、状态与修订版本",
+        "mimeType": "application/json"
+    }));
     json!({
-        "resourceTemplates": [
-            {
-                "uriTemplate": "seevon://workspace/doc/{id}",
-                "name": "工作空间笔记或知识库文档",
-                "description": "按文档 ID 读取 Markdown 正文与元数据",
-                "mimeType": "text/markdown"
-            },
-            {
-                "uriTemplate": "seevon://jira/issue/{key}",
-                "name": "Jira 问题全链路上下文",
-                "description": "读取指定单号（如 PROJ-123）的 Markdown 详情、相似历史问题、关联 Wiki 与代码",
-                "mimeType": "application/json"
-            },
-            {
-                "uriTemplate": "seevon://wiki/page/{id}",
-                "name": "Confluence 页面 Markdown",
-                "description": "按页面 ID 读取清洗后的 Confluence 页面 Markdown 内容",
-                "mimeType": "text/markdown"
-            },
-            {
-                "uriTemplate": "seevon://gitlab/mr/{project}/{iid}",
-                "name": "GitLab 合并请求审查上下文",
-                "description": "读取指定项目与 MR 编号（iid）的详情、变更 Diff 与关联 Jira 问题",
-                "mimeType": "application/json"
-            },
-            {
-                "uriTemplate": "seevon://tasks/{id}",
-                "name": "自主任务详情",
-                "description": "按任务 ID 读取 TaskSpec、状态与修订版本",
-                "mimeType": "application/json"
-            }
-        ]
+        "resourceTemplates": templates
     })
 }
 
@@ -249,6 +257,7 @@ pub async fn read_resource(backend: &HybridBackend, caller: &CallerInfo, uri: &s
                 format_json_result(&v, Some(&format!("gitlab:{project}!{iid}")), DEFAULT_MAX_CHARS),
             )
         }
+        #[cfg(feature = "intelligence")]
         _ if rest.starts_with("tasks/") => {
             let id = &rest["tasks/".len()..];
             let v = backend.call(caller, "task_get", json!({ "id": id })).await?;
@@ -297,6 +306,27 @@ mod tests {
             .collect();
         assert!(!uris.iter().any(|u| u.contains("daily")));
         assert!(read_resource(&backend, &caller, "seevon://workspace/daily/2026-12-01").await.is_err());
+
+        let res_list = list_resources();
+        let today_desc = res_list["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["uri"] == "seevon://today/attention")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap();
+        #[cfg(feature = "intelligence")]
+        {
+            assert!(uris.contains(&"seevon://tasks/{id}"));
+            assert!(today_desc.contains("待介入自主任务、"));
+        }
+        #[cfg(not(feature = "intelligence"))]
+        {
+            assert!(!uris.iter().any(|u| u.contains("tasks")));
+            assert!(!today_desc.contains("自主任务"));
+            assert!(read_resource(&backend, &caller, "seevon://tasks/task-1").await.is_err());
+        }
 
         let att = read_resource(&backend, &caller, "seevon://today/attention")
             .await

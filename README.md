@@ -25,9 +25,13 @@ Seevon 是面向个人与企业的智能工作空间及自主交付平台，基�
 
 ```sh
 npm install
-npm run build                        # 全量 TypeScript 类型检查 + 前端生产构建
-cargo test --workspace               # 运行全部 Rust 单元与集成测试
-npm run tauri dev                    # 启动桌面端开发模式
+npm run build                        # 构建测试版前端（默认含智能工作全功能）
+npm run build:stable                 # 构建正式版前端（编译期物理剥离智能工作）
+cargo test --workspace               # 运行全部 Rust 单元与集成测试（测试版全特性）
+npm run test:rust:stable             # 验证正式版（关闭 intelligence feature）编译与测试
+npm run tauri dev                    # 启动桌面端开发模式（默认测试版）
+npm run tauri:build:beta             # 打包本机测试版安装包（含智能工作）
+npm run tauri:build:stable           # 打包正式版安装包（不含智能工作）
 
 # 命令行与 MCP 入口（构建后可通过桌面端设置页或 `seevon mcp install --target path` 安装到 ~/.local/bin）
 cargo run -p seevon-cli -- doctor    # 全链路连通性与桌面 IPC 协同诊断

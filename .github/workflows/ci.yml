@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   verify:
-    name: Typecheck, Frontend Build & Rust Tests
+    name: Typecheck, Dual-Edition Build & Rust Tests
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -33,10 +33,28 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build TypeScript packages and desktop frontend
+      - name: Build & verify Stable edition (Intelligence physically stripped)
+        shell: bash
+        env:
+          SEEVON_EDITION: stable
+        run: |
+          npm run build
+          if grep -rnE "自主任务|交给 Seevon|WorkflowsPage|AgentsPage" apps/desktop/dist/; then
+            echo "ERROR: Intelligence strings leaked into Stable frontend bundle!" >&2
+            exit 1
+          fi
+
+      - name: Build Beta edition (full Intelligence enabled)
+        env:
+          SEEVON_EDITION: beta
         run: npm run build
 
-      - name: Run full Rust workspace tests
+      - name: Run Rust workspace tests (Beta / full features)
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo test --workspace --locked
+
+      - name: Run Rust gated crates tests (Stable / --no-default-features)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features --locked

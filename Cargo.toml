@@ -31,8 +31,8 @@ seevon-confluence = { path = "crates/confluence" }
 seevon-gitlab = { path = "crates/gitlab" }
 seevon-preview = { path = "crates/preview" }
 seevon-desktop-os = { path = "crates/desktop-os" }
-seevon-application = { path = "crates/application" }
-seevon-mcp = { path = "crates/mcp" }
+seevon-application = { path = "crates/application", default-features = false }
+seevon-mcp = { path = "crates/mcp", default-features = false }
 
 base64 = "0.23"
 bytes = "1"

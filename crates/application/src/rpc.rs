@@ -13,6 +13,7 @@ use seevon_confluence::browse::CqlQuery;
 use seevon_confluence::index::WikiQuery;
 use seevon_core::config::{JiraToolsConfig, WikiToolsConfig};
 use seevon_core::{Error, McpAccessConfig, Result, Service};
+#[cfg(feature = "intelligence")]
 use seevon_domain::{
     TaskStatus, builtin_workflow_templates, default_provider_policies,
 };
@@ -20,14 +21,16 @@ use seevon_gitlab::{MergeOptions, MrQuery, MrScope, MrUpdate, NewMergeRequest, N
 use seevon_jira::CommentVisibility;
 use seevon_jira::WorklogInput;
 use seevon_jira::index::IndexQuery;
-use seevon_workspace::{
-    CreateTaskInput, DocInput, DocPatch, SaveAgentProfileInput, TodoInput, TodoPatch,
-};
+use seevon_workspace::{DocInput, DocPatch, TodoInput, TodoPatch};
+#[cfg(feature = "intelligence")]
+use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(feature = "intelligence")]
+use crate::context::TASKS_EVENT;
 use crate::context::{
-    ATTENTION_EVENT, AppContext, JIRA_ISSUE_CHANGED_EVENT, SETTINGS_CHANGED_EVENT, TASKS_EVENT,
+    ATTENTION_EVENT, AppContext, JIRA_ISSUE_CHANGED_EVENT, SETTINGS_CHANGED_EVENT,
     WORKSPACE_SYNCED_EVENT,
 };
 use crate::policy::{CallerInfo, Channel, RiskLevel, enforce_and_audit, record_denied_audit};
@@ -416,7 +419,11 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "backlinks", "")?;
             let system = req_str(&params, "system")?;
             let key = req_str(&params, "key")?;
-            out(ctx.run_ws(move |ws| ws.backlinks(&system, &key)).await?)
+            #[allow(unused_mut)]
+            let mut links = ctx.run_ws(move |ws| ws.backlinks(&system, &key)).await?;
+            #[cfg(not(feature = "intelligence"))]
+            links.retain(|b| b.kind != "task" && b.item_type != "task");
+            out(links)
         }
         "ws_search" => {
             guard(RiskLevel::ReadOnly, "workspace", "")?;
@@ -1359,15 +1366,18 @@ async fn dispatch_inner(
         }
 
         // ==================== 智能空间基线（Task / Workflow / Policy / Profile / Artifact / Link） ====================
+        #[cfg(feature = "intelligence")]
         "task_list" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             out(ctx.run_ws(|ws| ws.list_tasks()).await?)
         }
+        #[cfg(feature = "intelligence")]
         "task_get" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             let id = req_str(&params, "id")?;
             out(ctx.run_ws(move |ws| ws.get_task(&id)).await?)
         }
+        #[cfg(feature = "intelligence")]
         "task_create" => {
             let input: CreateTaskInput = parse_field(&params, "input")?;
             guard(RiskLevel::WorkspaceWrite, "task:new", &input.spec.objective)?;
@@ -1376,6 +1386,7 @@ async fn dispatch_inner(
             ctx.emit_empty(ATTENTION_EVENT);
             out(task)
         }
+        #[cfg(feature = "intelligence")]
         "task_update_draft" => {
             let id = req_str(&params, "id")?;
             let input: CreateTaskInput = parse_field(&params, "input")?;
@@ -1388,6 +1399,7 @@ async fn dispatch_inner(
             ctx.emit_empty(ATTENTION_EVENT);
             out(task)
         }
+        #[cfg(feature = "intelligence")]
         "task_transition_status" => {
             let id = req_str(&params, "id")?;
             let status: TaskStatus = parse_field(&params, "status")?;
@@ -1400,6 +1412,7 @@ async fn dispatch_inner(
             ctx.emit_empty(ATTENTION_EVENT);
             out(task)
         }
+        #[cfg(feature = "intelligence")]
         "task_cancel" => {
             let id = req_str(&params, "id")?;
             let expected_revision = match opt_u64(&params, "expectedRevision") {
@@ -1418,6 +1431,7 @@ async fn dispatch_inner(
             ctx.emit_empty(ATTENTION_EVENT);
             out(task)
         }
+        #[cfg(feature = "intelligence")]
         "task_delete" => {
             let id = req_str(&params, "id")?;
             guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "删除自主任务")?;
@@ -1426,34 +1440,41 @@ async fn dispatch_inner(
             ctx.emit_empty(ATTENTION_EVENT);
             out(Value::Null)
         }
+        #[cfg(feature = "intelligence")]
         "workflow_templates" => {
             guard(RiskLevel::ReadOnly, "workflows", "")?;
             out(builtin_workflow_templates())
         }
+        #[cfg(feature = "intelligence")]
         "provider_policies" => {
             guard(RiskLevel::ReadOnly, "policies", "")?;
             out(default_provider_policies())
         }
+        #[cfg(feature = "intelligence")]
         "agent_profiles" => {
             guard(RiskLevel::ReadOnly, "profiles", "")?;
             out(ctx.run_ws(|ws| ws.list_agent_profiles()).await?)
         }
+        #[cfg(feature = "intelligence")]
         "agent_profile_save" => {
             let input: SaveAgentProfileInput = parse_field(&params, "input")?;
             guard(RiskLevel::PrivilegedAdmin, "profiles", &format!("保存 Agent Profile {}", input.name))?;
             out(ctx.run_ws(move |ws| ws.save_agent_profile(input)).await?)
         }
+        #[cfg(feature = "intelligence")]
         "agent_profile_delete" => {
             let id = req_str(&params, "id")?;
             guard(RiskLevel::PrivilegedAdmin, &format!("profile:{id}"), "删除 Agent Profile")?;
             ctx.run_ws(move |ws| ws.delete_agent_profile(&id)).await?;
             out(Value::Null)
         }
+        #[cfg(feature = "intelligence")]
         "task_approvals" => {
             guard(RiskLevel::ReadOnly, "approvals", "")?;
             let task_id = opt_str(&params, "taskId");
             out(ctx.run_ws(move |ws| ws.list_approvals(task_id.as_deref())).await?)
         }
+        #[cfg(feature = "intelligence")]
         "artifact_list" => {
             guard(RiskLevel::ReadOnly, "artifacts", "")?;
             let task_id = opt_str(&params, "taskId");
@@ -1463,7 +1484,18 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "links", "")?;
             let object_type = req_str(&params, "objectType")?;
             let object_id = req_str(&params, "objectId")?;
-            out(ctx.run_ws(move |ws| ws.object_links_for(&object_type, &object_id)).await?)
+            #[allow(unused_mut)]
+            let mut links = ctx
+                .run_ws(move |ws| ws.object_links_for(&object_type, &object_id))
+                .await?;
+            #[cfg(not(feature = "intelligence"))]
+            links.retain(|l| {
+                !l.source_type.eq_ignore_ascii_case("task")
+                    && !l.source_type.eq_ignore_ascii_case("artifact")
+                    && !l.target_type.eq_ignore_ascii_case("task")
+                    && !l.target_type.eq_ignore_ascii_case("artifact")
+            });
+            out(links)
         }
 
         // ==================== 本地文件直接预览辅助 ====================
@@ -1617,12 +1649,19 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "issue_code_refs",
     "code_related_issues",
     // 智能空间基线
+    #[cfg(feature = "intelligence")]
     "task_list",
+    #[cfg(feature = "intelligence")]
     "task_get",
+    #[cfg(feature = "intelligence")]
     "workflow_templates",
+    #[cfg(feature = "intelligence")]
     "provider_policies",
+    #[cfg(feature = "intelligence")]
     "agent_profiles",
+    #[cfg(feature = "intelligence")]
     "task_approvals",
+    #[cfg(feature = "intelligence")]
     "artifact_list",
     "object_links_for",
     // 本地预览
@@ -1652,7 +1691,7 @@ mod tests {
     use super::*;
     use crate::context::{
         ACTIVITY_CHANGED_EVENT, EventSink, JIRA_ISSUE_CHANGED_EVENT, NoopEventSink,
-        SETTINGS_CHANGED_EVENT,
+        SETTINGS_CHANGED_EVENT, TASKS_EVENT,
     };
     use seevon_core::AppPaths;
     use seevon_core::secrets::{Secret, Store};
@@ -1678,13 +1717,18 @@ mod tests {
             + match_start;
         let body = &src[match_start..match_end];
 
-        let mut arms: Vec<(Vec<String>, usize)> = Vec::new();
+        let mut arms: Vec<(Vec<String>, usize, bool)> = Vec::new();
+        let mut pending_intelligence_gate = false;
         for (line_offset, line) in body.lines().scan(0usize, |pos, l| {
             let cur = *pos;
             *pos += l.len() + 1;
             Some((cur, l))
         }) {
             let trimmed = line.trim();
+            if trimmed == "#[cfg(feature = \"intelligence\")]" {
+                pending_intelligence_gate = true;
+                continue;
+            }
             if trimmed.starts_with('"') && trimmed.ends_with("=> {") {
                 let pat = trimmed.trim_end_matches("=> {").trim();
                 let mut names = Vec::new();
@@ -1695,13 +1739,19 @@ mod tests {
                     }
                 }
                 if !names.is_empty() {
-                    arms.push((names, line_offset));
+                    arms.push((names, line_offset, pending_intelligence_gate));
                 }
+                pending_intelligence_gate = false;
+            } else if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with("#[") {
+                pending_intelligence_gate = false;
             }
         }
 
         let mut map = BTreeMap::new();
         for idx in 0..arms.len() {
+            if arms[idx].2 && !cfg!(feature = "intelligence") {
+                continue;
+            }
             let start = arms[idx].1;
             let end = arms.get(idx + 1).map(|a| a.1).unwrap_or(body.len());
             let snippet = body[start..end].to_string();
@@ -1797,6 +1847,130 @@ mod tests {
         assert!(is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T" })));
         assert!(is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T", "pageId": "  " })));
         assert!(!is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T", "pageId": "42" })));
+
+        // 5. intelligence feature 门禁与共享数据库过滤校验
+        let todo = ctx
+            .workspace
+            .save_todo(TodoInput {
+                title: "验证关联过滤".into(),
+                ref_system: Some("jira".into()),
+                ref_key: Some("SV-9".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let _task = ctx
+            .workspace
+            .create_task(seevon_workspace::CreateTaskInput {
+                title: Some("委托自主任务".into()),
+                spec: serde_json::from_value(json!({
+                    "objective": "测试跨版本共享数据库",
+                    "workflowId": "software-delivery-v1",
+                    "source": { "kind": "todo_delegation", "refId": todo.id }
+                }))
+                .unwrap(),
+                submit: false,
+            })
+            .unwrap();
+
+        #[cfg(feature = "intelligence")]
+        {
+            assert!(is_read_only_method("task_list"));
+            let tasks = dispatch(&ctx, &ro_cli, "task_list", json!({})).await.unwrap();
+            assert_eq!(tasks.as_array().unwrap().len(), 1);
+            let links = dispatch(
+                &ctx,
+                &ro_cli,
+                "object_links_for",
+                json!({ "objectType": "todo", "objectId": todo.id }),
+            )
+            .await
+            .unwrap();
+            assert!(
+                links
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l["targetType"] == "task")
+            );
+            let backlinks = dispatch(
+                &ctx,
+                &ro_cli,
+                "ws_backlinks",
+                json!({ "system": "todo", "key": todo.id }),
+            )
+            .await
+            .unwrap();
+            assert!(
+                backlinks
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|b| b["kind"] == "task")
+            );
+        }
+
+        #[cfg(not(feature = "intelligence"))]
+        {
+            for gated in [
+                "task_list",
+                "task_get",
+                "task_create",
+                "task_update_draft",
+                "task_transition_status",
+                "task_cancel",
+                "task_delete",
+                "workflow_templates",
+                "provider_policies",
+                "agent_profiles",
+                "agent_profile_save",
+                "agent_profile_delete",
+                "task_approvals",
+                "artifact_list",
+            ] {
+                assert!(!is_read_only_method(gated));
+                let err = dispatch(&ctx, &CallerInfo::cli(false), gated, json!({}))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("未知的应用层方法"),
+                    "`{gated}` 在正式版必须返回未知方法错误，实际：{err}"
+                );
+            }
+
+            let links = dispatch(
+                &ctx,
+                &ro_cli,
+                "object_links_for",
+                json!({ "objectType": "todo", "objectId": todo.id }),
+            )
+            .await
+            .unwrap();
+            let link_arr = links.as_array().unwrap();
+            assert_eq!(link_arr.len(), 1);
+            assert_eq!(link_arr[0]["targetType"], "jira");
+            assert!(
+                !link_arr
+                    .iter()
+                    .any(|l| matches!(l["sourceType"].as_str(), Some("task" | "artifact"))
+                        || matches!(l["targetType"].as_str(), Some("task" | "artifact")))
+            );
+
+            let backlinks = dispatch(
+                &ctx,
+                &ro_cli,
+                "ws_backlinks",
+                json!({ "system": "todo", "key": todo.id }),
+            )
+            .await
+            .unwrap();
+            assert!(
+                !backlinks
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|b| b["kind"] == "task")
+            );
+        }
     }
 
     #[tokio::test]

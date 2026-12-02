@@ -308,8 +308,12 @@ fn build_server_instructions(policy: &McpAccessConfig) -> String {
         let svcs: Vec<&str> = policy.allow_write_services.iter().map(|s| s.label()).collect();
         format!("本地工作空间可写 + 已授权外部写入连接器：{}", svcs.join("、"))
     };
+    #[cfg(feature = "intelligence")]
+    let intro = "Seevon 统一智能工作空间 MCP 服务（含自主任务与工作流编排）。";
+    #[cfg(not(feature = "intelligence"))]
+    let intro = "Seevon 统一研发工作空间 MCP 服务。";
     format!(
-        "Seevon 统一智能工作空间 MCP 服务。当前运行策略：{mode_desc}。\n\
+        "{intro}当前运行策略：{mode_desc}。\n\
          使用建议：\n\
          1. 排查 Jira 问题优先调用 `jira_issue_context`（一次返回描述、相似已解决单、关联 Wiki 与 GitLab 代码）；\n\
          2. 审查 GitLab MR 优先调用 `gitlab_mr_context`；\n\
@@ -962,5 +966,120 @@ mod tests {
         assert!(arr.iter().any(|l| l["action"] == "ws_todo_upsert" && l["riskLevel"] == "L1_WORKSPACE_WRITE" && !l["detail"].as_str().unwrap().contains("should-redact")));
         assert!(arr.iter().any(|l| l["action"] == "jira_mutate_issue" && l["riskLevel"] == "L2_JIRA_WRITE"));
         assert!(arr.iter().any(|l| l["action"] == "gitlab_mr_merge" && l["riskLevel"] == "L3_PRIVILEGED"));
+    }
+
+    #[test]
+    fn server_catalog_tool_count_matches_feature_gate() {
+        #[cfg(feature = "intelligence")]
+        assert_eq!(tools::catalog().len(), 35);
+        #[cfg(not(feature = "intelligence"))]
+        assert_eq!(tools::catalog().len(), 32);
+    }
+
+    #[cfg(not(feature = "intelligence"))]
+    #[tokio::test]
+    async fn mcp_stable_excludes_tasks_tools_and_audits_denied_task_delegate() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let backend = Arc::new(HybridBackend::new(paths, ExecutionMode::Standalone));
+
+        let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_stream);
+        let server_task = tokio::spawn(serve_stream(
+            BufReader::new(srv_r),
+            srv_w,
+            backend.clone(),
+            McpServerOptions::default(),
+        ));
+
+        let (cli_r, mut cli_w) = tokio::io::split(client_stream);
+        let mut cli_lines = BufReader::new(cli_r);
+
+        async fn send(
+            cli_w: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+            cli_lines: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+            req: Value,
+        ) -> Value {
+            let mut s = serde_json::to_vec(&req).unwrap();
+            s.push(b'\n');
+            cli_w.write_all(&s).await.unwrap();
+            cli_w.flush().await.unwrap();
+            let mut out = String::new();
+            cli_lines.read_line(&mut out).await.unwrap();
+            serde_json::from_str(&out).unwrap()
+        }
+
+        let init = send(
+            &mut cli_w,
+            &mut cli_lines,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "clientInfo": { "name": "stable-mcp-test", "version": "1.0" },
+                    "capabilities": {}
+                }
+            }),
+        )
+        .await;
+        let instructions = init["result"]["instructions"].as_str().unwrap();
+        assert!(!instructions.contains("自主任务"));
+
+        let listed = send(
+            &mut cli_w,
+            &mut cli_lines,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await;
+        let tool_names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for task_tool in ["task_query", "task_delegate", "object_links_query"] {
+            assert!(
+                !tool_names.contains(&task_tool),
+                "正式版 tools/list 不应暴露 `{task_tool}`"
+            );
+        }
+
+        let denied = send(
+            &mut cli_w,
+            &mut cli_lines,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "task_delegate",
+                    "arguments": { "action": "create", "objective": "不应被允许的委托任务" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(denied["result"]["isError"], true);
+
+        cli_w.shutdown().await.unwrap();
+        drop(cli_w);
+        drop(cli_lines);
+        server_task.await.unwrap().unwrap();
+
+        let logs = backend
+            .call(&CallerInfo::desktop(), "audit_logs", json!({ "limit": 10 }))
+            .await
+            .unwrap();
+        let arr = logs.as_array().unwrap();
+        assert!(
+            arr.iter().any(|l| {
+                l["channel"] == "mcp"
+                    && l["actor"] == "stable-mcp-test"
+                    && l["action"] == "task_delegate"
+                    && l["allowed"] == false
+            }),
+            "正式版调用 task_delegate 必须被拦截并落盘拒绝审计: {arr:?}"
+        );
     }
 }

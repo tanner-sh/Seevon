@@ -1,5 +1,5 @@
 name: Build desktop release
-run-name: Build desktop release ${{ inputs.tag }}
+run-name: Build desktop release ${{ inputs.tag }} (Stable + Beta)
 
 on:
   workflow_dispatch:
@@ -13,10 +13,72 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: Verify versions, types & tests (Stable + Beta)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Verify all workspace manifest versions match tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.RELEASE_TAG;
+            const jsonFiles = [
+              "package.json",
+              "apps/desktop/package.json",
+              "apps/desktop/src-tauri/tauri.conf.json",
+              "packages/types/package.json",
+              "packages/sdk/package.json",
+            ];
+            for (const f of jsonFiles) {
+              const v = JSON.parse(fs.readFileSync(f, "utf8")).version;
+              if (`v${v}` !== tag) {
+                console.error(`Version mismatch in ${f}: expected ${tag}, got v${v}`);
+                process.exit(1);
+              }
+            }
+            const cargo = fs.readFileSync("Cargo.toml", "utf8");
+            const m = cargo.match(/\[workspace\.package\][\s\S]*?version\s*=\s*"([^"]+)"/);
+            if (!m || `v${m[1]}` !== tag) {
+              console.error(`Version mismatch in Cargo.toml: expected ${tag}, got v${m ? m[1] : "unknown"}`);
+              process.exit(1);
+            }
+          '
+
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup override set 1.99.1
+
+      - run: npm ci
+
+      - name: Typecheck and run full workspace tests (Stable + Beta)
+        shell: bash
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          npm run typecheck
+          cargo test --workspace --locked
+          cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features --locked
+
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -104,51 +166,126 @@ jobs:
 
       - run: npm ci
 
-      - name: Typecheck frontend packages and run core tests
-        shell: bash
-        run: |
-          npm run typecheck
-          cargo test --workspace --exclude seevon-desktop --locked
-
-      - name: Build CLI sidecar, standalone CLI archive and desktop installers
+      - name: Build 1/2 — Stable Edition (without Intelligence)
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+          SEEVON_EDITION: stable
           SEEVON_SKIP_CLI_BUILD: "1"
         run: |
-          cargo build --release --locked --target "$TARGET" -p seevon-cli
           ext=""
           if [[ "$TARGET" == *windows* ]]; then ext=".exe"; fi
-          mkdir -p apps/desktop/src-tauri/binaries dist-cli
+          rm -rf "target/$TARGET/release/bundle" dist-release
+          mkdir -p apps/desktop/src-tauri/binaries dist-release
+
+          cargo build --release --locked --no-default-features --target "$TARGET" -p seevon-cli
           cp "target/$TARGET/release/seevon$ext" "apps/desktop/src-tauri/binaries/seevon-$TARGET$ext"
           if [[ "$TARGET" == *windows* ]]; then
-            7z a "dist-cli/seevon-cli-$TARGET.zip" "./target/$TARGET/release/seevon$ext"
+            7z a "dist-release/seevon-cli-$TARGET.zip" "./target/$TARGET/release/seevon$ext"
           else
-            tar -C "target/$TARGET/release" -czf "dist-cli/seevon-cli-$TARGET.tar.gz" "seevon"
+            tar -C "target/$TARGET/release" -czf "dist-release/seevon-cli-$TARGET.tar.gz" "seevon"
           fi
-          npm run tauri build -- --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
+
+          npx -w @seevon/desktop tauri build --ci --target "$TARGET" --bundles "$BUNDLES" -- --no-default-features --locked
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            if (fs.existsSync("apps/desktop/dist")) {
+              const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+              for (const f of walk("apps/desktop/dist").filter((p) => p.endsWith(".js"))) {
+                const txt = fs.readFileSync(f, "utf8");
+                if (/自主任务|交给 Seevon|WorkflowsPage|AgentsPage/.test(txt)) {
+                  console.error(`Intelligence UI leaked into Stable bundle: ${f}`);
+                  process.exit(1);
+                }
+              }
+            }
+            const bundleRoot = path.join("target", process.env.TARGET, "release", "bundle");
+            const found = [];
+            for (const sub of ["dmg", "nsis", "deb", "appimage"]) {
+              const dir = path.join(bundleRoot, sub);
+              if (!fs.existsSync(dir)) continue;
+              for (const name of fs.readdirSync(dir)) {
+                if (!/\.(dmg|exe|deb|AppImage)$/.test(name)) continue;
+                fs.copyFileSync(path.join(dir, name), path.join("dist-release", name));
+                found.push(name);
+              }
+            }
+            if (found.length === 0) {
+              console.error("No Stable installer bundles generated");
+              process.exit(1);
+            }
+            console.log("Staged Stable bundles:", found);
+          '
+
+      - name: Build 2/2 — Beta Edition (full Intelligence enabled)
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+          SEEVON_EDITION: beta
+          SEEVON_SKIP_CLI_BUILD: "1"
+        run: |
+          ext=""
+          if [[ "$TARGET" == *windows* ]]; then ext=".exe"; fi
+          rm -rf "target/$TARGET/release/bundle"
+
+          cargo build --release --locked --target "$TARGET" -p seevon-cli
+          cp "target/$TARGET/release/seevon$ext" "apps/desktop/src-tauri/binaries/seevon-$TARGET$ext"
+          if [[ "$TARGET" == *windows* ]]; then
+            7z a "dist-release/seevon-cli-beta-$TARGET.zip" "./target/$TARGET/release/seevon$ext"
+          else
+            tar -C "target/$TARGET/release" -czf "dist-release/seevon-cli-beta-$TARGET.tar.gz" "seevon"
+          fi
+
+          npx -w @seevon/desktop tauri build --ci --target "$TARGET" --bundles "$BUNDLES" -- --locked
+
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const bundleRoot = path.join("target", process.env.TARGET, "release", "bundle");
+            const found = [];
+            for (const sub of ["dmg", "nsis", "deb", "appimage"]) {
+              const dir = path.join(bundleRoot, sub);
+              if (!fs.existsSync(dir)) continue;
+              for (const name of fs.readdirSync(dir)) {
+                if (!/\.(dmg|exe|deb|AppImage)$/.test(name)) continue;
+                const betaName = name.startsWith("Seevon_")
+                  ? name.replace(/^Seevon_/, "Seevon-Beta_")
+                  : name.startsWith("seevon_")
+                    ? name.replace(/^seevon_/, "seevon-beta_")
+                    : name.replace(/(\.(?:dmg|exe|deb|AppImage))$/, "-beta$1");
+                fs.copyFileSync(path.join(dir, name), path.join("dist-release", betaName));
+                found.push(betaName);
+              }
+            }
+            if (found.length === 0) {
+              console.error("No Beta installer bundles generated");
+              process.exit(1);
+            }
+            console.log("Staged Beta bundles:", found);
+          '
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.target }}
-          path: |
-            dist-cli/seevon-cli-*
-            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-            target/${{ matrix.target }}/release/bundle/nsis/*.exe
-            target/${{ matrix.target }}/release/bundle/deb/*.deb
-            target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
+          path: dist-release/*
           if-no-files-found: error
           compression-level: 0
 
   publish:
-    name: Publish GitHub Release assets
-    needs: build
+    name: Publish Stable + Beta GitHub Release assets
+    needs:
+      - verify
+      - build
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: release-artifacts
           merge-multiple: true
@@ -161,10 +298,22 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           cd release-artifacts
-          find . -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' -o -name 'seevon-cli-*' \) -exec mv -t . {} + 2>/dev/null || true
+          find . -mindepth 2 -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' -o -name 'seevon-cli-*' \) -exec mv -t . {} + 2>/dev/null || true
           sha256sum *.dmg *.exe *.deb *.AppImage seevon-cli-* > SHA256SUMS.txt
+          cat > release-notes.md <<EOF
+          Seevon（思沃）${RELEASE_TAG} 同步提供**正式版**与**测试版（Beta）**两套构建产物：
+
+          - **正式版**（\`Seevon_*\` / \`seevon-cli-*\`）：包含完整个人工作空间（待办、笔记、知识库、备份恢复与多设备同步）、企业连接器（Jira、Confluence、GitLab）、命令行与 MCP Server，不包含「智能工作」模块。
+          - **测试版**（\`Seevon-Beta_*\` / \`seevon-cli-beta-*\`）：在正式版基础上开启「智能工作」模块，安装后应用标识仍为 \`Seevon\`，与本机数据目录无缝共享。
+
+          平台说明：
+          - macOS 提供 Apple Silicon 和 Intel 的 \`.dmg\`（临时签名，首次打开可能需在「系统设置 → 隐私与安全性」中确认）。
+          - Windows 提供 x64 和 ARM64 的 \`.exe\` 安装包（未包含发布者证书签名，可能显示 SmartScreen 提示）。
+          - Linux 提供 x64 和 ARM64 的 \`.deb\` 与 \`.AppImage\`，基于 Ubuntu 22.04 构建。
+          EOF
+          sed -i 's/^          //' release-notes.md
           if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" --repo "$REPO" --clobber *.dmg *.exe *.deb *.AppImage seevon-cli-* SHA256SUMS.txt
           else
-            gh release create "$RELEASE_TAG" --repo "$REPO" --title "Seevon $RELEASE_TAG" --generate-notes *.dmg *.exe *.deb *.AppImage seevon-cli-* SHA256SUMS.txt
+            gh release create "$RELEASE_TAG" --repo "$REPO" --title "$RELEASE_TAG" --notes-file release-notes.md *.dmg *.exe *.deb *.AppImage seevon-cli-* SHA256SUMS.txt
           fi

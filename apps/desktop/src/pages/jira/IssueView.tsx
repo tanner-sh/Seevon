@@ -10,7 +10,7 @@ import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { contributeMenu, useMenus } from "../../components/MenuHost";
 import { guarded, toast } from "../../components/Toast";
 import { AssignDialog, buildIssueDelegateSeed } from "./issueMenu";
-import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { attachmentMenu as attachmentItems, copyAttachmentFile, openAttachmentPreview } from "../../components/AttachmentViewer";
 import { Avatar, ErrorBox, Modal, Skeleton, StatusPill, SysImg, WebLoginHint } from "../../components/common";
 import { assetUrl } from "../../lib/asset";
@@ -253,10 +253,12 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
             <Pencil size={14} />
             编辑
           </button>
-          <button className="btn" onClick={() => setDelegating(true)}>
-            <Sparkles size={14} />
-            交给 Seevon 执行
-          </button>
+          {__SEEVON_INTELLIGENCE__ && (
+            <button className="btn" onClick={() => setDelegating(true)}>
+              <Sparkles size={14} />
+              交给 Seevon 执行
+            </button>
+          )}
           {votes && (
             <button
               className={`btn${votes.hasVoted ? " on" : ""}`}
@@ -525,8 +527,8 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
           }}
         />
       )}
-      {delegating && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegating && (
+        <DelegateTaskGate
           seed={buildIssueDelegateSeed(issue, baseUrl)}
           onClose={() => setDelegating(false)}
         />

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["intelligence"]
+intelligence = ["seevon-application/intelligence", "seevon-mcp/intelligence"]
+
 [[bin]]
 name = "seevon"
 path = "src/main.rs"

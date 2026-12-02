@@ -75,11 +75,12 @@ export function todoMenu(todo: Todo, { onSaved, onDeleted, navigate, onDelegate,
         workspaceChanged();
       }),
     },
-    onDelegate && {
-      label: "交给 Seevon 执行",
-      icon: <Sparkles size={14} />,
-      onSelect: () => onDelegate(todo),
-    },
+    __SEEVON_INTELLIGENCE__ &&
+      onDelegate && {
+        label: "交给 Seevon 执行",
+        icon: <Sparkles size={14} />,
+        onSelect: () => onDelegate(todo),
+      },
     "separator",
     {
       label: "截止日期",

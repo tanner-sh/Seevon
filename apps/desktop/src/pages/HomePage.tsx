@@ -17,18 +17,19 @@ import { AttentionCalm, AttentionCard } from "./workspace/AttentionCard";
 import { TodayTodos } from "./workspace/TodayTodos";
 import { today, useWorkspaceRefresh } from "../lib/workspace";
 import { clock, eventTarget, reportText, ReportDialog, timeline, WORK_ICONS } from "./workspace/WorkLog";
-import { DelegateTaskDialog } from "./intelligence/DelegateTaskDialog";
-import { TaskStatusPill } from "./intelligence/TaskStatusPill";
+import { DelegateTaskGate, TaskStatusPillGate } from "../components/DelegateTaskGate";
 
 type Loadable<T> = { status: "loading" } | { status: "ok"; data: T } | { status: "error"; message: string } | { status: "off" };
 
-const ARTIFACT_KIND_LABELS: Record<Artifact["kind"], string> = {
-  patch: "补丁",
-  merge_request: "MR",
-  document: "文档",
-  test_report: "测试报告",
-  summary: "摘要",
-};
+const ARTIFACT_KIND_LABELS: Record<Artifact["kind"], string> | null = __SEEVON_INTELLIGENCE__
+  ? {
+      patch: "补丁",
+      merge_request: "MR",
+      document: "文档",
+      test_report: "测试报告",
+      summary: "摘要",
+    }
+  : null;
 
 function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Promise<T | null>, revision?: object) {
   const [state, setState] = useState<Loadable<T>>(enabled ? { status: "loading" } : { status: "off" });
@@ -95,6 +96,7 @@ export function HomePage() {
   });
 
   useEffect(() => {
+    if (!__SEEVON_INTELLIGENCE__) return;
     const loadIntelligence = () => {
       api.taskList().then(setTasks, () => {});
       api.artifactList().then(setArtifacts, () => {});
@@ -118,91 +120,97 @@ export function HomePage() {
             <AttentionCalm />
           </div>
         </div>
-        <div className="row-actions">
-          <button className="btn primary" onClick={() => setCreatingTask(true)}>
-            <Sparkles size={14} /> 交给 Seevon 执行
-          </button>
-        </div>
+        {__SEEVON_INTELLIGENCE__ && (
+          <div className="row-actions">
+            <button className="btn primary" onClick={() => setCreatingTask(true)}>
+              <Sparkles size={14} /> 交给 Seevon 执行
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="home-grid">
         <AttentionCard />
         <TodayTodos />
 
-        <div className="card home-card">
-          <div className="card-title">
-            <h2>
-              自主任务 {tasks.length > 0 && <span className="count">{tasks.length}</span>}
-            </h2>
-            <span className="row-actions">
-              <button className="btn subtle" onClick={() => setCreatingTask(true)}>
-                <Plus size={14} /> 新建
-              </button>
-              <button className="btn subtle" onClick={() => navigate({ page: "tasks" })}>
-                全部 <ArrowRight size={14} />
-              </button>
-            </span>
-          </div>
-          {tasks.length === 0 ? (
-            <p className="muted small">还没有委托给 Seevon 的自主任务。无需配置 Jira，随时可直接输入自然语言目标或从待办委托。</p>
-          ) : (
-            <ul className="home-list">
-              {tasks.slice(0, 6).map((t) => (
-                <li key={t.id}>
-                  <button className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
-                    <Sparkles size={13} className="muted" />
-                    <span className="ellipsis grow">{t.title}</span>
-                    <TaskStatusPill status={t.status} small />
-                    <span className="muted small nowrap">{formatTime(new Date(t.updatedAt).toISOString())}</span>
+        {__SEEVON_INTELLIGENCE__ && (
+          <>
+            <div className="card home-card">
+              <div className="card-title">
+                <h2>
+                  自主任务 {tasks.length > 0 && <span className="count">{tasks.length}</span>}
+                </h2>
+                <span className="row-actions">
+                  <button className="btn subtle" onClick={() => setCreatingTask(true)}>
+                    <Plus size={14} /> 新建
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div className="card home-card">
-          <div className="card-title">
-            <h2>
-              最近交付 {artifacts.length > 0 && <span className="count">{artifacts.length}</span>}
-            </h2>
-            <button className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
-              全部 <ArrowRight size={14} />
-            </button>
-          </div>
-          {artifacts.length === 0 ? (
-            <p className="muted small">
-              <PackageCheck size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-              暂无已交付成果。自主任务生成的补丁、合并请求、文档与测试报告会归档在这里。
-            </p>
-          ) : (
-            <ul className="home-list">
-              {artifacts.slice(0, 6).map((a) => (
-                <li key={a.id}>
-                  <div className="home-row">
-                    {a.verified ? <CheckCircle2 size={13} className="ok-text" /> : <Clock3 size={13} className="muted" />}
-                    <button className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
-                      {a.title}
-                    </button>
-                    <span className="pill small">{ARTIFACT_KIND_LABELS[a.kind] ?? a.kind}</span>
-                    <span className="muted small nowrap">{formatTime(new Date(a.createdAt).toISOString())}</span>
-                    {a.externalUrl && (
-                      <button
-                        type="button"
-                        className="btn subtle icon"
-                        title="打开关联链接"
-                        aria-label="打开关联链接"
-                        onClick={() => void openLink(a.externalUrl!, baseUrl, navigate)}
-                      >
-                        <ExternalLink size={13} />
+                  <button className="btn subtle" onClick={() => navigate({ page: "tasks" })}>
+                    全部 <ArrowRight size={14} />
+                  </button>
+                </span>
+              </div>
+              {tasks.length === 0 ? (
+                <p className="muted small">还没有委托给 Seevon 的自主任务。无需配置 Jira，随时可直接输入自然语言目标或从待办委托。</p>
+              ) : (
+                <ul className="home-list">
+                  {tasks.slice(0, 6).map((t) => (
+                    <li key={t.id}>
+                      <button className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
+                        <Sparkles size={13} className="muted" />
+                        <span className="ellipsis grow">{t.title}</span>
+                        <TaskStatusPillGate status={t.status} small />
+                        <span className="muted small nowrap">{formatTime(new Date(t.updatedAt).toISOString())}</span>
                       </button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="card home-card">
+              <div className="card-title">
+                <h2>
+                  最近交付 {artifacts.length > 0 && <span className="count">{artifacts.length}</span>}
+                </h2>
+                <button className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
+                  全部 <ArrowRight size={14} />
+                </button>
+              </div>
+              {artifacts.length === 0 ? (
+                <p className="muted small">
+                  <PackageCheck size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                  暂无已交付成果。自主任务生成的补丁、合并请求、文档与测试报告会归档在这里。
+                </p>
+              ) : (
+                <ul className="home-list">
+                  {artifacts.slice(0, 6).map((a) => (
+                    <li key={a.id}>
+                      <div className="home-row">
+                        {a.verified ? <CheckCircle2 size={13} className="ok-text" /> : <Clock3 size={13} className="muted" />}
+                        <button className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
+                          {a.title}
+                        </button>
+                        <span className="pill small">{ARTIFACT_KIND_LABELS?.[a.kind] ?? a.kind}</span>
+                        <span className="muted small nowrap">{formatTime(new Date(a.createdAt).toISOString())}</span>
+                        {a.externalUrl && (
+                          <button
+                            type="button"
+                            className="btn subtle icon"
+                            title="打开关联链接"
+                            aria-label="打开关联链接"
+                            onClick={() => void openLink(a.externalUrl!, baseUrl, navigate)}
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </>
+        )}
 
         <WorkLogCard />
 
@@ -329,7 +337,9 @@ export function HomePage() {
           <div className="card home-card wide-card connect-card">
             <Plug size={16} className="muted" />
             <span className="muted small grow">
-              个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。
+              {__SEEVON_INTELLIGENCE__
+                ? "个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。"
+                : "个人工作空间可独立运行；如需接入 Jira、Confluence 或 GitLab，可随时在设置中连接。"}
             </span>
             <button className="btn" onClick={() => navigate({ page: "settings" })}>
               连接企业系统
@@ -338,7 +348,7 @@ export function HomePage() {
         )}
       </div>
 
-      {creatingTask && <DelegateTaskDialog onClose={() => setCreatingTask(false)} />}
+      {__SEEVON_INTELLIGENCE__ && creatingTask && <DelegateTaskGate onClose={() => setCreatingTask(false)} />}
       {contextMenu.menu}
       {issueMenu.dialogs}
     </section>

@@ -7,7 +7,7 @@ import { useDetailRowOpen } from "../../components/DetailWindowActions";
 import { formatTime } from "../../lib/format";
 import { useNav, usePageReturn } from "../../state/nav";
 import { useSettings } from "../../state/settings";
-import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { buildMrDelegateSeed, mrMenu } from "./gitlabMenu";
 import { MrStatePill, mrProjectPath } from "./MergeRequestView";
 
@@ -90,7 +90,9 @@ export function MrListItem({
     <div
       className={`issue-item${selected ? " selected" : ""}${menus.target === menuTarget ? " menu-target" : ""}`}
       {...bindOpen({ kind: "gitlab-mr", projectId: mr.projectId, iid: mr.iid }, onOpen, !showProject)}
-      onContextMenu={(e) => menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira"), onDelegate }), menuTarget)}
+      onContextMenu={(e) =>
+        menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira"), onDelegate: __SEEVON_INTELLIGENCE__ ? onDelegate : undefined }), menuTarget)
+      }
       role="button"
       tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && onOpen()}
@@ -138,7 +140,13 @@ export function MrListBody({ list, selected, showProject, onOpen, empty }: { lis
       <ul className="issue-list">
         {list.items?.map((mr) => (
           <li key={mr.id}>
-            <MrListItem mr={mr} selected={selected === mr.id} showProject={showProject} onOpen={() => onOpen(mr)} onDelegate={setDelegatingMr} />
+            <MrListItem
+              mr={mr}
+              selected={selected === mr.id}
+              showProject={showProject}
+              onOpen={() => onOpen(mr)}
+              onDelegate={__SEEVON_INTELLIGENCE__ ? setDelegatingMr : undefined}
+            />
           </li>
         ))}
         {!list.items && !list.error && (
@@ -155,7 +163,7 @@ export function MrListBody({ list, selected, showProject, onOpen, empty }: { lis
           </li>
         )}
       </ul>
-      {delegatingMr && <DelegateTaskDialog seed={buildMrDelegateSeed(delegatingMr)} onClose={() => setDelegatingMr(null)} />}
+      {__SEEVON_INTELLIGENCE__ && delegatingMr && <DelegateTaskGate seed={buildMrDelegateSeed(delegatingMr)} onClose={() => setDelegatingMr(null)} />}
     </>
   );
 }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use chrono::Local;
 use seevon_core::{Error, Result, Service};
+#[cfg(feature = "intelligence")]
 use seevon_domain::TaskStatus;
 use serde::{Deserialize, Serialize};
 
@@ -86,7 +87,10 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
     let today_str = Local::now().format("%Y-%m-%d").to_string();
     let (attention_tasks, overdue_todos, active_jira_keys, active_gitlab_mrs) = ctx
         .run_ws(move |ws| {
+            #[cfg(feature = "intelligence")]
             let tasks = ws.tasks_needing_attention()?;
+            #[cfg(not(feature = "intelligence"))]
+            let tasks = ();
             let overdue = ws.overdue_todos(&today_str)?;
             let mut jira_keys = HashSet::new();
             let mut gitlab_mrs = HashSet::new();
@@ -107,10 +111,13 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
             Ok::<_, Error>((tasks, overdue, jira_keys, gitlab_mrs))
         })
         .await?;
+    #[cfg(not(feature = "intelligence"))]
+    let _ = attention_tasks;
 
     let mut items = Vec::new();
     let mut notes = Vec::new();
 
+    #[cfg(feature = "intelligence")]
     for task in attention_tasks {
         let reason = match task.status {
             TaskStatus::AwaitingApproval => "等待审批",
@@ -396,5 +403,47 @@ mod tests {
         assert_eq!(mrs[0].key.as_deref(), Some("team/core!43"));
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn today_attention_respects_intelligence_feature_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        let task = ctx
+            .workspace
+            .create_task(seevon_workspace::CreateTaskInput {
+                title: Some("需审批任务".into()),
+                spec: serde_json::from_value(json!({
+                    "objective": "等待人工确认",
+                    "workflowId": "software-delivery-v1"
+                }))
+                .unwrap(),
+                submit: true,
+            })
+            .unwrap();
+        ctx.workspace
+            .transition_task_status(&task.id, seevon_domain::TaskStatus::Contextualizing, None)
+            .unwrap();
+        ctx.workspace
+            .transition_task_status(&task.id, seevon_domain::TaskStatus::Planning, None)
+            .unwrap();
+        ctx.workspace
+            .transition_task_status(&task.id, seevon_domain::TaskStatus::AwaitingApproval, None)
+            .unwrap();
+
+        let view = today_attention(&ctx).await.unwrap();
+        let task_items: Vec<_> = view.items.iter().filter(|i| i.source == "task").collect();
+        #[cfg(feature = "intelligence")]
+        assert_eq!(task_items.len(), 1);
+        #[cfg(not(feature = "intelligence"))]
+        assert!(task_items.is_empty());
     }
 }

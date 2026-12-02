@@ -22,35 +22,38 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
     let todo_id = todo["id"].as_str().unwrap().to_string();
     assert_eq!(todo["refKey"], "AUTH-42");
 
-    // 2. 创建自主任务并关联该待办，随后查询对象双向关联图谱
-    let task_out = Command::new(bin())
-        .env("SEEVON_HOME", home.path())
-        .args([
-            "--json",
-            "task",
-            "create",
-            "为登录接口实现令牌桶限流并补齐单测",
-            "--from-todo",
-            &todo_id,
-            "--submit",
-        ])
-        .output()
-        .unwrap();
-    assert!(task_out.status.success());
-    let task: Value = serde_json::from_slice(&task_out.stdout).unwrap();
-    assert_eq!(task["status"], "QUEUED");
+    // 2. 创建自主任务并关联该待办，随后查询对象双向关联图谱（仅 Beta 开启 intelligence 时存在）
+    #[cfg(feature = "intelligence")]
+    {
+        let task_out = Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args([
+                "--json",
+                "task",
+                "create",
+                "为登录接口实现令牌桶限流并补齐单测",
+                "--from-todo",
+                &todo_id,
+                "--submit",
+            ])
+            .output()
+            .unwrap();
+        assert!(task_out.status.success());
+        let task: Value = serde_json::from_slice(&task_out.stdout).unwrap();
+        assert_eq!(task["status"], "QUEUED");
 
-    let links_out = Command::new(bin())
-        .env("SEEVON_HOME", home.path())
-        .args(["--json", "task", "links", "todo", &todo_id])
-        .output()
-        .unwrap();
-    assert!(links_out.status.success());
-    let links: Value = serde_json::from_slice(&links_out.stdout).unwrap();
-    let link_arr = links.as_array().unwrap();
-    assert_eq!(link_arr.len(), 2);
-    assert!(link_arr.iter().any(|l| l["relation"] == "delegated_to" && l["targetType"] == "task"));
-    assert!(link_arr.iter().any(|l| l["targetType"] == "jira" && l["targetId"] == "AUTH-42"));
+        let links_out = Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "task", "links", "todo", &todo_id])
+            .output()
+            .unwrap();
+        assert!(links_out.status.success());
+        let links: Value = serde_json::from_slice(&links_out.stdout).unwrap();
+        let link_arr = links.as_array().unwrap();
+        assert_eq!(link_arr.len(), 2);
+        assert!(link_arr.iter().any(|l| l["relation"] == "delegated_to" && l["targetType"] == "task"));
+        assert!(link_arr.iter().any(|l| l["targetType"] == "jira" && l["targetId"] == "AUTH-42"));
+    }
 
     // 3. --read-only 模式下执行写入应返回退出码 5（POLICY_DENIED），且 stderr 为合法错误 JSON
     let denied = Command::new(bin())
@@ -72,7 +75,10 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
     assert!(audit_out.status.success());
     let audits: Value = serde_json::from_slice(&audit_out.stdout).unwrap();
     let arr = audits.as_array().unwrap();
+    #[cfg(feature = "intelligence")]
     assert!(arr.len() >= 3);
+    #[cfg(not(feature = "intelligence"))]
+    assert!(arr.len() >= 2);
     assert_eq!(arr[0]["action"], "ws_delete_todo");
     assert_eq!(arr[0]["allowed"], false);
 }
@@ -329,6 +335,10 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
         .unwrap();
     assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    #[cfg(feature = "intelligence")]
+    assert_eq!(doc_json["edition"], "beta");
+    #[cfg(not(feature = "intelligence"))]
+    assert_eq!(doc_json["edition"], "stable");
     assert!(doc_json["configDir"].is_string());
     assert!(doc_json["mcpPolicy"].is_object());
     assert_eq!(doc_json["services"].as_array().unwrap().len(), 3);
@@ -417,4 +427,79 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
     let installed_bin = std::path::PathBuf::from(inst_path_json["installedPath"].as_str().unwrap());
     let meta = std::fs::symlink_metadata(&installed_bin).unwrap();
     assert!(meta.is_file() && !meta.file_type().is_symlink(), "AppImage 环境必须复制实体二进制而非软链");
+}
+
+#[cfg(not(feature = "intelligence"))]
+#[test]
+fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {
+    let home = tempfile::tempdir().unwrap();
+    let creds_file = home.path().join("stable-creds.json");
+
+    // 1. 正式版执行 `seevon task list` 必须作为未知子命令以非零退出码失败
+    let unknown_task = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["task", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        !unknown_task.status.success(),
+        "正式版二进制不应识别 task 子命令"
+    );
+
+    // 2. Shell 补全脚本不应包含 `task`
+    let comp = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["completions", "zsh"])
+        .output()
+        .unwrap();
+    assert!(comp.status.success());
+    let comp_stdout = String::from_utf8_lossy(&comp.stdout);
+    assert!(
+        !comp_stdout.split_whitespace().any(|w| w == "task" || w == "(task)"),
+        "正式版补全词表不应包含 task: {comp_stdout}"
+    );
+
+    // 3. `seevon todo` 与 `seevon doctor --json`（edition == "stable"）正常工作
+    let add_todo = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "todo", "add", "正式版核心待办"])
+        .output()
+        .unwrap();
+    assert!(add_todo.status.success());
+
+    let list_todo = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "todo", "list"])
+        .output()
+        .unwrap();
+    assert!(list_todo.status.success());
+    let todos: Value = serde_json::from_slice(&list_todo.stdout).unwrap();
+    assert_eq!(todos.as_array().unwrap().len(), 1);
+    assert_eq!(todos[0]["title"], "正式版核心待办");
+
+    let doc_json_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "doctor", "--offline"])
+        .output()
+        .unwrap();
+    assert!(doc_json_out.status.success());
+    let doc_json: Value = serde_json::from_slice(&doc_json_out.stdout).unwrap();
+    assert_eq!(doc_json["edition"], "stable");
+    assert_eq!(doc_json["activeTodos"], 1);
+    assert_eq!(doc_json["activeTasks"], 0);
+
+    let doc_human_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["doctor", "--offline"])
+        .output()
+        .unwrap();
+    assert!(doc_human_out.status.success());
+    let doc_human = String::from_utf8_lossy(&doc_human_out.stdout);
+    assert!(doc_human.contains("stable"));
+    assert!(!doc_human.contains("自主任务"));
 }

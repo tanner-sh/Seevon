@@ -38,7 +38,7 @@ import {
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
-import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { Picker } from "../jira/fieldForm";
 import { Backlinks } from "./Backlinks";
 import { NoteEditor } from "./editor/NoteEditor";
@@ -268,7 +268,7 @@ export function TodoPage() {
                       onSaved: replace,
                       onDeleted: removeLocal,
                       navigate,
-                      onDelegate: setDelegating,
+                      onDelegate: __SEEVON_INTELLIGENCE__ ? setDelegating : undefined,
                       onPromote: isReady("jira") ? setPromoting : undefined,
                     }),
                     todo.id,
@@ -310,8 +310,8 @@ export function TodoPage() {
         )}
       </section>
       {contextMenu.menu}
-      {delegating && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegating && (
+        <DelegateTaskGate
           seed={{
             title: delegating.title,
             objective: [delegating.title, delegating.notes].filter(Boolean).join("\n\n"),
@@ -745,7 +745,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
                 setError(errorMessage(err));
               }
             }}
-            onDelegateSelection={(text) => setDelegatingSelection(text)}
+            onDelegateSelection={__SEEVON_INTELLIGENCE__ ? (text) => setDelegatingSelection(text) : undefined}
           />
         ) : (
           <textarea className="todo-notes" rows={8} value={draft.notes} placeholder="补充说明、链接、检查项…" onChange={(e) => update({ notes: e.target.value }, true)} />
@@ -764,10 +764,12 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
       <Backlinks system="todo" itemKey={todo.id} title="关联工作对象" hideEmpty />
 
       <div className="todo-actions">
-        <button className="btn primary" onClick={() => setDelegating(true)}>
-          <Sparkles size={14} />
-          交给 Seevon 执行
-        </button>
+        {__SEEVON_INTELLIGENCE__ && (
+          <button className="btn primary" onClick={() => setDelegating(true)}>
+            <Sparkles size={14} />
+            交给 Seevon 执行
+          </button>
+        )}
         {!linked && !draft.refKey && isReady("jira") && (
           <button className="btn" onClick={() => setPromoting(true)}>
             <CircleDot size={14} />
@@ -794,8 +796,8 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
         )}
       </div>
 
-      {delegating && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegating && (
+        <DelegateTaskGate
           seed={{
             title: draft.title,
             objective: [draft.title, draft.notes].filter(Boolean).join("\n\n"),
@@ -804,8 +806,8 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
           onClose={() => setDelegating(false)}
         />
       )}
-      {delegatingSelection !== null && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegatingSelection !== null && (
+        <DelegateTaskGate
           seed={{
             title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || draft.title,
             objective: delegatingSelection,

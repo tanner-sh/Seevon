@@ -12,7 +12,9 @@ use seevon_core::Result;
 use serde_json::json;
 
 use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
-use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TaskCmd, TodoCmd, WeeklyCmd};
+#[cfg(feature = "intelligence")]
+use commands_ws::TaskCmd;
+use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TodoCmd, WeeklyCmd};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -113,6 +115,7 @@ enum Commands {
         cmd: CodeRefCmd,
     },
     /// 智能空间自主任务、工作流模板与关联图谱
+    #[cfg(feature = "intelligence")]
     Task {
         #[command(subcommand)]
         cmd: TaskCmd,
@@ -201,6 +204,7 @@ async fn execute(cli: Cli) -> Result<()> {
         Commands::Wiki { cmd } => commands_ext::run_wiki(&backend, &caller, cmd, json_mode).await,
         Commands::Gitlab { cmd } => commands_ext::run_gitlab(&backend, &caller, cmd, json_mode).await,
         Commands::Coderef { cmd } => commands_ext::run_coderef(&backend, &caller, cmd).await,
+        #[cfg(feature = "intelligence")]
         Commands::Task { cmd } => commands_ws::run_task(&backend, &caller, cmd, json_mode).await,
         Commands::Sync => {
             let v = backend.call(&caller, "ws_sync", json!({})).await?;
@@ -212,12 +216,20 @@ async fn execute(cli: Cli) -> Result<()> {
             if json_mode {
                 output::print_json(&v);
             } else {
+                #[cfg(feature = "intelligence")]
                 println!(
                     "✓ 已备份工作空间至 {}（待办 {} · 文档 {} · 任务 {}）",
                     output::s(&v, "path"),
                     output::u(&v, "todoCount"),
                     output::u(&v, "docCount"),
                     output::u(&v, "taskCount")
+                );
+                #[cfg(not(feature = "intelligence"))]
+                println!(
+                    "✓ 已备份工作空间至 {}（待办 {} · 文档 {}）",
+                    output::s(&v, "path"),
+                    output::u(&v, "todoCount"),
+                    output::u(&v, "docCount")
                 );
             }
             Ok(())
@@ -227,12 +239,20 @@ async fn execute(cli: Cli) -> Result<()> {
             if json_mode {
                 output::print_json(&v);
             } else {
+                #[cfg(feature = "intelligence")]
                 println!(
                     "✓ 已从 {} 恢复工作空间（待办 {} · 文档 {} · 任务 {}）",
                     output::s(&v, "path"),
                     output::u(&v, "todoCount"),
                     output::u(&v, "docCount"),
                     output::u(&v, "taskCount")
+                );
+                #[cfg(not(feature = "intelligence"))]
+                println!(
+                    "✓ 已从 {} 恢复工作空间（待办 {} · 文档 {}）",
+                    output::s(&v, "path"),
+                    output::u(&v, "todoCount"),
+                    output::u(&v, "docCount")
                 );
             }
             Ok(())
@@ -292,5 +312,9 @@ mod tests {
             Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("解析失败 {argv:?}: {e}"));
         }
         assert!(Cli::try_parse_from(["seevon", "daily"]).is_err());
+        #[cfg(feature = "intelligence")]
+        assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());
+        #[cfg(not(feature = "intelligence"))]
+        assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_err());
     }
 }

@@ -13,7 +13,9 @@ const WRITE_SERVICES: { service: Service; title: string; description: string }[]
 const TOOLSETS: { id: string; aliases?: string[]; title: string; description: string }[] = [
   { id: "core", aliases: ["today"], title: "今天与全局核心（core / today）", description: "今日关注、全局搜索、工作记录与互动动态" },
   { id: "workspace", title: "工作空间（workspace）", description: "待办、笔记、知识库文档、标签与反向链接" },
-  { id: "tasks", title: "自主任务（tasks）", description: "任务创建与流转、工作流模板、审批与关联对象" },
+  ...(__SEEVON_INTELLIGENCE__
+    ? [{ id: "tasks", title: "自主任务（tasks）", description: "任务创建与流转、工作流模板、审批与关联对象" }]
+    : []),
   { id: "jira", title: "Jira（jira）", description: "问题检索、详情、流转、评论、工时与个人统计" },
   { id: "wiki", title: "Confluence（wiki）", description: "空间浏览、本机索引检索与双步安全编辑" },
   { id: "weekly", title: "周报（weekly）", description: "周报读取、草稿汇总与保存" },

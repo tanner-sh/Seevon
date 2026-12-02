@@ -7,7 +7,7 @@ import { useMenus } from "../components/MenuHost";
 import { detailWindowMenuItem, detailWindowTarget, useDetailRowOpen } from "../components/DetailWindowActions";
 import { formatTime } from "../lib/format";
 import { Highlight, useUnifiedSearch } from "../lib/search";
-import { TaskStatusPill } from "./intelligence/TaskStatusPill";
+import { TaskStatusPillGate } from "../components/DelegateTaskGate";
 import { backlinkTarget } from "./workspace/Backlinks";
 import { useNav, type NavTarget } from "../state/nav";
 
@@ -16,7 +16,7 @@ type Scope = "all" | "workspace" | "tasks" | "jira" | "wiki" | "gitlab";
 const SCOPES: [Scope, string][] = [
   ["all", "全部"],
   ["workspace", "工作空间"],
-  ["tasks", "自主任务"],
+  ...(__SEEVON_INTELLIGENCE__ ? ([["tasks", "自主任务"]] as [Scope, string][]) : []),
   ["jira", "Jira"],
   ["wiki", "Wiki"],
   ["gitlab", "GitLab"],
@@ -32,7 +32,7 @@ function count(results: SearchResults | null, scope: Scope): number {
     case "workspace":
       return results.workspace.length;
     case "tasks":
-      return results.tasks.length;
+      return __SEEVON_INTELLIGENCE__ ? results.tasks.length : 0;
     case "jira":
       return results.issues.length;
     case "wiki":
@@ -74,7 +74,11 @@ export function SearchPage() {
       <header className="page-header">
         <div>
           <h1>搜索</h1>
-          <p className="muted small">本机数据（待办、笔记、知识库、自主任务、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。</p>
+          <p className="muted small">
+            {__SEEVON_INTELLIGENCE__
+              ? "本机数据（待办、笔记、知识库、自主任务、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"
+              : "本机数据（待办、笔记、知识库、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"}
+          </p>
         </div>
       </header>
       <div className="input-icon search-input">
@@ -106,7 +110,7 @@ export function SearchPage() {
               })}
             </ResultGroup>
           )}
-          {show("tasks") && results.tasks.length > 0 && (
+          {__SEEVON_INTELLIGENCE__ && show("tasks") && results.tasks.length > 0 && (
             <ResultGroup title="自主任务" n={results.tasks.length} more={more("tasks", results.tasks.length)}>
               {take(results.tasks).map((t) => (
                 <Row
@@ -117,7 +121,7 @@ export function SearchPage() {
                   query={q}
                   meta={`${t.spec.workflowId} · rev.${t.revision} · ${formatTime(new Date(t.updatedAt).toISOString())}`}
                   snippet={t.objective}
-                  extra={<TaskStatusPill status={t.status} small />}
+                  extra={<TaskStatusPillGate status={t.status} small />}
                 />
               ))}
             </ResultGroup>

@@ -260,10 +260,10 @@ export function NoteEditor(props: Props) {
       }
     };
     el.addEventListener(FILE_DROP_EVENT, onFileDrop);
-    el.addEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
+    if (__SEEVON_INTELLIGENCE__) el.addEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
     return () => {
       el.removeEventListener(FILE_DROP_EVENT, onFileDrop);
-      el.removeEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
+      if (__SEEVON_INTELLIGENCE__) el.removeEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
     };
   }, [editor]);
 
@@ -362,7 +362,7 @@ export function NoteEditor(props: Props) {
           </span>
         )}
         <span className="spacer" />
-        {selectedText.trim() && props.onDelegateSelection && (
+        {__SEEVON_INTELLIGENCE__ && selectedText.trim() && props.onDelegateSelection && (
           <button
             type="button"
             className="btn small-btn"

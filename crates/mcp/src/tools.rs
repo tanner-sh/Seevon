@@ -2,12 +2,16 @@
 
 use seevon_application::{CallerInfo, HybridBackend, RiskLevel};
 use seevon_core::{Error, McpAccessConfig, Result, Service};
+#[cfg(feature = "intelligence")]
 use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
 use serde_json::{Value, json};
 
 use crate::guard::{DEFAULT_MAX_CHARS, format_json_result};
 
+#[cfg(feature = "intelligence")]
 pub const ALL_TOOLSETS: &[&str] = &["core", "workspace", "weekly", "jira", "wiki", "gitlab", "tasks"];
+#[cfg(not(feature = "intelligence"))]
+pub const ALL_TOOLSETS: &[&str] = &["core", "workspace", "weekly", "jira", "wiki", "gitlab"];
 
 pub struct ToolDef {
     pub name: &'static str,
@@ -56,13 +60,24 @@ impl ToolDef {
 }
 
 pub fn catalog() -> Vec<ToolDef> {
-    vec![
+    #[cfg(feature = "intelligence")]
+    let today_attention_desc = "获取用户『今天需要关注』的实时聚合列表：待介入自主任务、逾期待办、未读可操作动态、Jira 逾期/今日到期问题与待我审核的 GitLab MR。";
+    #[cfg(not(feature = "intelligence"))]
+    let today_attention_desc = "获取用户『今天需要关注』的实时聚合列表：逾期待办、未读可操作动态、Jira 逾期/今日到期问题与待我审核的 GitLab MR。";
+
+    #[cfg(feature = "intelligence")]
+    let backlinks_ref_desc = "mode=backlinks 时的系统名（doc/jira/wiki/task）";
+    #[cfg(not(feature = "intelligence"))]
+    let backlinks_ref_desc = "mode=backlinks 时的系统名（doc/jira/wiki）";
+
+    #[allow(unused_mut)]
+    let mut tools = vec![
         // ==================== 1. core (4) ====================
         ToolDef {
             name: "seevon_today_attention",
             toolset: "core",
             risk: RiskLevel::ReadOnly,
-            description: "获取用户『今天需要关注』的实时聚合列表：待介入自主任务、逾期待办、未读可操作动态、Jira 逾期/今日到期问题与待我审核的 GitLab MR。",
+            description: today_attention_desc,
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
@@ -164,7 +179,7 @@ pub fn catalog() -> Vec<ToolDef> {
                     "mode": { "type": "string", "enum": ["list", "get", "tags", "backlinks"] },
                     "kind": { "type": "string", "enum": ["note", "page", "jira-template"], "description": "mode=list 时必填，默认 page" },
                     "id": { "type": "string", "description": "mode=get 时的文档 ID" },
-                    "ref_system": { "type": "string", "description": "mode=backlinks 时的系统名（doc/jira/wiki/task）" },
+                    "ref_system": { "type": "string", "description": backlinks_ref_desc },
                     "ref_key": { "type": "string", "description": "mode=backlinks 时的目标标识" }
                 }
             }),
@@ -600,8 +615,11 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
+    ];
 
-        // ==================== 7. tasks (3) ====================
+    // ==================== 7. tasks (3) ====================
+    #[cfg(feature = "intelligence")]
+    tools.extend([
         ToolDef {
             name: "task_query",
             toolset: "tasks",
@@ -653,7 +671,9 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
-    ]
+    ]);
+
+    tools
 }
 
 pub fn execute_tool<'a>(
@@ -1658,6 +1678,7 @@ async fn execute_tool_inner(
         }
 
         // ---------- tasks ----------
+        #[cfg(feature = "intelligence")]
         "task_query" => {
             let mode = req_str("mode")?;
             let v = match mode.as_str() {
@@ -1672,6 +1693,7 @@ async fn execute_tool_inner(
             };
             (v, None)
         }
+        #[cfg(feature = "intelligence")]
         "task_delegate" => {
             let action = req_str("action")?;
             let v = match action.as_str() {
@@ -1777,6 +1799,7 @@ async fn execute_tool_inner(
             };
             (v, None)
         }
+        #[cfg(feature = "intelligence")]
         "object_links_query" => (
             backend
                 .call(
@@ -1806,7 +1829,10 @@ mod tests {
     #[test]
     fn catalog_removes_daily_exposes_wiki_preview_in_readonly_and_fixes_schemas() {
         let tools = catalog();
+        #[cfg(feature = "intelligence")]
         assert_eq!(tools.len(), 35);
+        #[cfg(not(feature = "intelligence"))]
+        assert_eq!(tools.len(), 32);
 
         let doc_read = tools.iter().find(|t| t.name == "ws_doc_read").unwrap();
         let modes = doc_read.input_schema["properties"]["mode"]["enum"]
@@ -1844,11 +1870,21 @@ mod tests {
         let jira_cmt = tools.iter().find(|t| t.name == "jira_comment").unwrap();
         assert!(jira_cmt.input_schema["properties"].get("markdown").is_some());
 
-        let task_del = tools.iter().find(|t| t.name == "task_delegate").unwrap();
-        let td_actions = task_del.input_schema["properties"]["action"]["enum"]
-            .as_array()
-            .unwrap();
-        assert!(td_actions.iter().any(|a| a == "update_draft"));
+        #[cfg(feature = "intelligence")]
+        {
+            let task_del = tools.iter().find(|t| t.name == "task_delegate").unwrap();
+            let td_actions = task_del.input_schema["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert!(td_actions.iter().any(|a| a == "update_draft"));
+        }
+        #[cfg(not(feature = "intelligence"))]
+        {
+            assert!(!ALL_TOOLSETS.contains(&"tasks"));
+            assert!(!tools.iter().any(|t| t.toolset == "tasks"));
+            let today_tool = tools.iter().find(|t| t.name == "seevon_today_attention").unwrap();
+            assert!(!today_tool.description.contains("自主任务"));
+        }
     }
 
     #[tokio::test]
@@ -1889,44 +1925,54 @@ mod tests {
             .is_err()
         );
 
-        // 验证 task_delegate create -> update_draft -> cancel
-        let created_raw = execute_tool(
-            &backend,
-            &caller,
-            "task_delegate",
-            json!({
-                "action": "create",
-                "title": "草稿 v1",
-                "objective": "初始目标",
-                "submit": false
-            }),
-        )
-        .await
-        .unwrap();
-        let created: Value = serde_json::from_str(&created_raw).unwrap();
-        let tid = created["id"].as_str().unwrap();
-        assert_eq!(created["status"], "DRAFT");
+        #[cfg(feature = "intelligence")]
+        {
+            // 验证 task_delegate create -> update_draft -> cancel
+            let created_raw = execute_tool(
+                &backend,
+                &caller,
+                "task_delegate",
+                json!({
+                    "action": "create",
+                    "title": "草稿 v1",
+                    "objective": "初始目标",
+                    "submit": false
+                }),
+            )
+            .await
+            .unwrap();
+            let created: Value = serde_json::from_str(&created_raw).unwrap();
+            let tid = created["id"].as_str().unwrap();
+            assert_eq!(created["status"], "DRAFT");
 
-        let updated_raw = execute_tool(
-            &backend,
-            &caller,
-            "task_delegate",
-            json!({
-                "action": "update_draft",
-                "task_id": tid,
-                "title": "草稿 v2",
-                "objective": "修订后的目标",
-                "acceptance_criteria": ["零警告通过测试"],
-                "submit": true
-            }),
-        )
-        .await
-        .unwrap();
-        let updated: Value = serde_json::from_str(&updated_raw).unwrap();
-        assert_eq!(updated["title"], "草稿 v2");
-        assert_eq!(updated["objective"], "修订后的目标");
-        assert_eq!(updated["status"], "QUEUED");
-        assert_eq!(updated["revision"], 2);
+            let updated_raw = execute_tool(
+                &backend,
+                &caller,
+                "task_delegate",
+                json!({
+                    "action": "update_draft",
+                    "task_id": tid,
+                    "title": "草稿 v2",
+                    "objective": "修订后的目标",
+                    "acceptance_criteria": ["零警告通过测试"],
+                    "submit": true
+                }),
+            )
+            .await
+            .unwrap();
+            let updated: Value = serde_json::from_str(&updated_raw).unwrap();
+            assert_eq!(updated["title"], "草稿 v2");
+            assert_eq!(updated["objective"], "修订后的目标");
+            assert_eq!(updated["status"], "QUEUED");
+            assert_eq!(updated["revision"], 2);
+        }
+
+        #[cfg(not(feature = "intelligence"))]
+        {
+            for removed in ["task_query", "task_delegate", "object_links_query"] {
+                assert!(execute_tool(&backend, &caller, removed, json!({})).await.is_err());
+            }
+        }
     }
 
     #[tokio::test]

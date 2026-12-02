@@ -29,7 +29,7 @@ import { refreshAttention, useAttention } from "./lib/attention";
 import { useWorkspaceRefresh, workspaceChanged } from "./lib/workspace";
 import { HomePage } from "./pages/HomePage";
 import { QuickTodo } from "./pages/workspace/QuickTodo";
-import { DelegateTaskDialog } from "./pages/intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "./components/DelegateTaskGate";
 import { Toasts } from "./components/Toast";
 import { WebLoginNotice } from "./components/WebLoginNotice";
 import { FileDropLayer } from "./components/FileDropLayer";
@@ -44,10 +44,10 @@ const StatsPage = page(() => import("./pages/jira/StatsPage"), "StatsPage");
 const KnowledgePage = page(() => import("./pages/workspace/KnowledgePage"), "KnowledgePage");
 const NotesPage = page(() => import("./pages/workspace/NotesPage"), "NotesPage");
 const TodoPage = page(() => import("./pages/workspace/TodoPage"), "TodoPage");
-const TasksPage = page(() => import("./pages/intelligence/TasksPage"), "TasksPage");
-const WorkflowsPage = page(() => import("./pages/intelligence/WorkflowsPage"), "WorkflowsPage");
-const AgentsPage = page(() => import("./pages/intelligence/AgentsPage"), "AgentsPage");
-const ArtifactsPage = page(() => import("./pages/intelligence/ArtifactsPage"), "ArtifactsPage");
+const TasksPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/TasksPage"), "TasksPage") : null;
+const WorkflowsPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/WorkflowsPage"), "WorkflowsPage") : null;
+const AgentsPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/AgentsPage"), "AgentsPage") : null;
+const ArtifactsPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/ArtifactsPage"), "ArtifactsPage") : null;
 const SettingsPage = page(() => import("./pages/SettingsPage"), "SettingsPage");
 const GitlabPage = page(() => import("./pages/gitlab/GitlabPage"), "GitlabPage");
 const JiraHubPage = page(() => import("./pages/jira/JiraHubPage"), "JiraHubPage");
@@ -59,7 +59,7 @@ const KEEP_ALIVE: Partial<Record<PageId, ComponentType>> = {
   todos: TodoPage,
   notes: NotesPage,
   kb: KnowledgePage,
-  tasks: TasksPage,
+  ...(__SEEVON_INTELLIGENCE__ && TasksPage ? { tasks: TasksPage } : {}),
   jira: JiraHubPage,
   wiki: WikiHubPage,
   gitlab: GitlabPage,
@@ -73,12 +73,14 @@ const WORKSPACE_NAV: NavEntry[] = [
   { id: "kb", label: "知识库", icon: BookOpen },
 ];
 
-const INTELLIGENCE_NAV: NavEntry[] = [
-  { id: "tasks", label: "自主任务", icon: Sparkles },
-  { id: "workflows", label: "工作流", icon: GitBranch },
-  { id: "agents", label: "Agents", icon: Bot },
-  { id: "artifacts", label: "交付物", icon: PackageCheck },
-];
+const INTELLIGENCE_NAV: NavEntry[] = __SEEVON_INTELLIGENCE__
+  ? [
+      { id: "tasks", label: "自主任务", icon: Sparkles },
+      { id: "workflows", label: "工作流", icon: GitBranch },
+      { id: "agents", label: "Agents", icon: Bot },
+      { id: "artifacts", label: "交付物", icon: PackageCheck },
+    ]
+  : [];
 
 const ENTERPRISE_NAV: (NavEntry & { service: "jira" | "confluence" | "gitlab" })[] = [
   { id: "jira", label: "Jira", icon: CircleDot, service: "jira" },
@@ -87,7 +89,16 @@ const ENTERPRISE_NAV: (NavEntry & { service: "jira" | "confluence" | "gitlab" })
 ];
 
 /** ⌘1…⌘9、⌘0 依次对应的页面；侧栏提示里的快捷键也由它生成。 */
-const SHORTCUT_ORDER: PageId[] = ["home", "todos", "notes", "kb", "tasks", "workflows", "agents", "artifacts", "jira", "wiki"];
+const SHORTCUT_ORDER: PageId[] = [
+  "home",
+  "todos",
+  "notes",
+  "kb",
+  ...(__SEEVON_INTELLIGENCE__ ? (["tasks", "workflows", "agents", "artifacts"] as PageId[]) : []),
+  "jira",
+  "wiki",
+  ...(!__SEEVON_INTELLIGENCE__ ? (["gitlab"] as PageId[]) : []),
+];
 const shortcutKey = (id: PageId): string | undefined => {
   const index = SHORTCUT_ORDER.indexOf(id);
   return index < 0 ? undefined : index === 9 ? "0" : String(index + 1);
@@ -151,7 +162,7 @@ function Shell() {
         setQuickTodo(true);
         return;
       }
-      if (e.shiftKey && e.key.toLowerCase() === "t") {
+      if (__SEEVON_INTELLIGENCE__ && e.shiftKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         setQuickTask(true);
         return;
@@ -180,12 +191,14 @@ function Shell() {
   }, []);
 
   const loadActiveTasks = useCallback(() => {
+    if (!__SEEVON_INTELLIGENCE__) return;
     api.taskList().then(
       (list) => setActiveTaskCount(list.filter((t) => !["DELIVERED", "FAILED", "CANCELLED"].includes(t.status)).length),
       () => {},
     );
   }, []);
   useEffect(() => {
+    if (!__SEEVON_INTELLIGENCE__) return;
     loadActiveTasks();
     return api.subscribe(TASKS_EVENT, loadActiveTasks);
   }, [loadActiveTasks]);
@@ -199,11 +212,12 @@ function Shell() {
   useEffect(() => {
     return api.subscribe<string>(TRAY_EVENT, (payload) => {
       if (payload === "quick-todo") setQuickTodo(true);
-      else if (payload === "new-task" || payload === "quick-task") setQuickTask(true);
+      else if (__SEEVON_INTELLIGENCE__ && (payload === "new-task" || payload === "quick-task")) setQuickTask(true);
       else if (payload === "gitlab") navigate({ page: "gitlab" });
       else if (payload === "search") setPaletteOpen(true);
       else if (payload.startsWith("page:")) {
         const targetPage = payload.slice(5) as PageId;
+        if (!__SEEVON_INTELLIGENCE__ && targetPage === "tasks") return;
         if (PAGE_IDS.includes(targetPage)) navigate({ page: targetPage });
       } else if (payload.startsWith("url:")) {
         void openLink(payload.slice(4), baseUrl, navigate);
@@ -267,7 +281,11 @@ function Shell() {
         <WebLoginNotice />
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>
-        <button className="search-trigger" onClick={() => setPaletteOpen(true)} title="搜索工作空间、任务与企业系统（⌘K）">
+        <button
+          className="search-trigger"
+          onClick={() => setPaletteOpen(true)}
+          title={__SEEVON_INTELLIGENCE__ ? "搜索工作空间、任务与企业系统（⌘K）" : "搜索工作空间与企业系统（⌘K）"}
+        >
           <Search size={14} />
           <span>搜索</span>
           <kbd>⌘K</kbd>
@@ -300,19 +318,21 @@ function Shell() {
             ))}
           </div>
 
-          <div className="nav-group">
-            <div className="nav-group-label">智能工作</div>
-            {INTELLIGENCE_NAV.map((item) => (
-              <NavButton
-                key={item.id}
-                {...item}
-                shortcut={shortcutKey(item.id)}
-                active={current.page === item.id}
-                count={counts[item.id] || null}
-                onClick={() => navigate({ page: item.id })}
-              />
-            ))}
-          </div>
+          {__SEEVON_INTELLIGENCE__ && (
+            <div className="nav-group">
+              <div className="nav-group-label">智能工作</div>
+              {INTELLIGENCE_NAV.map((item) => (
+                <NavButton
+                  key={item.id}
+                  {...item}
+                  shortcut={shortcutKey(item.id)}
+                  active={current.page === item.id}
+                  count={counts[item.id] || null}
+                  onClick={() => navigate({ page: item.id })}
+                />
+              ))}
+            </div>
+          )}
 
           <div className="nav-group">
             <div className="nav-group-label">企业系统</div>
@@ -359,9 +379,9 @@ function Shell() {
             <ErrorBoundary resetKey={current.page}>
               <Suspense fallback={null}>
                 {current.page === "home" && <HomePage />}
-                {current.page === "workflows" && <WorkflowsPage />}
-                {current.page === "agents" && <AgentsPage />}
-                {current.page === "artifacts" && <ArtifactsPage />}
+                {__SEEVON_INTELLIGENCE__ && WorkflowsPage && current.page === "workflows" && <WorkflowsPage />}
+                {__SEEVON_INTELLIGENCE__ && AgentsPage && current.page === "agents" && <AgentsPage />}
+                {__SEEVON_INTELLIGENCE__ && ArtifactsPage && current.page === "artifacts" && <ArtifactsPage />}
                 {current.page === "activity" && <ActivityPage />}
                 {current.page === "weekly" && <WeeklyPage />}
                 {current.page === "stats" && <StatsPage />}
@@ -377,11 +397,11 @@ function Shell() {
         <CommandPalette
           onClose={() => setPaletteOpen(false)}
           onQuickTodo={() => setQuickTodo(true)}
-          onQuickTask={() => setQuickTask(true)}
+          onQuickTask={__SEEVON_INTELLIGENCE__ ? () => setQuickTask(true) : undefined}
         />
       )}
       {quickTodo && <QuickTodo onClose={() => setQuickTodo(false)} />}
-      {quickTask && <DelegateTaskDialog onClose={() => setQuickTask(false)} />}
+      {__SEEVON_INTELLIGENCE__ && quickTask && <DelegateTaskGate onClose={() => setQuickTask(false)} />}
       <FileDropLayer />
       <Toasts />
     </div>

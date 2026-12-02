@@ -280,9 +280,10 @@ pub struct ServiceHealth {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoctorReport {
+    pub edition: &'static str,
     pub config_dir: String,
     pub data_dir: String,
     pub cache_dir: String,
@@ -296,11 +297,18 @@ pub struct DoctorReport {
 }
 
 pub async fn doctor_report(ctx: &AppContext, probe_network: bool) -> Result<DoctorReport> {
+    #[cfg(feature = "intelligence")]
+    let edition = "beta";
+    #[cfg(not(feature = "intelligence"))]
+    let edition = "stable";
     let cfg = ctx.config();
     let (active_todos, active_tasks) = ctx
         .run_ws(|ws| {
             let todos = ws.todos()?.into_iter().filter(|t| !t.done).count();
+            #[cfg(feature = "intelligence")]
             let tasks = ws.list_tasks()?.len();
+            #[cfg(not(feature = "intelligence"))]
+            let tasks = 0usize;
             Ok((todos, tasks))
         })
         .await?;
@@ -331,6 +339,7 @@ pub async fn doctor_report(ctx: &AppContext, probe_network: bool) -> Result<Doct
     }
 
     Ok(DoctorReport {
+        edition,
         config_dir: ctx.paths.config_dir.to_string_lossy().into_owned(),
         data_dir: ctx.paths.data_dir.to_string_lossy().into_owned(),
         cache_dir: ctx.paths.cache_dir.to_string_lossy().into_owned(),
@@ -396,7 +405,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(restarted.config().proxy.as_deref(), Some("http://127.0.0.1:7890"));
-        assert!(doctor_report(&restarted, false).await.is_ok());
+        restarted
+            .workspace
+            .create_task(seevon_workspace::CreateTaskInput {
+                title: Some("测试版残留任务".into()),
+                spec: serde_json::from_value(json!({
+                    "objective": "验证共享数据库零迁移冲突",
+                    "workflowId": "software-delivery-v1"
+                }))
+                .unwrap(),
+                submit: false,
+            })
+            .unwrap();
+        let report = doctor_report(&restarted, false).await.unwrap();
+        #[cfg(feature = "intelligence")]
+        {
+            assert_eq!(report.edition, "beta");
+            assert_eq!(report.active_tasks, 1);
+        }
+        #[cfg(not(feature = "intelligence"))]
+        {
+            assert_eq!(report.edition, "stable");
+            assert_eq!(report.active_tasks, 0);
+        }
     }
 
     #[test]

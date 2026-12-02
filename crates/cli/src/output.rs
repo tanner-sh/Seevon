@@ -161,6 +161,7 @@ pub fn print_attention(val: &Value, json_mode: bool) {
     }
 }
 
+#[cfg(feature = "intelligence")]
 pub fn print_tasks(val: &Value, json_mode: bool) {
     if json_mode {
         return print_json(val);
@@ -191,7 +192,18 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
         }
         return print_json(&merged);
     }
-    println!("Seevon 环境与健康诊断");
+    let edition = match s(val, "edition") {
+        "" => {
+            if cfg!(feature = "intelligence") {
+                "beta"
+            } else {
+                "stable"
+            }
+        }
+        ed => ed,
+    };
+    println!("Seevon 环境与健康诊断（{edition}）");
+    println!("  版本形态: {edition}");
     println!("  配置目录: {}", s(val, "configDir"));
     println!("  数据目录: {}", s(val, "dataDir"));
     println!("  缓存目录: {}", s(val, "cacheDir"));
@@ -200,10 +212,18 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
         Some(pid) => println!("  桌面协同: ✓ 在线（PID {pid}，CLI/MCP 自动复用本地 IPC 并实时刷新界面）"),
         None => println!("  桌面协同: ○ 未启动（CLI/MCP 当前以独立 SQLite WAL 直连模式运行）"),
     }
+    #[cfg(feature = "intelligence")]
     println!(
         "  本地数据: 活跃待办 {} 条 · 自主任务 {} 个 · 本机问题库 {} 条 · 本机 Wiki 库 {} 页",
         u(val, "activeTodos"),
         u(val, "activeTasks"),
+        u(val, "jiraIndexedIssues"),
+        u(val, "wikiIndexedPages")
+    );
+    #[cfg(not(feature = "intelligence"))]
+    println!(
+        "  本地数据: 活跃待办 {} 条 · 本机问题库 {} 条 · 本机 Wiki 库 {} 页",
+        u(val, "activeTodos"),
         u(val, "jiraIndexedIssues"),
         u(val, "wikiIndexedPages")
     );

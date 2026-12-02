@@ -9,10 +9,15 @@
   ],
   "scripts": {
     "dev": "npm -w @seevon/desktop run dev",
+    "dev:stable": "SEEVON_EDITION=stable npm -w @seevon/desktop run dev",
     "build": "npm -w @seevon/types run typecheck && npm -w @seevon/sdk run typecheck && npm -w @seevon/desktop run build",
+    "build:stable": "SEEVON_EDITION=stable npm run build",
     "typecheck": "npm -w @seevon/types run typecheck && npm -w @seevon/sdk run typecheck && npm -w @seevon/desktop run typecheck",
-    "tauri": "npm -w @seevon/desktop run tauri --",
-    "test:rust": "cargo test --workspace"
+    "tauri": "npx -w @seevon/desktop tauri",
+    "tauri:build:beta": "SEEVON_EDITION=beta npx -w @seevon/desktop tauri build",
+    "tauri:build:stable": "SEEVON_EDITION=stable npx -w @seevon/desktop tauri build -- --no-default-features",
+    "test:rust": "cargo test --workspace",
+    "test:rust:stable": "cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features"
   },
   "devDependencies": {
     "typescript": "^7.0.2"

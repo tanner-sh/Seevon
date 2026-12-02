@@ -138,7 +138,11 @@ pub async fn ws_backlinks(
     system: String,
     key: String,
 ) -> Result<Vec<Backlink>> {
-    state.ctx.run_ws(move |ws| ws.backlinks(&system, &key)).await
+    #[allow(unused_mut)]
+    let mut links = state.ctx.run_ws(move |ws| ws.backlinks(&system, &key)).await?;
+    #[cfg(not(feature = "intelligence"))]
+    links.retain(|b| b.kind != "task" && b.item_type != "task");
+    Ok(links)
 }
 
 #[tauri::command]

@@ -66,8 +66,15 @@ pub async fn global_search(
                 ctx.run_ws(move |ws| ws.search(&q, limit)).await.ok()
             },
             async {
-                let q = query.clone();
-                ctx.run_ws(move |ws| ws.search_tasks(&q, limit)).await.ok()
+                #[cfg(feature = "intelligence")]
+                {
+                    let q = query.clone();
+                    ctx.run_ws(move |ws| ws.search_tasks(&q, limit)).await.ok()
+                }
+                #[cfg(not(feature = "intelligence"))]
+                {
+                    None::<Vec<seevon_domain::Task>>
+                }
             },
             async {
                 if !jira_local {
@@ -266,7 +273,14 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(res.tasks.len(), 1);
-        assert_eq!(res.tasks[0].title, "排查网关限流抖动");
+        #[cfg(feature = "intelligence")]
+        {
+            assert_eq!(res.tasks.len(), 1);
+            assert_eq!(res.tasks[0].title, "排查网关限流抖动");
+        }
+        #[cfg(not(feature = "intelligence"))]
+        {
+            assert!(res.tasks.is_empty());
+        }
     }
 }

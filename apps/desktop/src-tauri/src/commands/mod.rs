@@ -8,6 +8,7 @@ pub mod jira_tools;
 pub mod search;
 pub mod session;
 pub mod settings;
+#[cfg(feature = "intelligence")]
 pub mod tasks;
 pub mod weekly;
 pub mod wiki;

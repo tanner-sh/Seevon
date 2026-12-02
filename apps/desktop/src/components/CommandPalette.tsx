@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Highlight, useUnifiedSearch } from "../lib/search";
-import { TaskStatusPill } from "../pages/intelligence/TaskStatusPill";
+import { TaskStatusPillGate } from "./DelegateTaskGate";
 import { backlinkTarget } from "../pages/workspace/Backlinks";
 import { StatusPill } from "./common";
 import { openLink, routeUrl } from "../lib/links";
@@ -77,10 +77,14 @@ export function CommandPalette({
       { id: "todos", label: "待办", keywords: "todo 待办 db", target: { page: "todos" } },
       { id: "notes", label: "笔记", keywords: "notes 笔记 bj", target: { page: "notes" } },
       { id: "kb", label: "知识库", keywords: "kb knowledge 知识库 文档 zsk", target: { page: "kb" } },
-      { id: "tasks", label: "自主任务", keywords: "tasks autonomous 自主任务 智能任务 委托 zzr", target: { page: "tasks" } },
-      { id: "workflows", label: "工作流", keywords: "workflows 工作流 模板 gzl", target: { page: "workflows" } },
-      { id: "agents", label: "Agents", keywords: "agents provider codex claude acp antigravity 智能体", target: { page: "agents" } },
-      { id: "artifacts", label: "交付物", keywords: "artifacts deliverables 交付物 补丁 报告 jfw", target: { page: "artifacts" } },
+      ...(__SEEVON_INTELLIGENCE__
+        ? ([
+            { id: "tasks", label: "自主任务", keywords: "tasks autonomous 自主任务 智能任务 委托 zzr", target: { page: "tasks" } },
+            { id: "workflows", label: "工作流", keywords: "workflows 工作流 模板 gzl", target: { page: "workflows" } },
+            { id: "agents", label: "Agents", keywords: "agents provider codex claude acp antigravity 智能体", target: { page: "agents" } },
+            { id: "artifacts", label: "交付物", keywords: "artifacts deliverables 交付物 补丁 报告 jfw", target: { page: "artifacts" } },
+          ] satisfies NavCommand[])
+        : []),
     ];
 
     if (jiraReady) {
@@ -145,7 +149,7 @@ export function CommandPalette({
         });
       }
     }
-    if (onQuickTask && (!q || "新建自主任务 交给seevon 委托 task agent".includes(q))) {
+    if (__SEEVON_INTELLIGENCE__ && onQuickTask && (!q || "新建自主任务 交给seevon 委托 task agent".includes(q))) {
       list.push({
         id: "action-task",
         icon: Sparkles,
@@ -189,16 +193,18 @@ export function CommandPalette({
         run: go(() => navigate(backlinkTarget(h))),
       });
     }
-    for (const t of results?.tasks ?? []) {
-      list.push({
-        id: `task-${t.id}`,
-        icon: Sparkles,
-        group: "自主任务",
-        title: t.title || "未命名任务",
-        subtitle: t.objective,
-        extra: <TaskStatusPill status={t.status} small />,
-        run: go(() => navigate({ page: "tasks", taskId: t.id })),
-      });
+    if (__SEEVON_INTELLIGENCE__) {
+      for (const t of results?.tasks ?? []) {
+        list.push({
+          id: `task-${t.id}`,
+          icon: Sparkles,
+          group: "自主任务",
+          title: t.title || "未命名任务",
+          subtitle: t.objective,
+          extra: <TaskStatusPillGate status={t.status} small />,
+          run: go(() => navigate({ page: "tasks", taskId: t.id })),
+        });
+      }
     }
     for (const i of results?.issues ?? []) {
       const subtitle = i.snippet ? `${i.snippet.source === "comment" ? `${i.snippet.author ?? ""} 的评论：` : "描述："}${i.snippet.text}` : i.project.name;
@@ -280,7 +286,11 @@ export function CommandPalette({
             autoFocus
             className="palette-input"
             value={query}
-            placeholder="搜索待办、笔记、知识库、任务、Jira、Confluence、GitLab，或粘贴链接…"
+            placeholder={
+              __SEEVON_INTELLIGENCE__
+                ? "搜索待办、笔记、知识库、任务、Jira、Confluence、GitLab，或粘贴链接…"
+                : "搜索待办、笔记、知识库、Jira、Confluence、GitLab，或粘贴链接…"
+            }
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
           />

@@ -10,64 +10,15 @@ mod shortcuts;
 mod state;
 mod tray;
 
-use commands::{activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session, settings, tasks, weekly, wiki, worklog, workspace};
+#[cfg(feature = "intelligence")]
+use commands::tasks;
+use commands::{activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session, settings, weekly, wiki, worklog, workspace};
 use seevon_core::secrets::Store;
 use tauri::Manager;
 
-pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .register_asynchronous_uri_scheme_protocol("seevon", asset::handle)
-        .setup(|app| {
-            let base_paths = if std::env::var_os("SEEVON_HOME").is_some_and(|v| !v.is_empty())
-                || std::env::var("SEEVON_PROFILE")
-                    .ok()
-                    .map(|p| p.trim().to_string())
-                    .is_some_and(|p| !p.is_empty() && p != "default")
-            {
-                seevon_core::AppPaths::resolve(None)?
-            } else {
-                seevon_core::AppPaths {
-                    config_dir: app.path().app_config_dir()?,
-                    data_dir: app.path().app_data_dir()?,
-                    cache_dir: app.path().app_cache_dir()?,
-                }
-            };
-            // 开发版每次编译签名都会变，钥匙串会反复要求授权，因此统一由 Store::default_for 按构建模式与 Profile 选择后端
-            let store = Store::default_for(&base_paths.config_dir);
-            app.manage(state::AppState::load(
-                app.handle().clone(),
-                base_paths.config_dir,
-                base_paths.cache_dir,
-                base_paths.data_dir,
-                store,
-            )?);
-            app.manage(viewer_window::ViewerWindows::default());
-            appearance::setup(app.handle());
-            {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    handle.state::<state::AppState>().start_ipc().await;
-                });
-            }
-            tauri::async_runtime::spawn(session::keep_alive_loop(app.handle().clone()));
-            tauri::async_runtime::spawn(workspace::sync_loop(app.handle().clone()));
-            tauri::async_runtime::spawn(jira_index::sync_loop(app.handle().clone()));
-            tauri::async_runtime::spawn(wiki::sync_loop(app.handle().clone()));
-            tauri::async_runtime::spawn(attention::alert_loop(app.handle().clone()));
-            tray::setup(app.handle())?;
-            capture::setup(app.handle())?;
-            // 本机测试通道只在开发构建中启动
-            if cfg!(debug_assertions) {
-                devbridge::start(app.handle());
-            }
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
+macro_rules! app_invoke_handler {
+    ($($extra:path),* $(,)?) => {
+        tauri::generate_handler![
             appearance::ui_glass,
             detail_window::ui_open_detail_window,
             viewer_window::ui_open_viewer_window,
@@ -256,26 +207,91 @@ pub fn run() {
             devbridge::dev_eval_result,
             workspace::ws_save_capture_shortcut,
             attention::today_attention,
-            tasks::task_list,
-            tasks::task_get,
-            tasks::task_create,
-            tasks::task_update_draft,
-            tasks::task_transition_status,
-            tasks::task_cancel,
-            tasks::task_delete,
-            tasks::workflow_templates,
-            tasks::provider_policies,
-            tasks::agent_profiles,
-            tasks::agent_profile_save,
-            tasks::agent_profile_delete,
-            tasks::task_approvals,
-            tasks::artifact_list,
-            tasks::object_links_for,
             worklog::ws_worklog,
             capture::capture_hide,
             capture::capture_clipboard,
             capture::clipboard_read_text,
-        ])
+            $($extra,)*
+        ]
+    };
+}
+
+pub fn run() {
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .register_asynchronous_uri_scheme_protocol("seevon", asset::handle)
+        .setup(|app| {
+            let base_paths = if std::env::var_os("SEEVON_HOME").is_some_and(|v| !v.is_empty())
+                || std::env::var("SEEVON_PROFILE")
+                    .ok()
+                    .map(|p| p.trim().to_string())
+                    .is_some_and(|p| !p.is_empty() && p != "default")
+            {
+                seevon_core::AppPaths::resolve(None)?
+            } else {
+                seevon_core::AppPaths {
+                    config_dir: app.path().app_config_dir()?,
+                    data_dir: app.path().app_data_dir()?,
+                    cache_dir: app.path().app_cache_dir()?,
+                }
+            };
+            // 开发版每次编译签名都会变，钥匙串会反复要求授权，因此统一由 Store::default_for 按构建模式与 Profile 选择后端
+            let store = Store::default_for(&base_paths.config_dir);
+            app.manage(state::AppState::load(
+                app.handle().clone(),
+                base_paths.config_dir,
+                base_paths.cache_dir,
+                base_paths.data_dir,
+                store,
+            )?);
+            app.manage(viewer_window::ViewerWindows::default());
+            appearance::setup(app.handle());
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    handle.state::<state::AppState>().start_ipc().await;
+                });
+            }
+            tauri::async_runtime::spawn(session::keep_alive_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(workspace::sync_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(jira_index::sync_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(wiki::sync_loop(app.handle().clone()));
+            tauri::async_runtime::spawn(attention::alert_loop(app.handle().clone()));
+            tray::setup(app.handle())?;
+            capture::setup(app.handle())?;
+            // 本机测试通道只在开发构建中启动
+            if cfg!(debug_assertions) {
+                devbridge::start(app.handle());
+            }
+            Ok(())
+        });
+
+    #[cfg(feature = "intelligence")]
+    let builder = builder.invoke_handler(app_invoke_handler![
+        tasks::task_list,
+        tasks::task_get,
+        tasks::task_create,
+        tasks::task_update_draft,
+        tasks::task_transition_status,
+        tasks::task_cancel,
+        tasks::task_delete,
+        tasks::workflow_templates,
+        tasks::provider_policies,
+        tasks::agent_profiles,
+        tasks::agent_profile_save,
+        tasks::agent_profile_delete,
+        tasks::task_approvals,
+        tasks::artifact_list,
+        tasks::object_links_for,
+    ]);
+    #[cfg(not(feature = "intelligence"))]
+    let builder = builder.invoke_handler(app_invoke_handler![]);
+
+    builder
         // 关闭主窗口只是隐藏，应用继续在后台同步、提醒；从托盘或程序坞图标重新打开，⌘Q 或托盘菜单“退出”才退出
         .on_window_event(|window, event| match (window.label(), event) {
             ("main", tauri::WindowEvent::CloseRequested { api, .. }) => {

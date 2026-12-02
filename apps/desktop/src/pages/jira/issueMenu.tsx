@@ -11,7 +11,7 @@ import { copyText } from "../../lib/clipboard";
 import { useTemplates, type JiraTemplate } from "../../lib/templates";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
-import { DelegateTaskDialog, type DelegateSeed } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate, type DelegateSeed } from "../../components/DelegateTaskGate";
 import { htmlToMarkdown } from "../workspace/editor/convert";
 import { addIssueTodo, createIssueNote } from "../workspace/issueActions";
 import { issueToPage } from "../workspace/kbImport";
@@ -154,7 +154,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
       },
       { label: "写笔记", icon: <NotepadText size={14} />, onSelect: guarded(async () => navigate({ page: "notes", docId: (await createIssueNote({ key, summary: await summary() })).id })) },
       { label: "沉淀到知识库", icon: <BookOpen size={14} />, onSelect: guarded(async () => navigate({ page: "kb", docId: (await issueToPage(key, jiraBase)).id })) },
-      {
+      __SEEVON_INTELLIGENCE__ && {
         label: "交给 Seevon 执行",
         icon: <Sparkles size={14} />,
         onSelect: guarded(async () => {
@@ -197,7 +197,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
           }}
         />
       )}
-      {delegating && <DelegateTaskDialog seed={delegating} onClose={() => setDelegating(null)} />}
+      {__SEEVON_INTELLIGENCE__ && delegating && <DelegateTaskGate seed={delegating} onClose={() => setDelegating(null)} />}
     </>
   );
 

@@ -23,10 +23,7 @@ export const PAGE_IDS: PageId[] = [
   "todos",
   "notes",
   "kb",
-  "tasks",
-  "workflows",
-  "agents",
-  "artifacts",
+  ...(__SEEVON_INTELLIGENCE__ ? (["tasks", "workflows", "agents", "artifacts"] as PageId[]) : []),
   "jira",
   "wiki",
   "gitlab",
@@ -84,13 +81,14 @@ function initialTarget(): NavTarget {
 export function NavProvider({ children, initial, onNavigate }: { children: ReactNode; initial?: NavTarget; onNavigate?: (target: NavTarget) => void }) {
   const [current, setCurrent] = useState<NavTarget>(() => initial ?? initialTarget());
   const navigate = useCallback((target: NavTarget) => {
+    const resolved = !__SEEVON_INTELLIGENCE__ && !PAGE_IDS.includes(target.page) ? { page: "home" as const } : target;
     if (onNavigate) {
-      onNavigate(target);
+      onNavigate(resolved);
       return;
     }
-    setCurrent(target);
+    setCurrent(resolved);
     try {
-      localStorage.setItem(STORAGE_KEY, target.page);
+      localStorage.setItem(STORAGE_KEY, resolved.page);
     } catch {
       // 本地存储不可用时仍可在当前窗口跳转。
     }

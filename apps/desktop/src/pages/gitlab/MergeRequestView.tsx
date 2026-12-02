@@ -17,7 +17,7 @@ import { formatTime } from "../../lib/format";
 import { gitlabMarkdown } from "../../lib/gitlabMarkdown";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
-import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { Backlinks } from "../workspace/Backlinks";
 import { DiffList, lineKeyOf, type DiffAnnotations } from "./DiffView";
 import { addMrTodo, buildMrDelegateSeed, createMrNote, mrMenu } from "./gitlabMenu";
@@ -280,7 +280,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
     mr.state === "opened" && { label: mr.draft ? "标记为就绪" : "标记为草稿", onSelect: toggleDraft },
     { label: "刷新", icon: <RefreshCw size={14} />, onSelect: refresh },
     "separator",
-    ...mrMenu(mr, navigate, { jira: isReady("jira"), standalone, onDelegate: () => setDelegating(true) }),
+    ...mrMenu(mr, navigate, { jira: isReady("jira"), standalone, onDelegate: __SEEVON_INTELLIGENCE__ ? () => setDelegating(true) : undefined }),
     mr.state === "opened" && "separator",
     mr.state === "opened" && { label: "关闭合并请求", icon: <GitPullRequestClosed size={14} />, danger: true, onSelect: () => setState("close") },
   ];
@@ -357,10 +357,12 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
             <NotepadText size={14} />
             写笔记
           </button>
-          <button className="btn" onClick={() => setDelegating(true)}>
-            <Sparkles size={14} />
-            交给 Seevon 执行
-          </button>
+          {__SEEVON_INTELLIGENCE__ && (
+            <button className="btn" onClick={() => setDelegating(true)}>
+              <Sparkles size={14} />
+              交给 Seevon 执行
+            </button>
+          )}
           {mr.state === "opened" && approvals?.userCanApprove && !approvals.userHasApproved && (
             <button className="btn" disabled={busy} onClick={() => approve(true)}>
               <ThumbsUp size={14} />
@@ -486,7 +488,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
           }}
         />
       )}
-      {delegating && <DelegateTaskDialog seed={buildMrDelegateSeed(mr)} onClose={() => setDelegating(false)} />}
+      {__SEEVON_INTELLIGENCE__ && delegating && <DelegateTaskGate seed={buildMrDelegateSeed(mr)} onClose={() => setDelegating(false)} />}
       {moreMenu.menu}
     </div>
   );

@@ -8,7 +8,7 @@
 // - 按住 ⌥ 右键仍显示系统菜单（调试时检查元素）。
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { openLink, routeUrl } from "../lib/links";
-import { DelegateTaskDialog } from "../pages/intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "./DelegateTaskGate";
 import { useIssueMenu, type IssueMenuOptions, type IssueTarget } from "../pages/jira/issueMenu";
 import { useWikiPageMenu, type WikiPageMenuOptions, type WikiPageTarget } from "../pages/wiki/pageMenu";
 import { useNav } from "../state/nav";
@@ -92,12 +92,14 @@ export function MenuHost({ children }: { children: ReactNode }) {
               jira: isReady("jira") ? (text) => navigate({ page: "jira", jql: `text ~ "${text.replace(/["\\]/g, " ")}" ORDER BY updated DESC` }) : null,
               wiki: isReady("confluence") ? (text) => navigate({ page: "wiki", wikiSearch: text }) : null,
             },
-            delegate: (text, el) => {
-              const ev = new CustomEvent(DELEGATE_SELECTION_EVENT, { detail: text, bubbles: true, cancelable: true });
-              if (el.dispatchEvent(ev)) {
-                setDelegatingText(text);
-              }
-            },
+            delegate: __SEEVON_INTELLIGENCE__
+              ? (text, el) => {
+                  const ev = new CustomEvent(DELEGATE_SELECTION_EVENT, { detail: text, bubbles: true, cancelable: true });
+                  if (el.dispatchEvent(ev)) {
+                    setDelegatingText(text);
+                  }
+                }
+              : undefined,
           })
         : [];
       services.open(e, compose(specific, (e as WithSections)[SECTIONS] ?? []));
@@ -111,8 +113,8 @@ export function MenuHost({ children }: { children: ReactNode }) {
       {children}
       {menu.menu}
       {issueMenu.dialogs}
-      {delegatingText !== null && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegatingText !== null && (
+        <DelegateTaskGate
           seed={{
             title: delegatingText.split("\n")[0].trim().slice(0, 120),
             objective: delegatingText,

@@ -10,7 +10,7 @@ import { copyText } from "../../lib/clipboard";
 import { issueKeysIn } from "../../lib/gitlabMarkdown";
 import { workspaceChanged } from "../../lib/workspace";
 import type { NavTarget } from "../../state/nav";
-import type { DelegateSeed } from "../intelligence/DelegateTaskDialog";
+import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { mrProjectPath, mrRefKeyOf } from "./MergeRequestView";
 
 /** 为 GitLab 合并请求添加一条关联待办。 */
@@ -100,11 +100,12 @@ export function mrMenu(
         navigate({ page: "notes", docId: doc.id });
       }),
     },
-    options.onDelegate && {
-      label: "交给 Seevon 执行",
-      icon: <Sparkles size={14} />,
-      onSelect: () => options.onDelegate!(mr),
-    },
+    __SEEVON_INTELLIGENCE__ &&
+      options.onDelegate && {
+        label: "交给 Seevon 执行",
+        icon: <Sparkles size={14} />,
+        onSelect: () => options.onDelegate!(mr),
+      },
     "separator",
     browser(mr.webUrl),
   ];

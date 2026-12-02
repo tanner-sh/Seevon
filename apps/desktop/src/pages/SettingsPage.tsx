@@ -5,7 +5,7 @@ import { useSettings } from "../state/settings";
 import { WorkspaceSettingsCard } from "./workspace/WorkspaceSettingsCard";
 import { JiraToolsSettingsCard } from "./jira/JiraToolsSettingsCard";
 import { WikiToolsSettingsCard } from "./wiki/WikiToolsSettingsCard";
-import { CliMcpSettingsCard } from "./intelligence/CliMcpSettingsCard";
+import { CliMcpSettingsCard } from "./settings/CliMcpSettingsCard";
 import { ErrorBox } from "../components/common";
 
 type TestState =

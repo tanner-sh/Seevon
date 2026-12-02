@@ -7,13 +7,18 @@ import { useNav, type NavTarget } from "../../state/nav";
 
 /** 打开本地工作对象（待办、笔记、知识库页面、自主任务）的跳转目标。 */
 export function backlinkTarget(link: Pick<Backlink, "itemType" | "id" | "kind">): NavTarget {
-  if (link.itemType === "task" || link.kind === "task") return { page: "tasks", taskId: link.id };
+  if (__SEEVON_INTELLIGENCE__ && (link.itemType === "task" || link.kind === "task")) return { page: "tasks", taskId: link.id };
   if (link.itemType === "todo") return { page: "todos", todoId: link.id };
   return { page: link.kind === "page" ? "kb" : "notes", docId: link.id };
 }
 
 const ICONS = { todo: CheckSquare, note: NotepadText, page: BookOpen, task: Sparkles } as const;
-const KIND_LABEL = { todo: "待办", note: "笔记", page: "知识库", task: "自主任务" } as const;
+const KIND_LABEL: Record<Backlink["kind"], string> = {
+  todo: "待办",
+  note: "笔记",
+  page: "知识库",
+  task: __SEEVON_INTELLIGENCE__ ? "自主任务" : "",
+};
 
 export function Backlinks(props: {
   system: string;
@@ -32,17 +37,18 @@ export function Backlinks(props: {
 
   const load = useCallback(() => {
     const id = ++requestId.current;
-    const apply = (links: Backlink[]) => {
+    const apply = (raw: Backlink[]) => {
+      const links = __SEEVON_INTELLIGENCE__ ? raw : raw.filter((l) => l.kind !== "task" && l.itemType !== "task");
       if (id === requestId.current) setLoaded({ key, links });
     };
     api.wsBacklinks(props.system, props.itemKey).then(apply, () => apply([]));
   }, [key, props.system, props.itemKey]);
   useEffect(() => {
     load();
-    const unsubscribe = api.subscribe(TASKS_EVENT, load);
+    const unsubscribe = __SEEVON_INTELLIGENCE__ ? api.subscribe(TASKS_EVENT, load) : undefined;
     return () => {
       requestId.current++;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, [load]);
   useWorkspaceRefresh(load);
@@ -78,7 +84,7 @@ export function Backlinks(props: {
           })}
         </ul>
       ) : (
-        <p className="muted small">还没有待办、文档或自主任务引用它</p>
+        <p className="muted small">{__SEEVON_INTELLIGENCE__ ? "还没有待办、文档或自主任务引用它" : "还没有待办或文档引用它"}</p>
       )}
     </section>
   );

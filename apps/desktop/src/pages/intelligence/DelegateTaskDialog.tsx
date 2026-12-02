@@ -6,22 +6,15 @@ import {
   errorMessage,
   type CreateTaskInput,
   type DeliverableKind,
-  type Task,
-  type TaskSource,
   type WorkflowTemplate,
 } from "../../api";
 import { ErrorBox, Modal } from "../../components/common";
+import type { DelegateSeed, DelegateTaskDialogProps } from "../../components/DelegateTaskGate";
 import { toast } from "../../components/Toast";
 import { useNav } from "../../state/nav";
 import { TASK_QUEUE_HINT } from "./taskPresentation";
 
-export interface DelegateSeed {
-  title?: string;
-  objective?: string;
-  source?: TaskSource;
-  workflowId?: string;
-  contextRefs?: string[];
-}
+export type { DelegateSeed };
 
 const DELIVERABLE_LABELS: Record<DeliverableKind, string> = {
   patch: "本地补丁 / 分支",
@@ -39,12 +32,7 @@ export function DelegateTaskDialog({
   draft,
   onClose,
   onSaved,
-}: {
-  seed?: DelegateSeed;
-  draft?: Task;
-  onClose: () => void;
-  onSaved?: (task: Task) => void;
-}) {
+}: DelegateTaskDialogProps) {
   const { navigate } = useNav();
   const id = useId();
   const objectiveInput = useRef<HTMLTextAreaElement>(null);

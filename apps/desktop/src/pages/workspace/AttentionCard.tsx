@@ -100,7 +100,7 @@ export function AttentionCard() {
     },
   ];
 
-  const items = view?.items ?? [];
+  const items = (view?.items ?? []).filter((item) => __SEEVON_INTELLIGENCE__ || item.source !== "task");
 
   // 没有需要关注的事项时不占卡片位置，由今天页页眉的状态标签提示（见 AttentionCalm）
   if (view && items.length === 0 && view.notes.length === 0 && !error) return null;
@@ -172,7 +172,8 @@ export function AttentionCard() {
 export function AttentionCalm() {
   const view = useAttention();
   const [loading, setLoading] = useState(false);
-  if (!view || view.items.length > 0 || view.notes.length > 0) return null;
+  const items = view ? view.items.filter((item) => __SEEVON_INTELLIGENCE__ || item.source !== "task") : [];
+  if (!view || items.length > 0 || view.notes.length > 0) return null;
   const refresh = async () => {
     setLoading(true);
     try {
@@ -189,7 +190,11 @@ export function AttentionCalm() {
       className="calm-pill"
       onClick={() => void refresh()}
       disabled={loading}
-      title="待审批或待澄清的自主任务、逾期待办和企业系统提醒会实时出现在这里。点击刷新"
+      title={
+        __SEEVON_INTELLIGENCE__
+          ? "待审批或待澄清的自主任务、逾期待办和企业系统提醒会实时出现在这里。点击刷新"
+          : "逾期待办和企业系统提醒会实时出现在这里。点击刷新"
+      }
     >
       {loading ? <RefreshCw size={12} className="spin" /> : <CheckCircle2 size={12} />}
       没有需要关注的事项

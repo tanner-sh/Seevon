@@ -5,7 +5,7 @@ import { refreshAttention } from "../../lib/attention";
 import { formatDay, today, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useContextMenu } from "../../components/ContextMenu";
-import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { gitlabRefTarget, todoMenu } from "./todoMenu";
 
 /** 首页的“今天”：到期（含逾期）的待办，可直接勾选；添加和安排在“待办”页（或 ⌘⇧N）。 */
@@ -54,7 +54,7 @@ export function TodayTodos() {
                     onSaved: () => {},
                     onDeleted: () => {},
                     navigate,
-                    onDelegate: setDelegating,
+                    onDelegate: __SEEVON_INTELLIGENCE__ ? setDelegating : undefined,
                   }),
                   t.id,
                 )
@@ -113,8 +113,8 @@ export function TodayTodos() {
           </li>
         )}
       </ul>
-      {delegating && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegating && (
+        <DelegateTaskGate
           seed={{
             title: delegating.title,
             objective: [delegating.title, delegating.notes].filter(Boolean).join("\n\n"),

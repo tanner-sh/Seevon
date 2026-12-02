@@ -5,7 +5,7 @@ import { ErrorBox, Skeleton } from "../../components/common";
 import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
-import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { Backlinks } from "./Backlinks";
 import { docInput } from "./docMenu";
 import { NoteEditor } from "./editor/NoteEditor";
@@ -163,7 +163,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
         />
         <div className="doc-actions">
           {actions?.(doc)}
-          {exists && (
+          {__SEEVON_INTELLIGENCE__ && exists && (
             <button className="btn subtle small-btn" title="交给 Seevon 执行" onClick={() => setDelegating(true)}>
               <Sparkles size={13} /> 交给 Seevon
             </button>
@@ -207,7 +207,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
         onChange={(content) => save({ content })}
         onOpenDoc={(id) => openDoc(id)}
         onOpenIssue={(key) => navigate({ page: "jira", issueKey: key })}
-        onDelegateSelection={(text) => setDelegatingSelection(text)}
+        onDelegateSelection={__SEEVON_INTELLIGENCE__ ? (text) => setDelegatingSelection(text) : undefined}
         onAttachFiles={async (files) => {
           try {
             const added = await uploadWorkspaceFiles(files);
@@ -246,8 +246,8 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
 
       {exists && <Backlinks system="doc" itemKey={doc.id} title="关联工作对象" hideEmpty />}
 
-      {delegating && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegating && (
+        <DelegateTaskGate
           seed={{
             title: doc.title || "未命名文档",
             objective: doc.content.trim() || doc.title || "",
@@ -257,8 +257,8 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
           onClose={() => setDelegating(false)}
         />
       )}
-      {delegatingSelection !== null && (
-        <DelegateTaskDialog
+      {__SEEVON_INTELLIGENCE__ && delegatingSelection !== null && (
+        <DelegateTaskGate
           seed={{
             title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || doc.title || "未命名文档",
             objective: delegatingSelection,
