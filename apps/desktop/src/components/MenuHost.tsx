@@ -6,14 +6,15 @@
 // - 页面区域可以用 `contributeMenu` 附加本区域的操作（例如 Wiki 页面、问题详情）。
 //   没有更具体的目标时这些操作直接列出，否则放在以区域命名的子菜单中；
 // - 按住 ⌥ 右键仍显示系统菜单（调试时检查元素）。
-import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { openLink, routeUrl } from "../lib/links";
+import { DelegateTaskDialog } from "../pages/intelligence/DelegateTaskDialog";
 import { useIssueMenu, type IssueMenuOptions, type IssueTarget } from "../pages/jira/issueMenu";
 import { useWikiPageMenu, type WikiPageMenuOptions, type WikiPageTarget } from "../pages/wiki/pageMenu";
 import { useNav } from "../state/nav";
 import { useSettings } from "../state/settings";
 import { useContextMenu, type MenuInput } from "./ContextMenu";
-import { targetItems } from "./menuTargets";
+import { DELEGATE_SELECTION_EVENT, targetItems } from "./menuTargets";
 
 // ---------- 区域附加的操作 ----------
 
@@ -60,6 +61,7 @@ export function MenuHost({ children }: { children: ReactNode }) {
   const wiki = useWikiPageMenu();
   const { baseUrl, isReady } = useSettings();
   const { navigate } = useNav();
+  const [delegatingText, setDelegatingText] = useState<string | null>(null);
 
   const services: MenuServices = {
     open: menu.open,
@@ -90,6 +92,12 @@ export function MenuHost({ children }: { children: ReactNode }) {
               jira: isReady("jira") ? (text) => navigate({ page: "jira", jql: `text ~ "${text.replace(/["\\]/g, " ")}" ORDER BY updated DESC` }) : null,
               wiki: isReady("confluence") ? (text) => navigate({ page: "wiki", wikiSearch: text }) : null,
             },
+            delegate: (text, el) => {
+              const ev = new CustomEvent(DELEGATE_SELECTION_EVENT, { detail: text, bubbles: true, cancelable: true });
+              if (el.dispatchEvent(ev)) {
+                setDelegatingText(text);
+              }
+            },
           })
         : [];
       services.open(e, compose(specific, (e as WithSections)[SECTIONS] ?? []));
@@ -103,6 +111,15 @@ export function MenuHost({ children }: { children: ReactNode }) {
       {children}
       {menu.menu}
       {issueMenu.dialogs}
+      {delegatingText !== null && (
+        <DelegateTaskDialog
+          seed={{
+            title: delegatingText.split("\n")[0].trim().slice(0, 120),
+            objective: delegatingText,
+          }}
+          onClose={() => setDelegatingText(null)}
+        />
+      )}
     </MenuContext.Provider>
   );
 }

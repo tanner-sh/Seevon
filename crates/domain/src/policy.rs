@@ -14,6 +14,16 @@ pub enum ProviderType {
 }
 
 impl ProviderType {
+    pub const ALL: [ProviderType; 7] = [
+        Self::CodexCli,
+        Self::ClaudeCode,
+        Self::AcpGeneric,
+        Self::OpenCode,
+        Self::GeminiCli,
+        Self::Antigravity,
+        Self::Custom,
+    ];
+
     pub fn display_name(self) -> &'static str {
         match self {
             Self::CodexCli => "Codex CLI",
@@ -62,6 +72,8 @@ pub struct ProviderCompliancePolicy {
     pub policy_version: u32,
     pub terms_url: String,
     pub review_status: String,
+    #[serde(default)]
+    pub reviewed_on: String,
     pub expires_at: Option<i64>,
     pub scopes: Vec<ComplianceScope>,
     pub allow_token_extraction: bool,
@@ -88,7 +100,7 @@ impl ProviderCompliancePolicy {
     }
 }
 
-/// 内置保守合规基线策略（PRD D-09 / §8.1 / §8.2）。
+/// 内置合规基线策略（PRD D-09 / §8.1 / §8.2，复核日期 2026-12-01）。
 pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
     vec![
         ProviderCompliancePolicy {
@@ -96,6 +108,7 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
             policy_version: 1,
             terms_url: "https://developers.openai.com/codex/".into(),
             review_status: "verified_official_api_conditional".into(),
+            reviewed_on: "2026-12-01".into(),
             expires_at: None,
             scopes: vec![
                 ComplianceScope {
@@ -124,6 +137,7 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
             policy_version: 1,
             terms_url: "https://code.claude.com/docs/".into(),
             review_status: "verified_official_api_conditional".into(),
+            reviewed_on: "2026-12-01".into(),
             expires_at: None,
             scopes: vec![
                 ComplianceScope {
@@ -152,12 +166,18 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
             policy_version: 1,
             terms_url: "https://agentclientprotocol.com/".into(),
             review_status: "pending_provider_verification".into(),
+            reviewed_on: "2026-12-01".into(),
             expires_at: None,
             scopes: vec![
                 ComplianceScope {
                     auth_kind: AuthKind::OfficialApiKey,
                     automated_orchestration: PolicyDecision::Conditional,
                     reason: "标准 ACP JSON-RPC 适配，需按具体底层 Provider 核验条款".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::EnterpriseCredentials,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "需确认底层 Provider 的企业授权与数据边界".into(),
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
@@ -171,26 +191,114 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
             fail_on_unknown_auth: true,
         },
         ProviderCompliancePolicy {
-            provider: ProviderType::Antigravity,
+            provider: ProviderType::OpenCode,
             policy_version: 1,
-            terms_url: "https://antigravity.google/terms".into(),
-            review_status: "pending_vendor_verification".into(),
+            terms_url: "https://opencode.ai/".into(),
+            review_status: "verified_official_api_conditional".into(),
+            reviewed_on: "2026-12-01".into(),
             expires_at: None,
             scopes: vec![
                 ComplianceScope {
-                    auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "Antigravity 个人订阅自动编排默认禁用（含未获明确授权的 ACP 场景）".into(),
-                },
-                ComplianceScope {
                     auth_kind: AuthKind::OfficialApiKey,
                     automated_orchestration: PolicyDecision::Conditional,
-                    reason: "仅在确认官方接口、条款与商业授权后条件开放".into(),
+                    reason: "通过官方 ACP 或结构化 CLI 配合合规 API Key 条件允许".into(),
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::EnterpriseCredentials,
                     automated_orchestration: PolicyDecision::Conditional,
-                    reason: "仅限经企业授权的官方凭据场景".into(),
+                    reason: "需确认企业模型网关与数据出境策略".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::ConsumerOauth,
+                    automated_orchestration: PolicyDecision::Deny,
+                    reason: "第三方个人订阅登录默认不开放后台自动编排".into(),
+                },
+            ],
+            allow_token_extraction: false,
+            allow_account_rotation: false,
+            allow_shared_credentials: false,
+            fail_on_unknown_auth: true,
+        },
+        ProviderCompliancePolicy {
+            provider: ProviderType::GeminiCli,
+            policy_version: 1,
+            terms_url: "https://github.com/google-gemini/gemini-cli".into(),
+            review_status: "verified_official_api_conditional".into(),
+            reviewed_on: "2026-12-01".into(),
+            expires_at: None,
+            scopes: vec![
+                ComplianceScope {
+                    auth_kind: AuthKind::OfficialApiKey,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "通过官方 ACP 或结构化 CLI 配合合规 Gemini API Key 条件允许".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::EnterpriseCredentials,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "通过 Vertex AI / 企业凭据并满足组织策略时条件允许".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::ConsumerOauth,
+                    automated_orchestration: PolicyDecision::Deny,
+                    reason: "个人账号登录需按安装版本与条款核验，默认不开放后台自动编排".into(),
+                },
+            ],
+            allow_token_extraction: false,
+            allow_account_rotation: false,
+            allow_shared_credentials: false,
+            fail_on_unknown_auth: true,
+        },
+        ProviderCompliancePolicy {
+            provider: ProviderType::Antigravity,
+            policy_version: 2,
+            terms_url: "https://antigravity.google/terms".into(),
+            review_status: "verified_for_official_acp".into(),
+            reviewed_on: "2026-12-01".into(),
+            expires_at: None,
+            scopes: vec![
+                ComplianceScope {
+                    auth_kind: AuthKind::ConsumerOauth,
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 ACP 调用用户已登录的原版 CLI，按该账户适用套餐执行".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::OfficialApiKey,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "按所选官方接口、适用条款与商业授权评估后条件允许".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::EnterpriseCredentials,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "按企业管理员接受的条款与组织授权条件允许".into(),
+                },
+            ],
+            allow_token_extraction: false,
+            allow_account_rotation: false,
+            allow_shared_credentials: false,
+            fail_on_unknown_auth: true,
+        },
+        ProviderCompliancePolicy {
+            provider: ProviderType::Custom,
+            policy_version: 1,
+            terms_url: String::new(),
+            review_status: "pending_provider_verification".into(),
+            reviewed_on: "2026-12-01".into(),
+            expires_at: None,
+            scopes: vec![
+                ComplianceScope {
+                    auth_kind: AuthKind::OfficialApiKey,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "自定义适配器需确认目标工具条款与数据流向后条件允许".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::EnterpriseCredentials,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "需确认企业内部部署或供应商书面授权".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::ConsumerOauth,
+                    automated_orchestration: PolicyDecision::Deny,
+                    reason: "自定义适配器默认禁止使用个人订阅凭据自动编排".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -206,15 +314,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn enforces_conservative_compliance_baseline() {
+    fn enforces_prd_d09_and_covers_all_provider_variants() {
         let policies = default_provider_policies();
+        for variant in ProviderType::ALL {
+            let p = policies
+                .iter()
+                .find(|p| p.provider == variant)
+                .unwrap_or_else(|| panic!("missing default policy for {variant:?}"));
+            assert!(!p.allow_token_extraction);
+            assert!(!p.allow_account_rotation);
+            assert!(!p.allow_shared_credentials);
+            assert!(p.fail_on_unknown_auth);
+            assert_eq!(p.evaluate(AuthKind::Unknown, 1_000).0, PolicyDecision::Deny);
+        }
+
         let ag = policies.iter().find(|p| p.provider == ProviderType::Antigravity).unwrap();
-        assert_eq!(ag.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Deny);
-        assert_eq!(ag.evaluate(AuthKind::Unknown, 1_000).0, PolicyDecision::Deny);
+        assert_eq!(ag.policy_version, 2);
+        assert_eq!(ag.review_status, "verified_for_official_acp");
+        assert_eq!(ag.reviewed_on, "2026-12-01");
+        assert_eq!(ag.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Allow);
         assert_eq!(ag.evaluate(AuthKind::OfficialApiKey, 1_000).0, PolicyDecision::Conditional);
-        assert!(!ag.allow_token_extraction);
-        assert!(!ag.allow_account_rotation);
-        assert!(!ag.allow_shared_credentials);
+        assert_eq!(ag.evaluate(AuthKind::EnterpriseCredentials, 1_000).0, PolicyDecision::Conditional);
+
+        // 其他 Provider 的个人订阅仍保持默认拒绝
+        for variant in [
+            ProviderType::CodexCli,
+            ProviderType::ClaudeCode,
+            ProviderType::AcpGeneric,
+            ProviderType::OpenCode,
+            ProviderType::GeminiCli,
+            ProviderType::Custom,
+        ] {
+            let p = policies.iter().find(|p| p.provider == variant).unwrap();
+            assert_eq!(p.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Deny);
+        }
     }
 
     #[test]

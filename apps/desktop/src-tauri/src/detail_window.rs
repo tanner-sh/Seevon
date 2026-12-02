@@ -11,7 +11,7 @@ const LOCATION_EVENT: &str = "detail-window-location";
 const NAVIGATE_MAIN_EVENT: &str = "navigate-main";
 static OPEN_LOCK: Mutex<()> = Mutex::const_new(());
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "kebab-case",
@@ -23,13 +23,18 @@ pub enum DetailTarget {
     },
     Wiki {
         id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
     GitlabProject {
         project_id: u64,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         git_ref: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_kind: Option<String>,
     },
     GitlabMr {
         project_id: u64,
@@ -89,16 +94,16 @@ impl DetailTarget {
     }
 
     fn has_location(&self) -> bool {
-        matches!(
-            self,
-            Self::Wiki {
-                anchor: Some(_),
+        match self {
+            Self::Wiki { anchor, .. } => anchor.is_some(),
+            Self::GitlabProject {
+                git_ref,
+                git_path,
+                git_kind,
                 ..
-            } | Self::GitlabProject {
-                git_ref: Some(_),
-                ..
-            }
-        )
+            } => git_ref.is_some() || git_path.is_some() || git_kind.is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -192,4 +197,34 @@ pub fn ui_navigate_main(app: AppHandle, target: serde_json::Value) -> Result<(),
         .map_err(|err| err.to_string())?;
     crate::tray::show_main(&app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitlab_project_detail_target_preserves_deep_link_path_and_kind() {
+        let parsed: DetailTarget = serde_json::from_value(serde_json::json!({
+            "kind": "gitlab-project",
+            "projectId": 42,
+            "gitRef": "main",
+            "gitPath": "crates/core/src/lib.rs",
+            "gitKind": "blob"
+        }))
+        .unwrap();
+        assert!(parsed.has_location());
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["projectId"], 42);
+        assert_eq!(serialized["gitRef"], "main");
+        assert_eq!(serialized["gitPath"], "crates/core/src/lib.rs");
+        assert_eq!(serialized["gitKind"], "blob");
+
+        let minimal: DetailTarget = serde_json::from_value(serde_json::json!({
+            "kind": "gitlab-project",
+            "projectId": 42
+        }))
+        .unwrap();
+        assert!(!minimal.has_location());
+    }
 }

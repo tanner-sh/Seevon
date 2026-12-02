@@ -20,8 +20,8 @@ use tokio::fs;
 use uuid::Uuid;
 
 use crate::context::{
-    AppContext, CachedWikiEdit, WIKI_INDEX_EVENT, WIKI_PAGE_CHANGED_EVENT, WORKSPACE_SYNCED_EVENT,
-    WikiSyncState,
+    ATTENTION_EVENT, AppContext, CachedWikiEdit, WIKI_INDEX_EVENT, WIKI_PAGE_CHANGED_EVENT,
+    WORKSPACE_SYNCED_EVENT, WikiSyncState,
 };
 use crate::jira_ops;
 
@@ -191,6 +191,7 @@ pub async fn wiki_set_task(ctx: &AppContext, page: &str, task: &str, done: bool)
         .await?;
     if changed {
         ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+        ctx.emit_empty(ATTENTION_EVENT);
     }
     Ok(())
 }
@@ -451,6 +452,54 @@ pub struct AgentCommitResult {
     pub url: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiConflictDiff {
+    pub remote_version: u64,
+    pub remote_title: String,
+    pub remote_updated_by: String,
+    pub remote_updated_when: String,
+    pub diff: String,
+}
+
+fn storage_diff(old_storage: &str, new_storage: &str) -> String {
+    let d = diff::unified(old_storage, new_storage);
+    if d.is_empty() && normalize_entities(old_storage) != normalize_entities(new_storage) {
+        diff::text_diff(old_storage, new_storage)
+    } else {
+        d
+    }
+}
+
+fn truncate_conflict_diff(s: &str, max_chars: usize) -> String {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => format!("{}…", &s[..idx]),
+        None => s.to_string(),
+    }
+}
+
+fn build_wiki_conflict_error(
+    base_version: u64,
+    remote: &seevon_confluence::Page,
+    local_storage: &str,
+) -> Error {
+    let summary = truncate_conflict_diff(storage_diff(&remote.storage, local_storage).trim(), 1200);
+    let by = if remote.modified_by.trim().is_empty() {
+        "其他协作者"
+    } else {
+        remote.modified_by.trim()
+    };
+    let diff_part = if summary.is_empty() {
+        "（正文内容与远端最新版本一致）".to_string()
+    } else {
+        format!("\n冲突差异摘要（远端 v{} vs 本地草稿）：\n{}", remote.version, summary)
+    };
+    Error::Conflict(format!(
+        "远端页面版本冲突：远端最新版本为 v{}（由 {} 更新），本地编辑基准为 v{}。请刷新或重新准备编辑会话后再提交。{}",
+        remote.version, by, base_version, diff_part
+    ))
+}
+
 const WIKI_EDIT_TTL_MS: i64 = 2 * 3600 * 1000;
 
 fn wiki_edit_sessions_dir(ctx: &AppContext) -> PathBuf {
@@ -584,6 +633,65 @@ pub async fn wiki_agent_prepare_edit(ctx: &AppContext, page: &str) -> Result<Age
     })
 }
 
+fn render_agent_preview_storage(input: &str, fragments: &[String]) -> Result<String> {
+    let trimmed = input.trim_start();
+    let looks_like_xhtml = input.contains("data-sv")
+        || (trimmed.starts_with('<') && !trimmed.starts_with("<!--seevon:"));
+    if looks_like_xhtml {
+        return edit::from_editable_preserving_all(input, fragments);
+    }
+    let (converted, _) = markdown_to_storage(input);
+    let (cleaned, _) = seevon_document::strip_ws_asset_placeholders(&converted);
+    let unescaped = cleaned
+        .replace("<p>&lt;!--seevon:", "<!--seevon:")
+        .replace("--&gt;</p>", "-->")
+        .replace("&lt;!--seevon:", "<!--seevon:")
+        .replace("--&gt;", "-->");
+    edit::from_editable_preserving_all(&unescaped, fragments)
+}
+
+/// 面向 Agent / CLI 的只读编辑预览：复用 `wiki_edit_tokens` 缓存会话生成新 XHTML Storage 与段落统一 Diff，不向 Confluence 发起保存写请求。
+pub async fn agent_preview_edit(
+    ctx: &AppContext,
+    edit_token: &str,
+    markdown: &str,
+) -> Result<AgentCommitResult> {
+    let cached = load_wiki_edit_session(ctx, edit_token)?;
+    let storage = render_agent_preview_storage(markdown, &cached.fragments)?;
+    let confluence = ctx.confluence()?;
+    let current = confluence.page(&cached.page_id).await?;
+    let diff_text = storage_diff(&current.storage, &storage);
+    let changed = normalize_entities(&current.storage) != normalize_entities(&storage);
+    let url = confluence.page_url(&cached.page_id);
+    Ok(AgentCommitResult {
+        dry_run: true,
+        changed,
+        diff: diff_text,
+        new_version: None,
+        url,
+    })
+}
+
+/// 拉取远端最新 Wiki 页面，将用户本地草稿重建为 Storage 后与远端最新 Storage 做段落/文本冲突差异对比。
+pub async fn wiki_conflict_diff(
+    ctx: &AppContext,
+    page_id: &str,
+    draft_html: &str,
+    draft_fragments: &[String],
+) -> Result<WikiConflictDiff> {
+    let id = resolve_page_id(ctx, page_id).await?;
+    let draft_storage = edit::from_editable(draft_html, draft_fragments)?;
+    let remote = ctx.confluence()?.page(&id).await?;
+    let diff_text = storage_diff(&remote.storage, &draft_storage);
+    Ok(WikiConflictDiff {
+        remote_version: remote.version,
+        remote_title: remote.title,
+        remote_updated_by: remote.modified_by,
+        remote_updated_when: remote.modified_at,
+        diff: diff_text,
+    })
+}
+
 /// 面向 Agent / CLI 的第二步：凭 `edit_token` 还原字节级无损 Storage，支持跨进程 `dry_run` 预览与乐观锁提交。
 pub async fn wiki_agent_commit_edit(
     ctx: &AppContext,
@@ -598,7 +706,7 @@ pub async fn wiki_agent_commit_edit(
     let storage = edit::from_editable_preserving_all(editable_xhtml, &cached.fragments)?;
     let confluence = ctx.confluence()?;
     let current = confluence.page(&cached.page_id).await?;
-    let diff_text = diff::unified(&current.storage, &storage);
+    let diff_text = storage_diff(&current.storage, &storage);
     let changed = normalize_entities(&current.storage) != normalize_entities(&storage);
     let url = confluence.page_url(&cached.page_id);
     if dry_run {
@@ -610,6 +718,9 @@ pub async fn wiki_agent_commit_edit(
             url,
         });
     }
+    if current.version != cached.base_version {
+        return Err(build_wiki_conflict_error(cached.base_version, &current, &storage));
+    }
     let final_title = title
         .map(str::trim)
         .filter(|t| !t.is_empty())
@@ -617,7 +728,7 @@ pub async fn wiki_agent_commit_edit(
     if final_title.trim().is_empty() {
         return Err(Error::Other("页面标题不能为空".into()));
     }
-    let version = confluence
+    let version = match confluence
         .save_page(
             &cached.page_id,
             final_title.trim(),
@@ -626,7 +737,17 @@ pub async fn wiki_agent_commit_edit(
             minor_edit,
             message.trim(),
         )
-        .await?;
+        .await
+    {
+        Ok(ver) => ver,
+        Err(Error::Conflict(raw_msg)) => {
+            if let Ok(latest) = confluence.page(&cached.page_id).await {
+                return Err(build_wiki_conflict_error(cached.base_version, &latest, &storage));
+            }
+            return Err(Error::Conflict(raw_msg));
+        }
+        Err(other) => return Err(other),
+    };
     ctx.emit(WIKI_PAGE_CHANGED_EVENT, &cached.page_id);
     wake_wiki_index(ctx);
     let _ = remove_wiki_edit_session(ctx, edit_token);
@@ -925,11 +1046,43 @@ pub async fn refresh_wiki_task_todos(ctx: &AppContext) -> Result<()> {
     let report = ctx.run_ws(move |ws| ws.sync_wiki_todos(&items)).await?;
     if report.added + report.completed + report.reopened > 0 {
         ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+        ctx.emit_empty(ATTENTION_EVENT);
     }
     Ok(())
 }
 
 // ---------- 知识库 ↔ Jira / Wiki 沉淀与发布互通 ----------
+
+/// 将知识库 Markdown 转为 Confluence Storage：
+/// - 若传入已存在的 `page_id`，自动将引用的 `ws://asset/<id>` 本地图片作为附件上传并替换为真实文件名；
+/// - 若 `page_id` 为 `None`（新建页面预填阶段），调用 `seevon_document::strip_ws_asset_placeholders` 干净剥离未上传的 `ws-asset:<id>` 标签并返回剥离数量。
+pub async fn clean_or_upload_kb_storage(
+    ctx: &AppContext,
+    markdown: &str,
+    page_id: Option<&str>,
+) -> Result<(String, usize)> {
+    let (mut storage, assets) = markdown_to_storage(markdown);
+    let Some(raw_page_id) = page_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(seevon_document::strip_ws_asset_placeholders(&storage));
+    };
+    if !assets.is_empty() {
+        let resolved_id = resolve_page_id(ctx, raw_page_id).await?;
+        let confluence = ctx.confluence_transfer()?;
+        let mut existing: HashSet<String> =
+            confluence.attachment_names(&resolved_id).await?.into_iter().collect();
+        for id in assets {
+            let lookup = id.clone();
+            if let Some((mime, data)) = ctx.run_ws(move |ws| ws.asset(&lookup)).await? {
+                let filename = asset_filename(&id, &mime);
+                if existing.insert(filename.clone()) {
+                    confluence.attach(&resolved_id, &filename, &mime, data).await?;
+                }
+                storage = storage.replace(&format!("ws-asset:{id}"), &filename);
+            }
+        }
+    }
+    Ok(seevon_document::strip_ws_asset_placeholders(&storage))
+}
 
 pub async fn ws_wiki_page(ctx: &AppContext, page: &str) -> Result<PageView> {
     let id = parse_page_id(page).ok_or_else(|| Error::Other("无法识别的页面地址".into()))?;
@@ -1212,6 +1365,7 @@ pub async fn clip_jira_to_kb(
         source_key: Some(issue.summary.key),
         source_url: Some(url),
         published_url: None,
+        attachments: None,
     };
     let doc = ctx.run_ws(move |ws| ws.save_doc(input)).await?;
     ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
@@ -1254,6 +1408,7 @@ pub async fn clip_wiki_to_kb(
             source_key: Some(view.id),
             source_url: Some(source_url),
             published_url: old.published_url,
+            attachments: Some(old.attachments),
         }
     } else {
         DocInput {
@@ -1268,6 +1423,7 @@ pub async fn clip_wiki_to_kb(
             source_key: Some(view.id),
             source_url: Some(source_url),
             published_url: None,
+            attachments: None,
         }
     };
     let doc = ctx.run_ws(move |ws| ws.save_doc(input)).await?;
@@ -1633,5 +1789,87 @@ mod tests {
             "https://intranet.example.com/wiki/pages/viewpage.action?pageId=100&pageVersion=1",
             "https://intranet.example.com/wiki"
         ));
+    }
+
+    #[tokio::test]
+    async fn preview_edit_conflict_diff_and_kb_asset_storage_helpers_work() {
+        let state = Arc::new(Mutex::new(MockWikiState::default()));
+        state
+            .lock()
+            .unwrap()
+            .pages
+            .insert("77".into(), ("服务手册".into(), 2, "<p>原始段落</p><p>保持不变</p>".into()));
+        let base = spawn_mock_confluence(state.clone()).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = open_ctx_with_wiki(paths, &base);
+
+        // 1. agent_preview_edit：纯只读预览，不写入远端也不消耗 edit_token
+        let prepared = wiki_agent_prepare_edit(&ctx, "77").await.unwrap();
+        let preview = agent_preview_edit(&ctx, &prepared.edit_token, "# 服务手册\n\n更新段落\n\n保持不变")
+            .await
+            .unwrap();
+        assert!(preview.dry_run);
+        assert!(preview.changed);
+        assert!(preview.diff.contains("-原始段落"));
+        assert!(preview.diff.contains("+更新段落"));
+        assert_eq!(state.lock().unwrap().pages.get("77").unwrap().1, 2);
+
+        // 2. 模拟远端被他人并发更新到 v5：wiki_conflict_diff 与 wiki_agent_commit_edit 错误均包含最新版本号与差异摘要
+        state
+            .lock()
+            .unwrap()
+            .pages
+            .insert("77".into(), ("服务手册".into(), 5, "<p>远端新段落</p><p>保持不变</p>".into()));
+
+        let cdiff = wiki_conflict_diff(&ctx, "77", "<p>我的本地草稿</p><p>保持不变</p>", &[])
+            .await
+            .unwrap();
+        assert_eq!(cdiff.remote_version, 5);
+        assert_eq!(cdiff.remote_title, "服务手册");
+        assert!(cdiff.diff.contains("-远端新段落"));
+        assert!(cdiff.diff.contains("+我的本地草稿"));
+
+        let edited_xhtml = prepared.editable_xhtml.replacen("原始段落", "Agent草稿段落", 1);
+        let conflict_err = wiki_agent_commit_edit(
+            &ctx,
+            &prepared.edit_token,
+            None,
+            &edited_xhtml,
+            false,
+            "尝试提交",
+            false,
+        )
+        .await
+        .unwrap_err();
+        let err_msg = conflict_err.to_string();
+        assert!(matches!(conflict_err, Error::Conflict(_)));
+        assert!(err_msg.contains("v5"), "错误信息应包含远端版本号：{err_msg}");
+        assert!(err_msg.contains("Agent草稿段落"), "错误信息应包含冲突差异摘要：{err_msg}");
+
+        // 3. clean_or_upload_kb_storage：page_id=None 时剥离未上传占位；有 page_id 时上传本地资产并替换为真实文件名
+        let asset = ctx.workspace.save_asset("image/png", b"img-bytes").unwrap();
+        let kb_md = format!("说明文字\n\n![架构图](ws://asset/{})\n\n尾部", asset.id);
+
+        let (prefill_storage, stripped) = clean_or_upload_kb_storage(&ctx, &kb_md, None).await.unwrap();
+        assert_eq!(stripped, 1);
+        assert!(!prefill_storage.contains("ws-asset:"));
+
+        let (uploaded_storage, stripped_with_page) =
+            clean_or_upload_kb_storage(&ctx, &kb_md, Some("77")).await.unwrap();
+        assert_eq!(stripped_with_page, 0);
+        let expected_file = format!("{}.png", asset.id);
+        assert!(uploaded_storage.contains(&expected_file));
+        assert!(!uploaded_storage.contains("ws-asset:"));
+        assert!(
+            state
+                .lock()
+                .unwrap()
+                .attachments
+                .get("77")
+                .unwrap()
+                .contains(&expected_file)
+        );
     }
 }

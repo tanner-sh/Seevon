@@ -8,6 +8,16 @@ use crate::{Error, Result};
 
 pub const APP_IDENTIFIER: &str = "com.seevon.desktop";
 
+/// 解析根配置目录（不带命名 Profile 子目录）：优先读取 `SEEVON_HOME`，否则使用操作系统标准配置目录下的 `com.seevon.desktop`。
+pub fn config_dir() -> Result<PathBuf> {
+    if let Some(home) = std::env::var_os("SEEVON_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(home));
+    }
+    Ok(dirs::config_dir()
+        .ok_or_else(|| Error::Other("无法解析系统配置目录".into()))?
+        .join(APP_IDENTIFIER))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppPaths {
     pub config_dir: PathBuf,

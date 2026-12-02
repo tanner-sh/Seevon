@@ -1,13 +1,14 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import DOMPurify from "dompurify";
-import { Bold, Code, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered, Minus, Paperclip, Pilcrow, Quote, Redo2, Save, Strikethrough, Table, Underline, Undo2, Upload, X } from "lucide-react";
-import { api, errorMessage, type Attachment, type WikiDraftAttachment, type WikiEditSession, type WikiSavePreview } from "../../api";
+import { AlertTriangle, Bold, Code, Copy, GitCompare, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered, Minus, Paperclip, Pilcrow, Quote, Redo2, RefreshCw, Save, Strikethrough, Table, Underline, Undo2, Upload, X } from "lucide-react";
+import { api, errorMessage, type Attachment, type WikiConflictDiff, type WikiDraftAttachment, type WikiEditSession, type WikiSavePreview } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { DetailWindowContext } from "../../components/DetailWindowActions";
 import { FILE_DROP_EVENT } from "../../components/FileDropLayer";
 import { toast } from "../../components/Toast";
 import { assetUrl } from "../../lib/asset";
-import { formatSize } from "../../lib/format";
+import { copyText } from "../../lib/clipboard";
+import { formatSize, formatTime } from "../../lib/format";
 import { fetchIssues } from "../../lib/wiki";
 import { usePageActive } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -21,6 +22,7 @@ type SerializedPage = ReturnType<typeof serializeWikiEditor>;
 interface Draft {
   title: string;
   html: string;
+  xhtml?: string;
   /** 草稿基于的页面版本 */
   version: number;
   savedAt: number;
@@ -31,6 +33,47 @@ interface Draft {
 
 const DRAFT_PREFIX = "seevon.wiki.draft.";
 const FORMAT_KEYS: Record<string, string> = { b: "bold", i: "italic", u: "underline" };
+const WIKI_SANITIZE_ATTRS = [
+  "contenteditable",
+  "data-sv",
+  "data-sv-open",
+  "data-sv-close",
+  "data-sv-attachment",
+  "data-sv-url",
+  "data-sv-user",
+  "data-jira-key",
+  "data-wiki-file",
+  "data-wiki-draft",
+  "data-wiki-download",
+];
+
+function serializeHtmlForWiki(html: string, baseFragments: string[]): SerializedPage {
+  const container = document.createElement("div");
+  container.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: WIKI_SANITIZE_ATTRS });
+  return serializeWikiEditor(container, baseFragments);
+}
+
+function draftPlainText(draft: Draft): string {
+  const container = document.createElement("div");
+  container.innerHTML = DOMPurify.sanitize(draft.html, { ADD_ATTR: WIKI_SANITIZE_ATTRS });
+  container.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+  container.querySelectorAll("p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote").forEach((el) => {
+    el.append("\n");
+  });
+  const body = (container.textContent ?? "").replace(/\n{3,}/g, "\n\n").trim();
+  return [draft.title.trim(), body].filter(Boolean).join("\n\n");
+}
+
+function isWikiConflictError(msg: string): boolean {
+  return (
+    msg.includes("内容已被他人修改") ||
+    msg.includes("版本冲突") ||
+    msg.includes("被他人更新") ||
+    msg.includes("修改过") ||
+    msg.includes("CONFLICT") ||
+    msg.includes("409")
+  );
+}
 
 function draftKey(target: Target, standalone: boolean): string {
   const page = target.kind === "edit" ? target.pageId : `new:${target.request.space}:${target.request.parent ?? ""}`;
@@ -72,6 +115,9 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
   const [title, setTitle] = useState("");
   const [dirty, setDirty] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [staleDraft, setStaleDraft] = useState<Draft | null>(null);
+  const [conflictModal, setConflictModal] = useState<{ draft: Draft; loading: boolean; error: string | null; data: WikiConflictDiff | null } | null>(null);
+  const [refreshingConflict, setRefreshingConflict] = useState(false);
   const [preview, setPreview] = useState<{ doc: SerializedPage; initial?: SerializedPage; result: WikiSavePreview } | null>(null);
   const [checking, setChecking] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
@@ -102,8 +148,10 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
         setTitle(currentTitle.current);
         fragments.current = s.fragments;
         const saved = readDraft(key);
-        // 草稿基于的版本与当前一致时才能恢复，否则会覆盖别人的修改
-        if (saved && saved.version === s.version) setDraft(saved);
+        if (saved) {
+          if (saved.version === s.version) setDraft(saved);
+          else setStaleDraft(saved);
+        }
       },
       (e) => alive && setError(errorMessage(e)),
     );
@@ -117,7 +165,7 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
   const fill = (html: string) => {
     const editor = editorRef.current;
     if (!editor || !session) return;
-    editor.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: ["contenteditable", "data-sv", "data-sv-open", "data-sv-close", "data-sv-attachment", "data-sv-url", "data-sv-user", "data-jira-key", "data-wiki-file", "data-wiki-draft", "data-wiki-download"] }) || "<p><br></p>";
+    editor.innerHTML = DOMPurify.sanitize(html, { ADD_ATTR: WIKI_SANITIZE_ATTRS }) || "<p><br></p>";
     savedRange.current = null;
     loadAttachmentImages(editor);
     editor.querySelectorAll<HTMLImageElement>("img[data-sv-url]").forEach((img) => {
@@ -198,8 +246,77 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
     pendingDraft.current = null;
     flushDraft();
     writeDraft(key, null);
-    discardFiles([...stagedFiles.current, ...(draft?.files ?? [])]);
+    discardFiles([...stagedFiles.current, ...(draft?.files ?? []), ...(staleDraft?.files ?? [])]);
     stagedFiles.current = [];
+  };
+
+  const openStaleConflictDiff = async (d: Draft) => {
+    const targetPageId = session?.pageId ?? pageId;
+    if (!targetPageId || !session) return;
+    setConflictModal({ draft: d, loading: true, error: null, data: null });
+    try {
+      const serialized = d.html
+        ? serializeHtmlForWiki(d.html, d.fragments ?? session.fragments)
+        : { xhtml: d.xhtml ?? "", fragments: d.fragments ?? session.fragments };
+      const data = await api.wikiConflictDiff(targetPageId, serialized.xhtml, serialized.fragments);
+      if (mounted.current) setConflictModal({ draft: d, loading: false, error: null, data });
+    } catch (e) {
+      if (mounted.current) setConflictModal({ draft: d, loading: false, error: errorMessage(e), data: null });
+    }
+  };
+
+  const mergeStaleDraft = (d: Draft) => {
+    if (!session) return;
+    stagedFiles.current = d.files ?? [];
+    fragments.current = d.fragments ?? fragments.current;
+    createdPage.current = d.createdPage ?? null;
+    fill(d.html);
+    currentTitle.current = d.title;
+    setTitle(d.title);
+    setStaleDraft(null);
+    setConflictModal(null);
+    changed();
+    toast(`已将草稿载入当前编辑器（基于 v${session.version}），保存前可预览差异`);
+  };
+
+  const refreshAfterSaveConflict = async () => {
+    const targetPageId = session?.pageId ?? pageId;
+    if (!targetPageId || !session || refreshingConflict) return;
+    const preserved: Draft = {
+      title: currentTitle.current,
+      html: editorRef.current?.innerHTML ?? session.html,
+      version: session.version,
+      savedAt: Date.now(),
+      files: [...stagedFiles.current],
+      fragments: fragments.current,
+      createdPage: createdPage.current,
+    };
+    pendingDraft.current = null;
+    if (draftTimer.current !== null) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    writeDraft(key, preserved);
+    setPreview(null);
+    setRefreshingConflict(true);
+    setError(null);
+    try {
+      const latest = await api.wikiEdit(targetPageId);
+      if (!mounted.current) return;
+      stagedFiles.current = [];
+      fragments.current = latest.fragments;
+      currentTitle.current = latest.title;
+      setTitle(latest.title);
+      setDirty(false);
+      setDraft(null);
+      setSession(latest);
+      setStaleDraft(preserved);
+      toast(`已刷新至最新版 v${latest.version}，你的草稿已保留在顶部冲突处理栏`);
+    } catch (e) {
+      if (mounted.current) setError(errorMessage(e));
+    } finally {
+      if (mounted.current) setRefreshingConflict(false);
+    }
   };
 
   // ---------- 编辑命令 ----------
@@ -456,6 +573,57 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
           {checking ? "检查中…" : target.kind === "edit" ? "保存…" : "创建…"}
         </button>
       </header>
+      {staleDraft && session && (
+        <div className="notice warn" role="alert">
+          <AlertTriangle size={16} />
+          <span className="grow">
+            检测到远端版本已更新（你的草稿基于 v{staleDraft.version}，当前最新为 v{session.version}，保存于 {new Date(staleDraft.savedAt).toLocaleString()}）。未保存草稿已保留：
+          </span>
+          {(session.pageId ?? pageId) && (
+            <button className="btn" onClick={() => void openStaleConflictDiff(staleDraft)}>
+              <GitCompare size={13} />
+              对比草稿与最新版差异
+            </button>
+          )}
+          <button className="btn" onClick={() => mergeStaleDraft(staleDraft)}>
+            将我的草稿载入当前编辑器合并（基于 v{session.version}）
+          </button>
+          <button
+            className="btn subtle"
+            onClick={() =>
+              void copyText(draftPlainText(staleDraft)).then(
+                () => toast("已复制草稿纯文本"),
+                (e) => toast(`复制失败：${errorMessage(e)}`, true),
+              )
+            }
+          >
+            <Copy size={13} />
+            复制草稿纯文本
+          </button>
+          <button
+            className="btn subtle"
+            onClick={() =>
+              void copyText(staleDraft.html).then(
+                () => toast("已复制草稿 HTML"),
+                (e) => toast(`复制失败：${errorMessage(e)}`, true),
+              )
+            }
+          >
+            <Copy size={13} />
+            复制草稿 HTML
+          </button>
+          <button
+            className="btn subtle"
+            onClick={() => {
+              discardFiles(staleDraft.files ?? []);
+              if (!pendingDraft.current) writeDraft(key, null);
+              setStaleDraft(null);
+            }}
+          >
+            丢弃旧草稿
+          </button>
+        </div>
+      )}
       {draft && (
         <div className="notice warn">
           <span className="grow">有一份 {new Date(draft.savedAt).toLocaleString()} 未保存的草稿。</span>
@@ -561,6 +729,15 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
           title={title}
           preview={preview}
           createdPage={createdPage.current}
+          onLoadConflictDiff={async () => {
+            const targetPageId = session.pageId ?? pageId;
+            if (!targetPageId) throw new Error("缺少页面 ID");
+            const live = editorRef.current
+              ? serializeWikiEditor(editorRef.current, fragments.current)
+              : preview.doc;
+            return api.wikiConflictDiff(targetPageId, live.xhtml, live.fragments);
+          }}
+          onRefreshConflict={() => void refreshAfterSaveConflict()}
           onCreated={(id) => {
             createdPage.current = id;
             changed();
@@ -574,6 +751,42 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
             onSaved(id);
           }}
         />
+      )}
+      {conflictModal && session && (
+        <Modal
+          title="对比草稿与最新版差异"
+          wide
+          onClose={() => setConflictModal(null)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setConflictModal(null)}>
+                关闭
+              </button>
+              <button className="btn primary" onClick={() => mergeStaleDraft(conflictModal.draft)}>
+                将我的草稿载入当前编辑器合并（基于 v{session.version}）
+              </button>
+            </>
+          }
+        >
+          {conflictModal.loading && <Skeleton lines={6} />}
+          {conflictModal.error && <ErrorBox message={conflictModal.error} onRetry={() => void openStaleConflictDiff(conflictModal.draft)} />}
+          {conflictModal.data && (
+            <>
+              <p className="muted small">
+                远端最新版本：v{conflictModal.data.remoteVersion} · {conflictModal.data.remoteUpdatedBy || "其他协作者"} 修改于 {formatTime(conflictModal.data.remoteUpdatedWhen)}
+                {" · "}你的草稿基于 v{conflictModal.draft.version}（下方「−」为远端最新版，「+」为你的草稿）
+              </p>
+              {conflictModal.draft.title.trim() !== conflictModal.data.remoteTitle.trim() && (
+                <p className="small">
+                  标题变化：远端最新为「{conflictModal.data.remoteTitle}」，你的草稿为「{conflictModal.draft.title}」
+                </p>
+              )}
+              <div className="wiki-save-diff">
+                <WikiDiff diff={conflictModal.data.diff} />
+              </div>
+            </>
+          )}
+        </Modal>
       )}
       {confirmClose && (
         <Modal
@@ -671,6 +884,8 @@ function SaveDialog(props: {
   title: string;
   preview: { doc: SerializedPage; initial?: SerializedPage; result: WikiSavePreview };
   createdPage: string | null;
+  onLoadConflictDiff: () => Promise<WikiConflictDiff>;
+  onRefreshConflict: () => void;
   onCreated: (id: string) => void;
   onClose: () => void;
   onSaved: (pageId: string) => void;
@@ -680,13 +895,25 @@ function SaveDialog(props: {
   const [minor, setMinor] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<{ loading: boolean; error: string | null; data: WikiConflictDiff | null } | null>(null);
   const [created, setCreated] = useState(props.createdPage);
   const titleChanged = target.kind === "edit" && title.trim() !== session.title;
   const nothing = target.kind === "edit" && !result.changed && !titleChanged;
 
+  const loadConflict = async () => {
+    setConflict({ loading: true, error: null, data: null });
+    try {
+      const data = await props.onLoadConflictDiff();
+      setConflict({ loading: false, error: null, data });
+    } catch (diffErr) {
+      setConflict({ loading: false, error: errorMessage(diffErr), data: null });
+    }
+  };
+
   const save = async () => {
     setSaving(true);
     setError(null);
+    setConflict(null);
     try {
       if (target.kind === "edit") {
         await api.wikiSave({ page: target.pageId, title, ...doc, baseVersion: session.version, minorEdit: minor, message });
@@ -708,7 +935,11 @@ function SaveDialog(props: {
         props.onSaved(id);
       }
     } catch (e) {
-      setError(errorMessage(e));
+      const msg = errorMessage(e);
+      setError(msg);
+      if (target.kind === "edit" && isWikiConflictError(msg)) {
+        void loadConflict();
+      }
     } finally {
       setSaving(false);
     }
@@ -725,16 +956,49 @@ function SaveDialog(props: {
           <button className="btn" onClick={props.onClose} disabled={saving}>
             返回编辑
           </button>
-          <button className="btn primary" disabled={saving || nothing || !title.trim()} onClick={save}>
-            {saving ? "保存中…" : created ? "继续保存" : target.kind === "edit" ? "保存" : "创建"}
-          </button>
+          {conflict ? (
+            <button className="btn primary" disabled={saving} onClick={props.onRefreshConflict}>
+              <RefreshCw size={14} />
+              保留草稿并刷新至最新版处理冲突
+            </button>
+          ) : (
+            <button className="btn primary" disabled={saving || nothing || !title.trim()} onClick={save}>
+              {saving ? "保存中…" : created ? "继续保存" : target.kind === "edit" ? "保存" : "创建"}
+            </button>
+          )}
         </>
       }
     >
       {!title.trim() && <ErrorBox message="请填写页面标题" />}
       {created && <p className="notice warn">页面已创建，再次保存会继续写入同一页面。</p>}
       {doc.attachmentIds.length > 0 && <p className="muted small">保存时上传 {doc.attachmentIds.length} 个文件。</p>}
-      {nothing ? (
+      {conflict ? (
+        <>
+          <div className="notice warn" role="alert">
+            <AlertTriangle size={16} />
+            <span className="grow">
+              {conflict.data
+                ? `保存遇到版本冲突：远端最新版本为 v${conflict.data.remoteVersion}，由 ${conflict.data.remoteUpdatedBy || "其他协作者"} 修改于 ${formatTime(conflict.data.remoteUpdatedWhen)}（当前编辑基于 v${session.version}）。`
+                : error ?? "保存遇到版本冲突：页面在你编辑期间已被他人更新。"}
+            </span>
+          </div>
+          {conflict.loading && <Skeleton lines={6} />}
+          {conflict.error && <ErrorBox message={conflict.error} onRetry={() => void loadConflict()} />}
+          {conflict.data && (
+            <>
+              {title.trim() !== conflict.data.remoteTitle.trim() && (
+                <p className="small">
+                  标题对比：远端最新为「{conflict.data.remoteTitle}」，当前草稿为「{title}」
+                </p>
+              )}
+              <p className="muted small">以下为远端最新版（v{conflict.data.remoteVersion}，「−」）与你当前草稿（「+」）的段落差异：</p>
+              <div className="wiki-save-diff">
+                <WikiDiff diff={conflict.data.diff} />
+              </div>
+            </>
+          )}
+        </>
+      ) : nothing ? (
         <p className="muted">内容没有变化。</p>
       ) : target.kind === "edit" ? (
         <>
@@ -761,7 +1025,7 @@ function SaveDialog(props: {
           将在 <strong>{target.request.space}</strong> 空间{target.request.parentTitle ? <>的「{target.request.parentTitle}」下</> : "顶层"}创建页面「{title}」。
         </p>
       )}
-      {error && <ErrorBox message={error} />}
+      {error && !conflict && <ErrorBox message={error} />}
     </Modal>
   );
 }

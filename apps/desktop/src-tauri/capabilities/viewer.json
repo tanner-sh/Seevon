@@ -3,5 +3,5 @@
   "identifier": "viewer",
   "description": "独立图片与附件预览窗口",
   "windows": ["viewer-*"],
-  "permissions": ["core:default", "core:window:allow-close"]
+  "permissions": ["core:default", "core:window:allow-close", "core:window:allow-set-title"]
 }

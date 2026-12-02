@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { RefreshCw, ShieldCheck, Terminal } from "lucide-react";
-import { api, errorMessage, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
+import { useCallback, useEffect, useState } from "react";
+import { Blocks, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
+import { api, errorMessage, SETTINGS_CHANGED_EVENT, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
 import { CodeSnippet, ErrorBox, SwitchRow } from "../../components/common";
 import { formatTime } from "../../lib/format";
 
@@ -10,6 +10,29 @@ const WRITE_SERVICES: { service: Service; title: string; description: string }[]
   { service: "gitlab", title: "允许写入 GitLab", description: "创建和更新合并请求、评审评论、Approve；合并分支始终不允许" },
 ];
 
+const TOOLSETS: { id: string; aliases?: string[]; title: string; description: string }[] = [
+  { id: "core", aliases: ["today"], title: "今天与全局核心（core / today）", description: "今日关注、全局搜索、工作记录与互动动态" },
+  { id: "workspace", title: "工作空间（workspace）", description: "待办、笔记、知识库文档、标签与反向链接" },
+  { id: "tasks", title: "自主任务（tasks）", description: "任务创建与流转、工作流模板、审批与关联对象" },
+  { id: "jira", title: "Jira（jira）", description: "问题检索、详情、流转、评论、工时与个人统计" },
+  { id: "wiki", title: "Confluence（wiki）", description: "空间浏览、本机索引检索与双步安全编辑" },
+  { id: "weekly", title: "周报（weekly）", description: "周报读取、草稿汇总与保存" },
+  { id: "gitlab", title: "GitLab（gitlab）", description: "项目、代码树、流水线与合并请求评审" },
+];
+
+function resolveActiveToolsets(configured: string[]): Set<string> {
+  if (configured.length === 0) {
+    return new Set(TOOLSETS.map((t) => t.id));
+  }
+  const active = new Set<string>();
+  for (const raw of configured) {
+    const lower = raw.trim().toLowerCase();
+    const matched = TOOLSETS.find((t) => t.id === lower || t.aliases?.includes(lower));
+    if (matched) active.add(matched.id);
+  }
+  return active;
+}
+
 export function CliMcpSettingsCard() {
   const [status, setStatus] = useState<CliMcpStatus | null>(null);
   const [mcp, setMcp] = useState<McpAccessConfig | null>(null);
@@ -18,7 +41,7 @@ export function CliMcpSettingsCard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadAll = async () => {
+  const loadAll = useCallback(async () => {
     try {
       const [st, cfg, audit] = await Promise.all([api.cliMcpStatus(), api.mcpGetSettings(), api.auditLogs(20)]);
       setStatus(st);
@@ -27,11 +50,14 @@ export function CliMcpSettingsCard() {
     } catch (e) {
       setError(errorMessage(e));
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadAll();
-  }, []);
+    return api.subscribe(SETTINGS_CHANGED_EVENT, () => {
+      void loadAll();
+    });
+  }, [loadAll]);
 
   const updatePolicy = async (next: McpAccessConfig) => {
     setBusy(true);
@@ -53,6 +79,18 @@ export function CliMcpSettingsCard() {
     void updatePolicy({ ...mcp, allowWriteServices: [...set] });
   };
 
+  const toggleToolset = (toolsetId: string, checked: boolean) => {
+    if (!mcp) return;
+    const next = resolveActiveToolsets(mcp.enabledToolsets);
+    if (checked) next.add(toolsetId);
+    else next.delete(toolsetId);
+    if (next.size === 0) return;
+    // 全部启用时保存为空数组（与后端“空表示启用全部标准工具集”契约保持一致）
+    const enabledToolsets =
+      next.size === TOOLSETS.length ? [] : TOOLSETS.map((t) => t.id).filter((id) => next.has(id));
+    void updatePolicy({ ...mcp, enabledToolsets });
+  };
+
   const installCli = async () => {
     setBusy(true);
     setError(null);
@@ -68,6 +106,8 @@ export function CliMcpSettingsCard() {
   if (!status || !mcp) {
     return error ? <ErrorBox message={error} /> : null;
   }
+
+  const activeToolsets = resolveActiveToolsets(mcp.enabledToolsets);
 
   return (
     <div className="card">
@@ -97,12 +137,12 @@ export function CliMcpSettingsCard() {
           <div className="row-actions">
             <code className="path-code grow">{status.installedInLocalBin ? status.symlinkPath : status.binaryPath ?? "尚未构建 seevon"}</code>
             <button className="btn" disabled={busy || !status.binaryPath} onClick={installCli}>
-              {status.installedInLocalBin ? "更新链接" : "安装到 ~/.local/bin"}
+              {status.installedInLocalBin ? "更新命令" : `安装到 ${status.localBinDir || "~/.local/bin"}`}
             </button>
           </div>
           {status.installedInLocalBin && !status.localBinInPath && (
             <p className="muted small">
-              请在 Shell 配置中加入 <code>export PATH="$HOME/.local/bin:$PATH"</code>，之后就可以直接运行 <code>seevon doctor</code>。
+              请在终端环境配置中加入 <code>{status.pathHint || 'export PATH="$HOME/.local/bin:$PATH"'}</code>，之后就可以直接运行 <code>seevon doctor</code>。
             </p>
           )}
         </div>
@@ -113,6 +153,9 @@ export function CliMcpSettingsCard() {
           <ShieldCheck size={15} />
           <h3>MCP 写权限</h3>
         </div>
+        <p className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>
+          已启动的外部 MCP 会话在重连后刷新工具清单，实时门禁立即生效。
+        </p>
         <SwitchRow
           title="只读模式"
           description="外部 Agent 不能修改本地待办、笔记和知识库，也不能写入任何外部系统"
@@ -131,6 +174,30 @@ export function CliMcpSettingsCard() {
               onChange={(checked) => toggleService(service, checked)}
             />
           ))}
+      </div>
+
+      <div className="card-section">
+        <div className="settings-subhead">
+          <Blocks size={15} />
+          <h3>启用的 MCP 工具集</h3>
+        </div>
+        <p className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>
+          按需暴露工具集以减少外部 Agent 上下文占用（至少保留 1 个工具集；已启动的外部 MCP 会话在重连后刷新工具清单，实时门禁立即生效）。
+        </p>
+        {TOOLSETS.map((ts) => {
+          const checked = activeToolsets.has(ts.id);
+          const lastRemaining = checked && activeToolsets.size <= 1;
+          return (
+            <SwitchRow
+              key={ts.id}
+              title={ts.title}
+              description={ts.description}
+              checked={checked}
+              disabled={busy || lastRemaining}
+              onChange={(nextChecked) => toggleToolset(ts.id, nextChecked)}
+            />
+          );
+        })}
       </div>
 
       <div className="card-section">

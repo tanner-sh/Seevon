@@ -1,17 +1,24 @@
 //! 凭据（Token、网页会话 Cookie）的安全存储。
 //!
-//! 正式版：全部凭据合并为系统钥匙串中的单一条目（`com.seevon.desktop` / `credentials`），
-//! 与历史应用完全隔离；开发版存放在仅当前用户可读（0600）的原子写入文件中。
+//! - 系统钥匙串模式：按连接器拆分为独立条目（`credentials:jira`、`credentials:confluence`、`credentials:gitlab`，
+//!   命名 Profile 下为 `credentials:<profile>:<service>`），规避 Windows 凭据管理器单条 2560B 上限；
+//!   读取时若新条目皆为空，自动回退读取旧版单一 `credentials`（或 `credentials:<profile>`）条目平滑迁移；
+//! - 体积可能超过 2KB 的 `session_cookie` 独立保存在配置目录下的私有会话文件（`web-sessions.json` /
+//!   `web-sessions-<profile>.json`）中，不挤占钥匙串容量；
+//! - 无 Secret Service 的无头 Linux 或受限环境下钥匙串不可用/超限时，平滑降级到私有文件存储。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use keyring::Entry;
 
-use crate::{Result, Service};
+use crate::{Result, Service, paths};
 
 const KEYCHAIN_SERVICE: &str = "com.seevon.desktop";
 const KEYCHAIN_ACCOUNT: &str = "credentials";
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Secret {
@@ -27,6 +34,20 @@ pub fn key(service: Service, kind: Secret) -> String {
         Secret::Session => format!("{}-session", service.key()),
         Secret::WebUsername => format!("{}-username", service.key()),
         Secret::WebPassword => format!("{}-password", service.key()),
+    }
+}
+
+fn is_session_key(k: &str) -> bool {
+    Service::ALL.iter().any(|svc| k == key(*svc, Secret::Session))
+}
+
+fn service_for_key(k: &str) -> Service {
+    if k == Service::Confluence.key() || k.starts_with("confluence-") {
+        Service::Confluence
+    } else if k == Service::Gitlab.key() || k.starts_with("gitlab-") {
+        Service::Gitlab
+    } else {
+        Service::Jira
     }
 }
 
@@ -53,12 +74,45 @@ pub fn env_secret(service: Service, kind: Secret) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+trait KeyringBackend {
+    fn get_password(&self, account: &str) -> std::result::Result<String, keyring::Error>;
+    fn set_password(&self, account: &str, password: &str) -> std::result::Result<(), keyring::Error>;
+    fn delete_credential(&self, account: &str) -> std::result::Result<(), keyring::Error>;
+}
+
+struct OsKeyring;
+
+impl KeyringBackend for OsKeyring {
+    fn get_password(&self, account: &str) -> std::result::Result<String, keyring::Error> {
+        Entry::new(KEYCHAIN_SERVICE, account)?.get_password()
+    }
+
+    fn set_password(&self, account: &str, password: &str) -> std::result::Result<(), keyring::Error> {
+        Entry::new(KEYCHAIN_SERVICE, account)?.set_password(password)
+    }
+
+    fn delete_credential(&self, account: &str) -> std::result::Result<(), keyring::Error> {
+        Entry::new(KEYCHAIN_SERVICE, account)?.delete_credential()
+    }
+}
+
+fn should_fallback_to_file(err: &keyring::Error) -> bool {
+    matches!(
+        err,
+        keyring::Error::PlatformFailure(_)
+            | keyring::Error::NoStorageAccess(_)
+            | keyring::Error::TooLong(_, _)
+            | keyring::Error::NoDefaultStore
+            | keyring::Error::NotSupportedByStore(_)
+    )
+}
+
 impl Store {
     /// 根据当前构建模式与环境变量选择默认凭据后端：
     /// 1. 显式指定 `SEEVON_CREDENTIALS_FILE` 时使用指定 0600 文件；
     /// 2. 开发构建默认使用 `<config_dir>/dev-credentials.json`；
     /// 3. 正式构建若存在无头凭据文件 `<config_dir>/credentials.json` 则优先使用，否则使用系统钥匙串。
-    pub fn default_for(config_dir: &std::path::Path) -> Self {
+    pub fn default_for(config_dir: &Path) -> Self {
         if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty()) {
             return Store::File(PathBuf::from(custom));
         }
@@ -72,24 +126,16 @@ impl Store {
         Self::keychain_for_config_dir(config_dir)
     }
 
-    /// 根据配置目录推导系统钥匙串条目：默认 Profile 保持 `"credentials"` 向下兼容，
-    /// 命名 Profile（`<base>/profiles/<name>`）隔离到 `"credentials:<name>"`。
-    pub fn keychain_for_config_dir(config_dir: &std::path::Path) -> Self {
-        if config_dir
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            == Some("profiles")
-            && let Some(profile) = config_dir
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|p| !p.is_empty() && *p != "default")
-        {
-            return Store::KeychainProfile(profile.to_string());
+    /// 根据配置目录推导系统钥匙串条目：默认 Profile 对应 `Store::Keychain`，
+    /// 命名 Profile（`<base>/profiles/<name>`）隔离到 `Store::KeychainProfile(<name>)`。
+    pub fn keychain_for_config_dir(config_dir: &Path) -> Self {
+        if let Some(profile) = extract_profile_from_dir(config_dir) {
+            return Store::KeychainProfile(profile);
         }
         Store::Keychain
     }
 
+    /// 旧版合并存储的钥匙串账户名（用于平滑读取迁移与清理）。
     pub fn keychain_account(&self) -> Option<String> {
         match self {
             Store::Keychain => Some(KEYCHAIN_ACCOUNT.to_string()),
@@ -98,45 +144,243 @@ impl Store {
         }
     }
 
-    pub fn load(&self) -> Result<HashMap<String, String>> {
-        let text = match self {
-            Store::Keychain | Store::KeychainProfile(_) => {
-                let account = self.keychain_account().unwrap();
-                match Entry::new(KEYCHAIN_SERVICE, &account)?.get_password() {
-                    Ok(text) => text,
-                    Err(keyring::Error::NoEntry) => return Ok(HashMap::new()),
-                    Err(e) => return Err(e.into()),
-                }
+    /// 按连接器拆分后的钥匙串账户名（`credentials:jira` 或 `credentials:<profile>:jira`）。
+    pub fn keychain_service_account(&self, service: Service) -> Option<String> {
+        match self {
+            Store::Keychain => Some(format!("{KEYCHAIN_ACCOUNT}:{}", service.key())),
+            Store::KeychainProfile(profile) => Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:{}", service.key())),
+            Store::File(_) => None,
+        }
+    }
+
+    /// 独立保存 `session_cookie` 的私有会话文件路径。
+    pub fn session_file(&self) -> Result<PathBuf> {
+        self.resolve_session_file(None)
+    }
+
+    fn resolve_session_file(&self, base_override: Option<&Path>) -> Result<PathBuf> {
+        match self {
+            Store::Keychain => {
+                let base = match base_override {
+                    Some(dir) => dir.to_path_buf(),
+                    None => paths::config_dir()?,
+                };
+                Ok(base.join("web-sessions.json"))
             }
-            Store::File(path) => match std::fs::read_to_string(path) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-                Err(e) => return Err(e.into()),
-            },
+            Store::KeychainProfile(profile) => {
+                let base = match base_override {
+                    Some(dir) => dir.to_path_buf(),
+                    None => paths::config_dir()?,
+                };
+                Ok(base.join(format!("web-sessions-{profile}.json")))
+            }
+            Store::File(path) => {
+                let is_standard_file = matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("credentials.json" | "dev-credentials.json")
+                );
+                if is_standard_file && let Some(parent) = path.parent() {
+                    if let Some(profile) = extract_profile_from_dir(parent)
+                        && let Some(base) = parent.parent().and_then(Path::parent)
+                    {
+                        return Ok(base.join(format!("web-sessions-{profile}.json")));
+                    }
+                    return Ok(parent.join("web-sessions.json"));
+                }
+                Ok(path.with_extension("sessions.json"))
+            }
+        }
+    }
+
+    fn resolve_fallback_credentials_file(&self, base_override: Option<&Path>) -> Result<PathBuf> {
+        let base = match base_override {
+            Some(dir) => dir.to_path_buf(),
+            None => paths::config_dir()?,
         };
-        Ok(serde_json::from_str(&text)?)
+        match self {
+            Store::Keychain => Ok(base.join("credentials.json")),
+            Store::KeychainProfile(profile) => Ok(base.join("profiles").join(profile).join("credentials.json")),
+            Store::File(path) => Ok(path.clone()),
+        }
+    }
+
+    pub fn load(&self) -> Result<HashMap<String, String>> {
+        self.load_with(&OsKeyring, None)
     }
 
     pub fn save(&self, secrets: &HashMap<String, String>) -> Result<()> {
-        let text = serde_json::to_string(secrets)?;
-        match self {
+        self.save_with(secrets, &OsKeyring, None)
+    }
+
+    fn load_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+    ) -> Result<HashMap<String, String>> {
+        let mut merged = match self {
+            Store::File(path) => read_json_map_if_exists(path)?,
             Store::Keychain | Store::KeychainProfile(_) => {
-                let account = self.keychain_account().unwrap();
-                Entry::new(KEYCHAIN_SERVICE, &account)?.set_password(&text)?;
+                self.load_keychain_or_fallback(backend, base_override)?
             }
-            Store::File(path) => write_private_atomic(path, &text)?,
+        };
+
+        let session_path = self.resolve_session_file(base_override)?;
+        let sessions = read_json_map_if_exists(&session_path)?;
+        merged.extend(sessions);
+        Ok(merged)
+    }
+
+    fn load_keychain_or_fallback(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+    ) -> Result<HashMap<String, String>> {
+        let fallback_path = self.resolve_fallback_credentials_file(base_override)?;
+        let mut creds = HashMap::new();
+        let mut found_per_service = false;
+
+        for svc in Service::ALL {
+            let account = self.keychain_service_account(svc).unwrap();
+            match backend.get_password(&account) {
+                Ok(text) => {
+                    found_per_service = true;
+                    let part: HashMap<String, String> = serde_json::from_str(&text)?;
+                    creds.extend(part);
+                }
+                Err(keyring::Error::NoEntry) => {}
+                Err(e) if should_fallback_to_file(&e) => {
+                    return read_json_map_if_exists(&fallback_path);
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+
+        if found_per_service {
+            return Ok(creds);
+        }
+
+        // 新按服务拆分条目均为空时，自动兼容读取旧版单一 `credentials` / `credentials:<profile>` 条目
+        let legacy_account = self.keychain_account().unwrap();
+        match backend.get_password(&legacy_account) {
+            Ok(text) => Ok(serde_json::from_str(&text)?),
+            Err(keyring::Error::NoEntry) => read_json_map_if_exists(&fallback_path),
+            Err(e) if should_fallback_to_file(&e) => read_json_map_if_exists(&fallback_path),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn save_with(
+        &self,
+        secrets: &HashMap<String, String>,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+    ) -> Result<()> {
+        let mut sessions = HashMap::new();
+        let mut creds = HashMap::new();
+        for (k, v) in secrets {
+            if is_session_key(k) {
+                sessions.insert(k.clone(), v.clone());
+            } else {
+                creds.insert(k.clone(), v.clone());
+            }
+        }
+
+        // 1. 独立保存网页会话 Cookie 到私有文件（不占用钥匙串 2560B 限额）
+        let session_path = self.resolve_session_file(base_override)?;
+        if sessions.is_empty() {
+            if session_path.exists() {
+                let _ = std::fs::remove_file(&session_path);
+            }
+        } else {
+            write_private_atomic(&session_path, &serde_json::to_string(&sessions)?)?;
+        }
+
+        // 2. 保存非会话凭据
+        match self {
+            Store::File(path) => {
+                write_private_atomic(path, &serde_json::to_string(&creds)?)?;
+            }
+            Store::Keychain | Store::KeychainProfile(_) => {
+                if let Err(err) = self.try_save_per_service(backend, &creds) {
+                    if should_fallback_to_file(&err) {
+                        let fallback_path = self.resolve_fallback_credentials_file(base_override)?;
+                        write_private_atomic(&fallback_path, &serde_json::to_string(&creds)?)?;
+                    } else {
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn try_save_per_service(
+        &self,
+        backend: &dyn KeyringBackend,
+        creds: &HashMap<String, String>,
+    ) -> std::result::Result<(), keyring::Error> {
+        for svc in Service::ALL {
+            let account = self.keychain_service_account(svc).unwrap();
+            let svc_map: HashMap<&String, &String> = creds
+                .iter()
+                .filter(|(k, _)| service_for_key(k) == svc)
+                .collect();
+            if svc_map.is_empty() {
+                match backend.delete_credential(&account) {
+                    Ok(()) | Err(keyring::Error::NoEntry) => {}
+                    Err(e) => return Err(e),
+                }
+            } else {
+                let payload = serde_json::to_string(&svc_map).unwrap_or_else(|_| "{}".into());
+                backend.set_password(&account, &payload)?;
+            }
+        }
+        // 新条目写入成功后清理旧版单一合并条目，防止后续清空 Token 时旧凭据复活
+        if let Some(legacy) = self.keychain_account() {
+            let _ = backend.delete_credential(&legacy);
         }
         Ok(())
     }
 }
 
-/// 原子写入仅当前用户可读写（0600）的敏感凭据文件。
-fn write_private_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+fn extract_profile_from_dir(config_dir: &Path) -> Option<String> {
+    if config_dir
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|n| n.to_str())
+        == Some("profiles")
+        && let Some(profile) = config_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|p| !p.is_empty() && *p != "default")
+    {
+        return Some(profile.to_string());
+    }
+    None
+}
+
+fn read_json_map_if_exists(path: &Path) -> Result<HashMap<String, String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(HashMap::new()),
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// 原子写入仅当前用户可读写（Unix `0600` / Windows `icacls` 收紧权限）的敏感凭据文件。
+pub fn write_private_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("secrets.json");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -145,35 +389,254 @@ fn write_private_atomic(path: &std::path::Path, text: &str) -> std::io::Result<(
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&tmp, path)
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(windows)]
+    tighten_windows_acl(&tmp);
+
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(windows)]
+    tighten_windows_acl(path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn tighten_windows_acl(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(username) = std::env::var("USERNAME")
+        .ok()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty())
+    else {
+        return;
+    };
+    let run_icacls = |user_spec: &str| {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args([
+                "/inheritance:r",
+                "/grant:r",
+                user_spec,
+                "*S-1-5-32-544:F",
+                "*S-1-5-18:F",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    };
+    let direct_ok = run_icacls(&format!("{username}:F")).is_ok_and(|o| o.status.success());
+    if !direct_ok
+        && let Some(domain) = std::env::var("USERDOMAIN")
+            .ok()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+    {
+        let _ = run_icacls(&format!("{domain}\\{username}:F"));
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
 
+    #[derive(Default)]
+    struct MockKeyring {
+        entries: Mutex<HashMap<String, String>>,
+        max_len: Option<usize>,
+        unavailable: bool,
+    }
+
+    impl KeyringBackend for MockKeyring {
+        fn get_password(&self, account: &str) -> std::result::Result<String, keyring::Error> {
+            if self.unavailable {
+                return Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other(
+                    "org.freedesktop.secrets unavailable",
+                ))));
+            }
+            self.entries
+                .lock()
+                .unwrap()
+                .get(account)
+                .cloned()
+                .ok_or(keyring::Error::NoEntry)
+        }
+
+        fn set_password(&self, account: &str, password: &str) -> std::result::Result<(), keyring::Error> {
+            if self.unavailable {
+                return Err(keyring::Error::PlatformFailure(Box::new(std::io::Error::other(
+                    "no dbus session",
+                ))));
+            }
+            if let Some(limit) = self.max_len
+                && password.len() > limit
+            {
+                return Err(keyring::Error::TooLong("password".into(), limit as u32));
+            }
+            self.entries.lock().unwrap().insert(account.to_string(), password.to_string());
+            Ok(())
+        }
+
+        fn delete_credential(&self, account: &str) -> std::result::Result<(), keyring::Error> {
+            if self.unavailable {
+                return Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other(
+                    "org.freedesktop.secrets unavailable",
+                ))));
+            }
+            self.entries
+                .lock()
+                .unwrap()
+                .remove(account)
+                .map(|_| ())
+                .ok_or(keyring::Error::NoEntry)
+        }
+    }
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "seevon-secrets-{tag}-{}-{}",
+            std::process::id(),
+            NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
     #[test]
-    fn round_trips_file_store_atomically() {
-        let dir = std::env::temp_dir().join(format!("seevon-secrets-{}", std::process::id()));
+    fn round_trips_file_store_and_isolates_large_sessions() {
+        let dir = temp_test_dir("file");
         let path = dir.join("dev-credentials.json");
         let store = Store::File(path.clone());
+        let huge_cookie = format!("SAML_SESSION={}", "x".repeat(4096));
         let mut map = HashMap::new();
         map.insert(key(Service::Jira, Secret::Token), "pat-123".into());
+        map.insert(key(Service::Jira, Secret::Session), huge_cookie.clone());
         store.save(&map).unwrap();
+
+        // Token 与大体积 Session Cookie 分离落盘，读取时透明合并
+        let raw_creds: HashMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(!raw_creds.contains_key(&key(Service::Jira, Secret::Session)));
+        assert!(dir.join("web-sessions.json").is_file());
         assert_eq!(store.load().unwrap(), map);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            let sess_mode = std::fs::metadata(dir.join("web-sessions.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+            assert_eq!(sess_mode, 0o600);
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn isolates_keychain_accounts_across_profiles() {
+    fn isolates_keychain_accounts_across_profiles_and_services() {
         let base = PathBuf::from("/tmp/com.seevon.desktop");
         let default_store = Store::keychain_for_config_dir(&base);
         let alpha_store = Store::keychain_for_config_dir(&base.join("profiles").join("alpha"));
         let beta_store = Store::keychain_for_config_dir(&base.join("profiles").join("beta"));
 
         assert_eq!(default_store.keychain_account().as_deref(), Some("credentials"));
+        assert_eq!(default_store.keychain_service_account(Service::Jira).as_deref(), Some("credentials:jira"));
+        assert_eq!(
+            default_store.keychain_service_account(Service::Confluence).as_deref(),
+            Some("credentials:confluence")
+        );
+        assert_eq!(default_store.keychain_service_account(Service::Gitlab).as_deref(), Some("credentials:gitlab"));
+
         assert_eq!(alpha_store.keychain_account().as_deref(), Some("credentials:alpha"));
-        assert_eq!(beta_store.keychain_account().as_deref(), Some("credentials:beta"));
-        assert_ne!(alpha_store.keychain_account(), beta_store.keychain_account());
+        assert_eq!(
+            alpha_store.keychain_service_account(Service::Jira).as_deref(),
+            Some("credentials:alpha:jira")
+        );
+        assert_ne!(
+            alpha_store.keychain_service_account(Service::Jira),
+            beta_store.keychain_service_account(Service::Jira)
+        );
+    }
+
+    #[test]
+    fn splits_keychain_by_service_keeps_sessions_on_disk_and_migrates_legacy() {
+        let dir = temp_test_dir("keychain-split");
+        // 模拟 Windows 2560B 单条容量上限
+        let keyring = MockKeyring { max_len: Some(2560), ..Default::default() };
+        let store = Store::Keychain;
+
+        // 1. 预置旧版单一 `credentials` 条目，验证首次 load 平滑迁移
+        let mut legacy = HashMap::new();
+        legacy.insert(key(Service::Jira, Secret::Token), "legacy-jira-pat".to_string());
+        legacy.insert(key(Service::Gitlab, Secret::Token), "legacy-gl-pat".to_string());
+        keyring
+            .set_password("credentials", &serde_json::to_string(&legacy).unwrap())
+            .unwrap();
+
+        let migrated = store.load_with(&keyring, Some(&dir)).unwrap();
+        assert_eq!(migrated, legacy);
+
+        // 2. 写入全套凭据 + 6KB SSO Cookie，验证不会触发 Windows 2560B 超限
+        let mut next = migrated;
+        next.insert(key(Service::Confluence, Secret::Token), "wiki-pat".into());
+        next.insert(key(Service::Jira, Secret::Session), "JSESSIONID=".to_string() + &"a".repeat(6000));
+        next.insert(
+            key(Service::Confluence, Secret::Session),
+            "SAML=".to_string() + &"b".repeat(6000),
+        );
+        store.save_with(&next, &keyring, Some(&dir)).unwrap();
+
+        {
+            let raw = keyring.entries.lock().unwrap();
+            assert!(raw.contains_key("credentials:jira"));
+            assert!(raw.contains_key("credentials:confluence"));
+            assert!(raw.contains_key("credentials:gitlab"));
+            // 旧版合并条目已被清理，且钥匙串中不含大体积 session_cookie
+            assert!(!raw.contains_key("credentials"));
+            assert!(raw.values().all(|v| !v.contains("JSESSIONID=") && v.len() < 512));
+        }
+        assert!(dir.join("web-sessions.json").is_file());
+        assert_eq!(store.load_with(&keyring, Some(&dir)).unwrap(), next);
+
+        // 3. 清空全部凭据后再次读取不应从旧版条目复活
+        store.save_with(&HashMap::new(), &keyring, Some(&dir)).unwrap();
+        assert!(store.load_with(&keyring, Some(&dir)).unwrap().is_empty());
+        assert!(!dir.join("web-sessions.json").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falls_back_to_private_file_when_headless_keyring_unavailable() {
+        let dir = temp_test_dir("headless");
+        let keyring = MockKeyring { unavailable: true, ..Default::default() };
+        let store = Store::KeychainProfile("ci".into());
+
+        let mut secrets = HashMap::new();
+        secrets.insert(key(Service::Gitlab, Secret::Token), "glpat-headless".into());
+        secrets.insert(key(Service::Gitlab, Secret::Session), "_gitlab_session=xyz".into());
+
+        store.save_with(&secrets, &keyring, Some(&dir)).unwrap();
+        assert!(dir.join("profiles").join("ci").join("credentials.json").is_file());
+        assert!(dir.join("web-sessions-ci.json").is_file());
+
+        // 同一进程继续通过 KeychainProfile 读取可平滑回退
+        assert_eq!(store.load_with(&keyring, Some(&dir)).unwrap(), secrets);
+
+        // 新进程通过 Store::File(<profile_dir>/credentials.json) 读取同样一致
+        let file_store = Store::File(dir.join("profiles").join("ci").join("credentials.json"));
+        assert_eq!(file_store.load().unwrap(), secrets);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

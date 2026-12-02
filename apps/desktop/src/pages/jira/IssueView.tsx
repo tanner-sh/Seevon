@@ -9,7 +9,8 @@ import { useDetailWindowTitle, useOwnDetailWindow } from "../../components/Detai
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { contributeMenu, useMenus } from "../../components/MenuHost";
 import { guarded, toast } from "../../components/Toast";
-import { AssignDialog } from "./issueMenu";
+import { AssignDialog, buildIssueDelegateSeed } from "./issueMenu";
+import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
 import { attachmentMenu as attachmentItems, copyAttachmentFile, openAttachmentPreview } from "../../components/AttachmentViewer";
 import { Avatar, ErrorBox, Modal, Skeleton, StatusPill, SysImg, WebLoginHint } from "../../components/common";
 import { assetUrl } from "../../lib/asset";
@@ -49,6 +50,7 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
   const reminder = useReminders()?.items.find((r) => r.key === issueKey);
   const [showAllFields, setShowAllFields] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [delegating, setDelegating] = useState(false);
   const [creatingSubtask, setCreatingSubtask] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [me, setMe] = useState<string | null>(null);
@@ -250,6 +252,10 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
           <button className="btn" onClick={() => setEditing(true)}>
             <Pencil size={14} />
             编辑
+          </button>
+          <button className="btn" onClick={() => setDelegating(true)}>
+            <Sparkles size={14} />
+            交给 Seevon 执行
           </button>
           {votes && (
             <button
@@ -517,6 +523,12 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
             setEditing(false);
             applyUpdate(detail);
           }}
+        />
+      )}
+      {delegating && (
+        <DelegateTaskDialog
+          seed={buildIssueDelegateSeed(issue, baseUrl)}
+          onClose={() => setDelegating(false)}
         />
       )}
       {priorityMenu.menu}

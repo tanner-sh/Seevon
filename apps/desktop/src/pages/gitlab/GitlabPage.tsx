@@ -80,9 +80,11 @@ export function GitlabPage() {
     current.mrIid && (current.projectId || current.projectPath) ? { project: current.projectId ?? current.projectPath!, iid: current.mrIid } : null,
   );
   const mrList = useMrList({ scope }, mrState, mrSearch);
-  /** 从链接跳转过来时要打开的分支或提交 */
-  const [opening, setOpening] = useState<{ gitRef?: string; commitSha?: string } | null>(() =>
-    current.gitRef || current.commitSha ? { gitRef: current.gitRef, commitSha: current.commitSha } : null,
+  /** 从链接跳转过来时要打开的分支、代码路径或提交 */
+  const [opening, setOpening] = useState<{ gitRef?: string; gitPath?: string; gitKind?: "blob" | "tree" | "commits"; commitSha?: string } | null>(() =>
+    current.gitRef || current.gitPath || current.gitKind || current.commitSha
+      ? { gitRef: current.gitRef, gitPath: current.gitPath, gitKind: current.gitKind, commitSha: current.commitSha }
+      : null,
   );
 
   /** 在列表中手动打开项目：不再带着链接中的分支或提交 */
@@ -107,7 +109,11 @@ export function GitlabPage() {
       setSelectedMr({ project: current.projectId ?? current.projectPath!, iid: current.mrIid });
     } else if (current.projectId || current.projectPath) {
       setModeState("projects");
-      setOpening(current.gitRef || current.commitSha ? { gitRef: current.gitRef, commitSha: current.commitSha } : null);
+      setOpening(
+        current.gitRef || current.gitPath || current.gitKind || current.commitSha
+          ? { gitRef: current.gitRef, gitPath: current.gitPath, gitKind: current.gitKind, commitSha: current.commitSha }
+          : null,
+      );
       if (current.projectId) setSelected(current.projectId);
     }
   }, [current]);
@@ -335,7 +341,14 @@ export function GitlabPage() {
       </>}>
       <section className="detail-pane">
         {selected ? (
-          <ProjectView key={`${selected}|${opening?.gitRef ?? ""}|${opening?.commitSha ?? ""}`} projectId={selected} initialRef={opening?.gitRef} initialCommit={opening?.commitSha} />
+          <ProjectView
+            key={`${selected}|${opening?.gitRef ?? ""}|${opening?.gitPath ?? ""}|${opening?.gitKind ?? ""}|${opening?.commitSha ?? ""}`}
+            projectId={selected}
+            initialRef={opening?.gitRef}
+            initialPath={opening?.gitPath}
+            initialKind={opening?.gitKind}
+            initialCommit={opening?.commitSha}
+          />
         ) : (
           <div className="empty-center">选择左侧的项目</div>
         )}

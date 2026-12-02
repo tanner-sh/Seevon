@@ -2,16 +2,16 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Pin, PinOff, Sparkles, Tag, Trash2, X } from "lucide-react";
 import { api, errorMessage, type Doc } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
-import { useWorkspaceRefresh, weekdayOf, workspaceChanged } from "../../lib/workspace";
+import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
 import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
 import { Backlinks } from "./Backlinks";
 import { docInput } from "./docMenu";
 import { NoteEditor } from "./editor/NoteEditor";
+import { uploadWorkspaceFiles, WorkspaceAttachments } from "./WorkspaceAttachments";
 
 interface Props {
-  /** 文档 id；日记为 daily-YYYY-MM-DD（不存在时首次输入后创建） */
   docId: string;
   onSaved?: (doc: Doc) => void;
   onDeleted?: () => void;
@@ -19,11 +19,11 @@ interface Props {
   header?: (doc: Doc) => ReactNode;
   /** 标题栏右侧的额外操作 */
   actions?: (doc: Doc) => ReactNode;
-  /** 正文下方的额外内容（日记的工作记录） */
+  /** 正文下方的额外内容 */
   footer?: (doc: Doc) => ReactNode;
 }
 
-/** 文档编辑面板：标题、标签、正文编辑器、反向链接，修改自动保存。 */
+/** 文档编辑面板：标题、标签、正文编辑器、通用文件附件、反向链接，修改自动保存。 */
 export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: Props) {
   const { navigate } = useNav();
   const [doc, setDoc] = useState<Doc | null>(null);
@@ -31,6 +31,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [delegating, setDelegating] = useState(false);
+  const [delegatingSelection, setDelegatingSelection] = useState<string | null>(null);
   const [issueDraft, setIssueDraft] = useState<{ summary: string; description: string; insert: (key: string) => void } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef<Doc | null>(null);
@@ -53,7 +54,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
       // 普通切换文档或卸载面板时立即冲刷尚未满 500ms 的最后一次标题修改；显式删除时已清空则丢弃
       const unsaved = pendingTitleDoc.current;
       pendingTitleDoc.current = null;
-      if (unsaved && !deletedRef.current && !(unsaved.kind === "daily" && unsaved.createdAt === 0 && !unsaved.content.trim())) {
+      if (unsaved && !deletedRef.current) {
         saving.current = saving.current.then(async () => {
           try {
             const saved = await api.wsSaveDoc(docInput(unsaved));
@@ -69,8 +70,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
 
   const load = useCallback(async () => {
     try {
-      const day = docId.startsWith("daily-") ? docId.slice(6) : null;
-      const loaded = day ? await api.wsDaily(day) : await api.wsDoc(docId);
+      const loaded = await api.wsDoc(docId);
       if (!loaded) {
         setError("文档不存在或已被删除");
         return;
@@ -97,8 +97,6 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
       const next = { ...current, ...patch };
       setDoc(next);
       latest.current = next;
-      // 空日记不保存
-      if (next.kind === "daily" && next.createdAt === 0 && !next.content.trim()) return;
       // 按顺序保存，避免较早的请求覆盖较新的内容；若已发起删除则跳过后到的保存防止恢复刚删除的文档
       saving.current = saving.current.then(async () => {
         if (deletedRef.current) return;
@@ -106,7 +104,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
           const saved = await api.wsSaveDoc(docInput(next));
           if (deletedRef.current) return;
           // 保存期间又有新输入时只更新时间戳等字段，不覆盖正在编辑的内容
-          setDoc((d) => (d ? { ...saved, title: d.title, content: d.content, tags: d.tags } : saved));
+          setDoc((d) => (d ? { ...saved, title: d.title, content: d.content, tags: d.tags, attachments: d.attachments } : saved));
           setSaveError(null);
           onSaved?.(saved);
           workspaceChanged();
@@ -140,37 +138,29 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
   if (error) return <div className="detail-body"><ErrorBox message={error} onRetry={load} /></div>;
   if (!doc) return <div className="detail-body"><Skeleton lines={8} /></div>;
 
-  const isDaily = doc.kind === "daily";
   const exists = doc.createdAt !== 0;
 
   return (
     <div className="detail-body doc-pane">
       <header className="doc-header">
-        {isDaily ? (
-          <div className="daily-title">
-            <h1>{doc.day}</h1>
-            <span className="muted">{weekdayOf(doc.day!)}</span>
-          </div>
-        ) : (
-          <input
-            className="doc-title-input"
-            value={doc.title}
-            placeholder="无标题"
-            onChange={(e) => {
-              const title = e.target.value;
-              const nextDoc = { ...doc, title };
-              setDoc(nextDoc);
-              latest.current = nextDoc;
-              pendingTitleDoc.current = nextDoc;
-              if (titleTimer.current) window.clearTimeout(titleTimer.current);
-              titleTimer.current = window.setTimeout(() => {
-                titleTimer.current = null;
-                pendingTitleDoc.current = null;
-                save({ title });
-              }, 500);
-            }}
-          />
-        )}
+        <input
+          className="doc-title-input"
+          value={doc.title}
+          placeholder="无标题"
+          onChange={(e) => {
+            const title = e.target.value;
+            const nextDoc = { ...doc, title };
+            setDoc(nextDoc);
+            latest.current = nextDoc;
+            pendingTitleDoc.current = nextDoc;
+            if (titleTimer.current) window.clearTimeout(titleTimer.current);
+            titleTimer.current = window.setTimeout(() => {
+              titleTimer.current = null;
+              pendingTitleDoc.current = null;
+              save({ title });
+            }, 500);
+          }}
+        />
         <div className="doc-actions">
           {actions?.(doc)}
           {exists && (
@@ -178,11 +168,9 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
               <Sparkles size={13} /> 交给 Seevon
             </button>
           )}
-          {!isDaily && (
-            <button className="btn subtle icon" title={doc.pinned ? "取消置顶" : "置顶"} onClick={() => save({ pinned: !doc.pinned })}>
-              {doc.pinned ? <PinOff size={15} /> : <Pin size={15} />}
-            </button>
-          )}
+          <button className="btn subtle icon" title={doc.pinned ? "取消置顶" : "置顶"} onClick={() => save({ pinned: !doc.pinned })}>
+            {doc.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+          </button>
           {exists &&
             (confirmDelete ? (
               <span className="inline-confirm">
@@ -201,7 +189,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
         </div>
       </header>
 
-      {!isDaily && <TagsInput tags={doc.tags} onChange={(tags) => save({ tags })} />}
+      <TagsInput tags={doc.tags} onChange={(tags) => save({ tags })} />
       {header?.(doc)}
       {notice && (
         <div className="notice ok">
@@ -217,13 +205,23 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
         docId={doc.id}
         value={doc.content}
         onChange={(content) => save({ content })}
-        placeholder={isDaily ? "今天做了什么、遇到什么问题、明天要做什么…" : undefined}
         onOpenDoc={(id) => openDoc(id)}
         onOpenIssue={(key) => navigate({ page: "jira", issueKey: key })}
+        onDelegateSelection={(text) => setDelegatingSelection(text)}
+        onAttachFiles={async (files) => {
+          try {
+            const added = await uploadWorkspaceFiles(files);
+            if (added.length > 0) {
+              save({ attachments: [...(latest.current?.attachments ?? []), ...added] });
+            }
+          } catch (e) {
+            setSaveError(errorMessage(e));
+          }
+        }}
         onCreateTodos={async (lines) => {
           try {
             for (const line of lines) {
-              await api.wsSaveTodo({ title: line.replace(/^[-*]\s*(\[[ xX]\]\s*)?/, ""), refSystem: "doc", refKey: doc.id, refTitle: doc.title || doc.day });
+              await api.wsSaveTodo({ title: line.replace(/^[-*]\s*(\[[ xX]\]\s*)?/, ""), refSystem: "doc", refKey: doc.id, refTitle: doc.title || "未命名文档" });
             }
             workspaceChanged();
             setNotice(`已创建 ${lines.length} 条待办`);
@@ -239,17 +237,35 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
       {saveError && <ErrorBox message={`保存失败：${saveError}`} />}
       {footer?.(doc)}
 
+      <WorkspaceAttachments
+        attachments={doc.attachments ?? []}
+        onAdd={(added) => save({ attachments: [...(latest.current?.attachments ?? []), ...added] })}
+        onRemove={(id) => save({ attachments: (latest.current?.attachments ?? []).filter((a) => a.id !== id) })}
+        onError={setSaveError}
+      />
+
       {exists && <Backlinks system="doc" itemKey={doc.id} title="关联工作对象" hideEmpty />}
 
       {delegating && (
         <DelegateTaskDialog
           seed={{
-            title: doc.title || doc.day || "未命名文档",
-            objective: doc.content.trim() || doc.title || doc.day || "",
-            source: { kind: "doc_delegation", refId: doc.id, refTitle: doc.title || doc.day || doc.id },
+            title: doc.title || "未命名文档",
+            objective: doc.content.trim() || doc.title || "",
+            source: { kind: "doc_delegation", refId: doc.id, refTitle: doc.title || doc.id },
             contextRefs: [`ws://doc/${doc.id}`],
           }}
           onClose={() => setDelegating(false)}
+        />
+      )}
+      {delegatingSelection !== null && (
+        <DelegateTaskDialog
+          seed={{
+            title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || doc.title || "未命名文档",
+            objective: delegatingSelection,
+            source: { kind: "doc_delegation", refId: doc.id, refTitle: doc.title || doc.id },
+            contextRefs: [`ws://doc/${doc.id}`],
+          }}
+          onClose={() => setDelegatingSelection(null)}
         />
       )}
       {issueDraft && (

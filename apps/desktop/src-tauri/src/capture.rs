@@ -1,4 +1,4 @@
-//! 快速记录：在任何应用中按全局快捷键弹出一个小窗口，记一条待办或一段日记。
+//! 快速记录：在任何应用中按全局快捷键弹出一个小窗口，记一条待办或一段笔记。
 //! 窗口启动时就创建好并隐藏，按下快捷键时立即显示；失去焦点或记完后隐藏。
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -26,7 +26,13 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     // macOS 26 起整窗使用 Liquid Glass；更早的系统由界面画卡片背景
     #[cfg(target_os = "macos")]
     let builder = builder.effects(crate::appearance::floating_effects(None, 22.0));
-    builder.build()?;
+    let window = builder.build()?;
+    #[cfg(target_os = "macos")]
+    if let Ok(ns_win) = window.ns_window() {
+        seevon_desktop_os::window::float_over_fullscreen(ns_win);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = &window;
     let shortcut = app.state::<AppState>().config().workspace.capture_shortcut;
     shortcuts::init(app, Action::Capture, &shortcut);
     Ok(())
@@ -40,10 +46,20 @@ pub fn toggle(app: &AppHandle) {
         return;
     }
     #[cfg(target_os = "macos")]
-    let _ = app.show();
+    let focused_alone = window
+        .ns_window()
+        .ok()
+        .is_some_and(seevon_desktop_os::window::focus_alone);
+    #[cfg(not(target_os = "macos"))]
+    let focused_alone = false;
+
+    if !focused_alone {
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
     let _ = window.center();
-    let _ = window.show();
-    let _ = window.set_focus();
     let _ = window.emit(OPEN_EVENT, ());
 }
 
@@ -65,9 +81,12 @@ pub fn capture_hide(app: AppHandle) {
     hide(&app);
 }
 
-/// 剪贴板中的文字（快速记录可以一键使用）。
+/// 剪贴板中的文字（快速记录可以一键使用；自动过滤密码管理器标记的敏感内容）。
 #[tauri::command]
 pub fn capture_clipboard(app: AppHandle) -> Option<String> {
+    if seevon_desktop_os::clipboard::is_concealed() {
+        return None;
+    }
     app.clipboard().read_text().ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 

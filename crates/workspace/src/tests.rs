@@ -114,22 +114,111 @@ fn jira_synced_todo_preserves_manual_title_and_due_edits() {
 }
 
 #[test]
-fn sync_merges_daily_journal_lines_and_excludes_tasks() {
-    let dir = temp_dir("sync-daily");
+fn daily_journal_is_rejected_and_legacy_daily_records_are_excluded_everywhere() {
+    let dir = temp_dir("no-daily");
+    let sync_root = dir.join("Seevon").join("v1");
+    let ws = Workspace::open(&dir.join("workspace.db")).unwrap();
+
+    // 显式拒绝创建 daily 文档
+    let err = ws.save_doc(DocInput {
+        kind: "daily".into(),
+        title: "2026-12-01".into(),
+        content: "不应允许写入".into(),
+        ..Default::default()
+    });
+    assert!(err.is_err(), "save_doc 必须拒绝 kind == daily");
+
+    // 模拟旧库物理表中残留的 daily 行与正常笔记共存
+    let note = ws
+        .save_doc(DocInput {
+            kind: "note".into(),
+            title: "架构周记".into(),
+            content: "引用 PROJ-101 关键决策".into(),
+            tags: vec!["架构".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    {
+        let conn = ws.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO docs (id, kind, title, content, tags, day, pinned, created_at, updated_at, updated_by, base_at, deleted, dirty)
+             VALUES ('daily-2026-11-29', 'daily', '2026-11-29', 'PROJ-101 遗留日记内容', '[\"日记标签\"]', '2026-11-29', 0, 100, 100, 'legacy-dev', 0, 0, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO search (item_type, item_id, title, body) VALUES ('doc', 'daily-2026-11-29', '2026-11-29', 'PROJ-101 遗留日记内容')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO object_links (source_type, source_id, target_type, target_id, relation, created_at)
+             VALUES ('doc', 'daily-2026-11-29', 'jira', 'PROJ-101', 'reference', 100)",
+            [],
+        )
+        .unwrap();
+    }
+
+    assert!(ws.docs("daily").unwrap().is_empty());
+    assert!(ws.full_docs("daily").unwrap().is_empty());
+    assert!(ws.deleted_docs(Some("daily"), 0).unwrap().is_empty());
+    assert!(ws.doc("daily-2026-11-29").unwrap().is_none());
+    assert_eq!(ws.tags().unwrap(), vec![("架构".to_string(), 1)]);
+
+    let hits = ws.search("遗留日记内容", 10).unwrap();
+    assert!(hits.is_empty(), "全文搜索必须过滤 daily 文档");
+    let jira_backlinks = ws.backlinks("jira", "PROJ-101").unwrap();
+    assert_eq!(jira_backlinks.len(), 1);
+    assert_eq!(jira_backlinks[0].id, note.id);
+
+    // 对端旧版 JSONL 中若含有 incoming.kind == "daily"，同步导入必须直接跳过
+    std::fs::create_dir_all(sync_root.join("devices")).unwrap();
+    std::fs::write(
+        sync_root.join("devices").join("peer-old.jsonl"),
+        concat!(
+            r#"{"type":"doc","row":{"id":"daily-2026-11-30","kind":"daily","title":"2026-11-30","content":"旧同步日记","tags":[],"day":"2026-11-30","pinned":false,"createdAt":200,"updatedAt":200,"updatedBy":"peer-old","baseAt":0,"deleted":false}}"#,
+            "\n",
+            r#"{"type":"doc","row":{"id":"note-from-old","kind":"note","title":"旧版无附件字段笔记","content":"正常同步内容","tags":[],"pinned":false,"createdAt":201,"updatedAt":201,"updatedBy":"peer-old","baseAt":0,"deleted":false}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let sync_rep = ws.sync(&sync_root).unwrap();
+    assert_eq!(sync_rep.imported, 1);
+    assert!(ws.doc("daily-2026-11-30").unwrap().is_none());
+    let imported_note = ws.doc("note-from-old").unwrap().unwrap();
+    assert_eq!(imported_note.title, "旧版无附件字段笔记");
+    assert!(imported_note.attachments.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sync_preserves_concurrent_edits_in_both_timestamp_orders_idempotently_and_excludes_tasks() {
+    let dir = temp_dir("sync-conflicts");
     let sync_root = dir.join("Seevon").join("v1");
     let ws_a = Workspace::open(&dir.join("a.db")).unwrap();
     let ws_b = Workspace::open(&dir.join("b.db")).unwrap();
 
-    // 设备 A 创建初始日记并同步给设备 B
-    ws_a.save_doc(DocInput {
-        id: Some(daily_id("2026-11-29")),
-        kind: "daily".into(),
-        title: "2026-11-29".into(),
-        content: "第一行\n共同行".into(),
-        ..Default::default()
-    })
-    .unwrap();
-    // 设备 A 创建一个自主任务（不得出现在同步目录中）
+    // 设备 A 创建两篇基线文档 + 一条本地自主任务（tasks 严禁参与同步）
+    let doc_newer_peer = ws_a
+        .save_doc(DocInput {
+            id: Some("doc-peer-wins".into()),
+            kind: "note".into(),
+            title: "接口设计".into(),
+            content: "v0 基线".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let doc_older_peer = ws_a
+        .save_doc(DocInput {
+            id: Some("doc-local-wins".into()),
+            kind: "page".into(),
+            title: "部署手册".into(),
+            content: "v0 初始步骤".into(),
+            ..Default::default()
+        })
+        .unwrap();
     ws_a.create_task(CreateTaskInput {
         title: Some("私密本地自主任务".into()),
         spec: TaskSpec {
@@ -153,32 +242,102 @@ fn sync_merges_daily_journal_lines_and_excludes_tasks() {
     ws_b.sync(&sync_root).unwrap();
     assert!(ws_b.list_tasks().unwrap().is_empty(), "自主任务不得通过同步文件夹同步");
 
-    // A、B 并发修改同一天日记
-    ws_a.save_doc(DocInput {
-        id: Some(daily_id("2026-11-29")),
-        kind: "daily".into(),
-        title: "2026-11-29".into(),
-        content: "第一行\n设备A补充\n共同行".into(),
-        ..Default::default()
-    })
-    .unwrap();
+    // ---------------- 场景 1：incoming 时间戳较新（wins == true） ----------------
+    let a_edit_1 = ws_a
+        .save_doc(DocInput {
+            id: Some(doc_newer_peer.id.clone()),
+            kind: "note".into(),
+            title: "接口设计".into(),
+            content: "v0 基线\n设备A较早并发修改".into(),
+            ..Default::default()
+        })
+        .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(5));
-    ws_b.save_doc(DocInput {
-        id: Some(daily_id("2026-11-29")),
-        kind: "daily".into(),
-        title: "2026-11-29".into(),
-        content: "第一行\n共同行\n设备B补充".into(),
-        ..Default::default()
-    })
-    .unwrap();
+    let b_edit_1 = ws_b
+        .save_doc(DocInput {
+            id: Some(doc_newer_peer.id.clone()),
+            kind: "note".into(),
+            title: "接口设计".into(),
+            content: "v0 基线\n设备B较新并发修改".into(),
+            ..Default::default()
+        })
+        .unwrap();
 
+    // B 先导出较新修改，A 同步时 wins == true：主文档更新为 B 版本，A 本地版本存为确定性冲突副本
     ws_b.sync(&sync_root).unwrap();
-    let report = ws_a.sync(&sync_root).unwrap();
-    assert_eq!(report.conflicts, 0, "同日日记并发编辑应按行合并，而非产生冲突副本");
-    let merged = ws_a.daily("2026-11-29").unwrap();
-    assert!(merged.content.contains("设备A补充"), "{}", merged.content);
-    assert!(merged.content.contains("设备B补充"), "{}", merged.content);
-    assert!(merged.content.contains("共同行"), "{}", merged.content);
+    let rep_a1 = ws_a.sync(&sync_root).unwrap();
+    assert_eq!(rep_a1.conflicts, 1, "wins == true 并发修改应产生 1 份冲突副本");
+    assert_eq!(ws_a.doc(&doc_newer_peer.id).unwrap().unwrap().content, b_edit_1.content);
+    let expected_conflict_1 = crate::sync::conflict_doc_id(&a_edit_1.id, &a_edit_1.updated_by, a_edit_1.updated_at);
+    assert!(crate::sync::safe_id(&expected_conflict_1));
+    let copy_1 = ws_a.doc(&expected_conflict_1).unwrap().expect("应生成确定性 ID 的冲突副本");
+    assert_eq!(copy_1.title, "接口设计（冲突副本）");
+    assert_eq!(copy_1.content, a_edit_1.content);
+
+    // ---------------- 场景 2：incoming 时间戳较旧（wins == false，修复静默丢数据 Bug） ----------------
+    let a_edit_2 = ws_a
+        .save_doc(DocInput {
+            id: Some(doc_older_peer.id.clone()),
+            kind: "page".into(),
+            title: "部署手册-A离线修订".into(),
+            content: "v0 初始步骤\n设备A离线较早保存的内容".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    // A 先离线落盘到同步日志（时间戳较早），此时 B 尚未拉取
+    ws_a.sync(&sync_root).unwrap();
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let b_edit_2 = ws_b
+        .save_doc(DocInput {
+            id: Some(doc_older_peer.id.clone()),
+            kind: "page".into(),
+            title: "部署手册".into(),
+            content: "v0 初始步骤\n设备B稍晚保存的内容".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // B 执行同步：导出自身较新版本后读取 A 的较早并发记录（wins == false）
+    let rep_b2 = ws_b.sync(&sync_root).unwrap();
+    assert_eq!(rep_b2.conflicts, 1, "wins == false 时绝不能静默丢弃对端较早的并发修改");
+    assert_eq!(
+        ws_b.doc(&doc_older_peer.id).unwrap().unwrap().content,
+        b_edit_2.content,
+        "主文档应继续保持时间戳较新的本机版本"
+    );
+    let expected_conflict_2 = crate::sync::conflict_doc_id(&a_edit_2.id, &a_edit_2.updated_by, a_edit_2.updated_at);
+    assert!(crate::sync::safe_id(&expected_conflict_2));
+    let copy_2_on_b = ws_b
+        .doc(&expected_conflict_2)
+        .unwrap()
+        .expect("B 上必须保留 A 较早并发修改的冲突副本");
+    assert_eq!(copy_2_on_b.title, "部署手册-A离线修订（冲突副本）");
+    assert_eq!(copy_2_on_b.content, a_edit_2.content);
+
+    // 双方继续同步收敛 + 强制触发 compact 快照重写重读，验证幂等性（绝不重复产生多余冲突副本）
+    ws_b.sync(&sync_root).unwrap();
+    ws_a.sync(&sync_root).unwrap();
+    ws_b.sync(&sync_root).unwrap();
+
+    {
+        let conn_a = ws_a.conn.lock().unwrap();
+        let log_a = sync_root.join("devices").join(format!("{}.jsonl", ws_a.device_id()));
+        crate::sync::compact(&conn_a, &log_a).unwrap();
+        let conn_b = ws_b.conn.lock().unwrap();
+        let log_b = sync_root.join("devices").join(format!("{}.jsonl", ws_b.device_id()));
+        crate::sync::compact(&conn_b, &log_b).unwrap();
+    }
+
+    let rep_after_compact_a = ws_a.sync(&sync_root).unwrap();
+    let rep_after_compact_b = ws_b.sync(&sync_root).unwrap();
+    assert_eq!(rep_after_compact_a.conflicts, 0, "快照重读不得重复生成冲突副本");
+    assert_eq!(rep_after_compact_b.conflicts, 0, "快照重读不得重复生成冲突副本");
+
+    assert_eq!(ws_a.docs("note").unwrap().len(), 2, "note 应仅有主文档 + 1 份冲突副本");
+    assert_eq!(ws_b.docs("note").unwrap().len(), 2, "对端也应看到回传的 note 冲突副本");
+    assert_eq!(ws_a.docs("page").unwrap().len(), 2, "page 应仅有主文档 + 1 份冲突副本");
+    assert_eq!(ws_b.docs("page").unwrap().len(), 2, "page 应仅有主文档 + 1 份冲突副本");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -520,6 +679,436 @@ fn task_optimistic_lock_rejects_concurrent_cross_connection_overwrite() {
     );
     assert!(matches!(err_res, Err(Error::Conflict(_))));
     assert_eq!(ws1.get_task(&created.id).unwrap().unwrap().revision, 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn doc_attachments_save_patch_fts_search_and_sync() {
+    let dir = temp_dir("doc-attachments");
+    let sync_root = dir.join("Seevon").join("v1");
+    let ws_a = Workspace::open(&dir.join("a.db")).unwrap();
+    let ws_b = Workspace::open(&dir.join("b.db")).unwrap();
+
+    let asset1 = ws_a.save_asset("application/pdf", b"%PDF-spec-v1").unwrap();
+    let att1 = FileAttachment {
+        id: asset1.id.clone(),
+        name: "网关容量压测报告2026.pdf".into(),
+        mime: "application/pdf".into(),
+        size: 12,
+        created_at: asset1.created_at,
+    };
+
+    let created = ws_a
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "高可用网关方案".into(),
+            content: "# 概述\n核心链路限流策略".into(),
+            tags: vec!["SRE".into()],
+            attachments: Some(vec![att1.clone()]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(created.attachments, vec![att1.clone()]);
+    assert_eq!(ws_a.docs("page").unwrap()[0].attachment_count, 1);
+
+    // 搜索文档附件文件名应能通过 FTS5 命中该文档
+    let fts_hits = ws_a.search("网关容量压测报告", 10).unwrap();
+    assert_eq!(fts_hits.len(), 1);
+    assert_eq!(fts_hits[0].id, created.id);
+    assert_eq!(fts_hits[0].kind, "page");
+
+    // save_doc 未传 attachments（None）更新已有文档时应保留原附件
+    let updated = ws_a
+        .save_doc(DocInput {
+            id: Some(created.id.clone()),
+            kind: "page".into(),
+            title: "高可用网关方案 v2".into(),
+            content: "# 概述\n更新限流阈值".into(),
+            tags: vec!["SRE".into()],
+            attachments: None,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.attachments, vec![att1.clone()]);
+
+    // patch_doc 未传 attachments 保留原附件；传入 Some 则替换并同步刷新 FTS5 索引
+    let patched_title = ws_a
+        .patch_doc(
+            &created.id,
+            DocPatch {
+                title: Some("高可用网关方案 v3".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(patched_title.attachments, vec![att1]);
+
+    let asset2 = ws_a.save_asset("text/yaml", b"openapi: 3.1.0").unwrap();
+    let att2 = FileAttachment {
+        id: asset2.id.clone(),
+        name: "鉴权服务契约规范.yaml".into(),
+        mime: "text/yaml".into(),
+        size: 14,
+        created_at: asset2.created_at,
+    };
+    let patched_att = ws_a
+        .patch_doc(
+            &created.id,
+            DocPatch {
+                attachments: Some(vec![att2.clone()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(patched_att.attachments, vec![att2.clone()]);
+    assert!(ws_a.search("网关容量压测报告", 10).unwrap().is_empty(), "替换掉的旧附件名不应继续命中");
+    assert_eq!(ws_a.search("鉴权服务契约规范", 10).unwrap()[0].id, created.id);
+
+    // 验证多设备同步携带文档附件元数据与底层二进制资源，且对端 FTS 同样可搜附件名
+    ws_a.sync(&sync_root).unwrap();
+    ws_b.sync(&sync_root).unwrap();
+    let synced_doc = ws_b.doc(&created.id).unwrap().unwrap();
+    assert_eq!(synced_doc.attachments, vec![att2]);
+    assert_eq!(ws_b.asset(&asset2.id).unwrap().unwrap().1, b"openapi: 3.1.0");
+    assert_eq!(ws_b.search("鉴权服务契约规范", 10).unwrap()[0].id, created.id);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundtrip() {
+    let dir = temp_dir("schema-backup-restore");
+    let v1_db_path = dir.join("workspace.db");
+
+    // 1. 手工构造真实的旧版 v1 数据库（docs 表无 attachments 列，含 todo、note 与残留 daily）
+    {
+        let raw = rusqlite::Connection::open(&v1_db_path).unwrap();
+        raw.execute_batch(
+            r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+            INSERT INTO meta (key, value) VALUES ('device_id', 'v1-device-001');
+            CREATE TABLE todos (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                markdown_notes INTEGER NOT NULL DEFAULT 0,
+                done INTEGER NOT NULL DEFAULT 0,
+                completed_at INTEGER,
+                due TEXT,
+                priority INTEGER NOT NULL DEFAULT 0,
+                sort REAL NOT NULL DEFAULT 0,
+                ref_system TEXT,
+                ref_key TEXT,
+                ref_title TEXT,
+                source TEXT,
+                source_title TEXT,
+                source_due TEXT,
+                auto_done INTEGER NOT NULL DEFAULT 0,
+                remind_at INTEGER,
+                repeat TEXT,
+                next_id TEXT,
+                checklist TEXT NOT NULL DEFAULT '[]',
+                attachments TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                updated_by TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                dirty INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE docs (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                parent_id TEXT,
+                sort REAL NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '[]',
+                day TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                source_system TEXT,
+                source_key TEXT,
+                source_url TEXT,
+                published_url TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                updated_by TEXT NOT NULL,
+                base_at INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                dirty INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE VIRTUAL TABLE search USING fts5(item_type UNINDEXED, item_id UNINDEXED, title, body, tokenize = 'trigram');
+            INSERT INTO todos (id, title, created_at, updated_at, updated_by) VALUES ('t-v1', 'v1遗留待办', 1000, 1000, 'v1-device-001');
+            INSERT INTO docs (id, kind, title, content, created_at, updated_at, updated_by) VALUES ('n-v1', 'note', 'v1架构笔记', '平滑迁移正文关键字', 1000, 1000, 'v1-device-001');
+            INSERT INTO docs (id, kind, title, content, day, created_at, updated_at, updated_by) VALUES ('daily-2026-10-01', 'daily', '2026-10-01', '旧版日记文本', '2026-10-01', 1000, 1000, 'v1-device-001');
+            INSERT INTO search (item_type, item_id, title, body) VALUES ('doc', 'daily-2026-10-01', '2026-10-01', '旧版日记文本');
+            "#,
+        )
+        .unwrap();
+    }
+
+    // 2. 打开 v1 数据库：应自动生成 workspace-pre-v1-*.db 快照并平滑升级至 v2
+    let ws = Workspace::open(&v1_db_path).unwrap();
+    assert_eq!(ws.get_meta("schema_version").unwrap().as_deref(), Some("2"));
+    assert_eq!(ws.device_id(), "v1-device-001");
+    assert_eq!(ws.todos().unwrap().len(), 1);
+    assert_eq!(ws.docs("note").unwrap().len(), 1);
+    assert!(ws.doc("daily-2026-10-01").unwrap().is_none(), "升级后残留 daily 应不再可见");
+    assert!(ws.search("旧版日记文本", 10).unwrap().is_empty(), "升级后残留 daily 应从 FTS 清理");
+    assert_eq!(ws.search("平滑迁移正文关键字", 10).unwrap().len(), 1, "升级后原有笔记 FTS 重建可命中");
+
+    let backups_dir = dir.join("backups");
+    let pre_v1_backups: Vec<_> = std::fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("workspace-pre-v1-") && n.ends_with(".db"))
+        })
+        .collect();
+    assert_eq!(pre_v1_backups.len(), 1, "升级非空 v1 磁盘库前必须自动生成一份 pre-v1 备份");
+
+    // 3. 高版本数据库拒绝降级打开测试
+    let future_db_path = dir.join("future-v99.db");
+    {
+        let raw = rusqlite::Connection::open(&future_db_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE todos (id TEXT PRIMARY KEY);
+             CREATE TABLE docs (id TEXT PRIMARY KEY);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '99');",
+        )
+        .unwrap();
+    }
+    let future_err = match Workspace::open(&future_db_path) {
+        Ok(_) => panic!("高于 CURRENT_SCHEMA_VERSION 的数据库必须拒绝打开"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        future_err.contains("工作空间数据库版本高于当前应用支持版本，请升级 Seevon"),
+        "错误提示不符合预期：{future_err}"
+    );
+
+    // 4. backup_to 与 restore_from 完整往返（含已存在目标覆盖、高版本/损坏文件拦截、before-restore 快照与 v1 备份直接恢复升级）
+    let att_meta = ws.save_asset("text/plain", b"hello-backup").unwrap();
+    ws.patch_doc(
+        "n-v1",
+        DocPatch {
+            attachments: Some(vec![FileAttachment {
+                id: att_meta.id.clone(),
+                name: "恢复验证附件.txt".into(),
+                mime: "text/plain".into(),
+                size: 12,
+                created_at: att_meta.created_at,
+            }]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    ws.create_task(CreateTaskInput {
+        title: Some("备份前任务".into()),
+        spec: TaskSpec {
+            schema_version: 1,
+            source: TaskSource::default(),
+            objective: "验证任务随备份完整恢复".into(),
+            project_id: None,
+            workflow_id: "software-delivery-v1".into(),
+            role_profiles: HashMap::new(),
+            acceptance_criteria: vec![],
+            context_refs: vec![],
+            approval: Default::default(),
+            execution: Default::default(),
+            deliverables: vec![],
+        },
+        submit: true,
+    })
+    .unwrap();
+
+    let manual_backup = dir.join("manual").join("snapshot.db");
+    let info1 = ws.backup_to(&manual_backup).unwrap();
+    assert_eq!(info1.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(info1.todo_count, 1);
+    assert_eq!(info1.doc_count, 1);
+    assert_eq!(info1.task_count, 1);
+    assert!(info1.size_bytes > 0);
+    // 目标已存在时再次备份（临时文件校验 + 原子替换）
+    let info2 = ws.backup_to(&manual_backup).unwrap();
+    assert_eq!(info2.doc_count, 1);
+
+    // 破坏当前库业务数据（删除原笔记、新增干扰待办）
+    ws.delete_doc("n-v1").unwrap();
+    ws.save_todo(TodoInput { title: "误操作新增待办".into(), ..Default::default() }).unwrap();
+    assert!(ws.docs("note").unwrap().is_empty());
+    assert_eq!(ws.todos().unwrap().len(), 2);
+
+    // 校验非法备份文件与高版本备份文件均被安全拦截且不破坏当前库
+    let bad_file = dir.join("corrupt.db");
+    std::fs::write(&bad_file, b"not a sqlite file").unwrap();
+    assert!(ws.restore_from(&bad_file).is_err());
+    assert!(ws.restore_from(&dir.join("missing.db")).is_err());
+    assert!(ws.restore_from(&future_db_path).is_err());
+    assert_eq!(ws.todos().unwrap().len(), 2, "恢复校验失败不得改动当前活跃库");
+
+    // 从 v2 手工备份恢复
+    let restored_v2 = ws.restore_from(&manual_backup).unwrap();
+    assert_eq!(restored_v2.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(restored_v2.todo_count, 1);
+    assert_eq!(restored_v2.doc_count, 1);
+    assert_eq!(restored_v2.task_count, 1);
+    assert_eq!(ws.doc("n-v1").unwrap().unwrap().attachments.len(), 1);
+    assert_eq!(ws.search("恢复验证附件", 10).unwrap().len(), 1);
+
+    let before_restore_backups: Vec<_> = std::fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("workspace-before-restore-") && n.ends_with(".db"))
+        })
+        .collect();
+    assert_eq!(before_restore_backups.len(), 1, "restore_from 前必须自动生成 before-restore 快照");
+
+    // 直接从旧版 pre-v1 备份恢复并自动平滑迁移到 v2
+    let restored_from_v1 = ws.restore_from(&pre_v1_backups[0]).unwrap();
+    assert_eq!(restored_from_v1.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(restored_from_v1.todo_count, 1);
+    assert_eq!(restored_from_v1.doc_count, 1);
+    assert_eq!(restored_from_v1.task_count, 0);
+    assert!(ws.doc("daily-2026-10-01").unwrap().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn task_context_refs_persist_context_for_links_and_search_tasks_matches_case_insensitively() {
+    let dir = temp_dir("task-context-search");
+    let ws = Workspace::open(&dir.join("workspace.db")).unwrap();
+
+    let src_todo = ws
+        .save_todo(TodoInput {
+            title: "推进 OAuth2 登录改造".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let ctx_note = ws
+        .save_doc(DocInput {
+            kind: "note".into(),
+            title: "OAuth2 会话设计草稿".into(),
+            content: "Refresh Token 轮换细则".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let ctx_page = ws
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "安全合规基线".into(),
+            content: "Cookie SameSite 要求".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let task_1 = ws
+        .create_task(CreateTaskInput {
+            title: Some("实现 OAuth2 网关中间件".into()),
+            spec: TaskSpec {
+                schema_version: 1,
+                source: TaskSource {
+                    kind: TaskSourceKind::TodoDelegation,
+                    ref_id: Some(src_todo.id.clone()),
+                    ref_title: Some(src_todo.title.clone()),
+                },
+                objective: "完成 Token 校验与限流保护".into(),
+                project_id: Some("gateway".into()),
+                workflow_id: "software-delivery-v1".into(),
+                role_profiles: HashMap::new(),
+                acceptance_criteria: vec!["单测全绿".into()],
+                context_refs: vec![
+                    format!("ws://doc/{}", ctx_note.id),
+                    format!("doc:{}", ctx_page.id),
+                    "jira:SEC-42".into(),
+                ],
+                approval: Default::default(),
+                execution: Default::default(),
+                deliverables: vec![],
+            },
+            submit: false,
+        })
+        .unwrap();
+
+    let links = ws.object_links_for("task", &task_1.id).unwrap();
+    assert!(links.iter().any(|l| {
+        l.source_type == "todo"
+            && l.source_id == src_todo.id
+            && l.target_type == "task"
+            && l.target_id == task_1.id
+            && l.relation == "delegated_to"
+    }));
+    for (expected_kind, expected_id) in [
+        ("doc", ctx_note.id.as_str()),
+        ("doc", ctx_page.id.as_str()),
+        ("jira", "SEC-42"),
+    ] {
+        assert!(
+            links.iter().any(|l| {
+                l.source_type == expected_kind
+                    && l.source_id == expected_id
+                    && l.target_type == "task"
+                    && l.target_id == task_1.id
+                    && l.relation == "context_for"
+            }),
+            "缺少期望的 context_for 链接: {expected_kind}:{expected_id}, 实际={links:?}"
+        );
+    }
+
+    // 反向链接查询应能从文档侧看到 context_for 关联任务，从任务侧看到全部本地上下文对象
+    let note_backlinks = ws.backlinks("doc", &ctx_note.id).unwrap();
+    assert_eq!(note_backlinks.len(), 1);
+    assert_eq!(note_backlinks[0].id, task_1.id);
+    assert_eq!(note_backlinks[0].relation, "context_for");
+    assert_eq!(ws.backlinks("task", &task_1.id).unwrap().len(), 3);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let task_2 = ws
+        .create_task(CreateTaskInput {
+            title: Some("数据库备份恢复演练".into()),
+            spec: TaskSpec {
+                schema_version: 1,
+                source: TaskSource::default(),
+                objective: "补齐 SQLite Online Backup 与 oauth2 审计".into(),
+                project_id: None,
+                workflow_id: "software-delivery-v1".into(),
+                role_profiles: HashMap::new(),
+                acceptance_criteria: vec![],
+                context_refs: vec![],
+                approval: Default::default(),
+                execution: Default::default(),
+                deliverables: vec![],
+            },
+            submit: true,
+        })
+        .unwrap();
+
+    // search_tasks 不区分大小写匹配标题和 objective，按 updated_at DESC 排序并严格遵守 limit
+    let hits_all = ws.search_tasks("OAUTH2", 10).unwrap();
+    assert_eq!(hits_all.len(), 2);
+    assert_eq!(hits_all[0].id, task_2.id, "较新更新的任务应排在前面");
+    assert_eq!(hits_all[1].id, task_1.id);
+
+    let hits_limited = ws.search_tasks("oauth2", 1).unwrap();
+    assert_eq!(hits_limited.len(), 1);
+    assert_eq!(hits_limited[0].id, task_2.id);
+
+    let hits_cn = ws.search_tasks("备份恢复", 10).unwrap();
+    assert_eq!(hits_cn.len(), 1);
+    assert_eq!(hits_cn[0].id, task_2.id);
+
+    ws.delete_task(&task_2.id).unwrap();
+    let hits_after_del = ws.search_tasks("oauth2", 10).unwrap();
+    assert_eq!(hits_after_del.len(), 1);
+    assert_eq!(hits_after_del[0].id, task_1.id);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

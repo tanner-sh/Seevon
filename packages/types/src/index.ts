@@ -166,6 +166,7 @@ export interface ProviderCompliancePolicy {
   policyVersion: number;
   termsUrl: string;
   reviewStatus: string;
+  reviewedOn?: string;
   expiresAt: number | null;
   scopes: ComplianceScope[];
   allowTokenExtraction: boolean;
@@ -243,6 +244,7 @@ export interface AttentionItem {
   reason: string;
   at: number;
   projectId: number | null;
+  projectPath?: string | null;
   mrIid: number | null;
   activityIds: string[];
 }
@@ -609,6 +611,28 @@ export interface HistoryEntry {
   items: HistoryItem[];
 }
 
+export interface BucketCount {
+  name: string;
+  count: number;
+}
+
+export interface JiraPersonalStats {
+  period: string;
+  from: string;
+  to: string;
+  handledTotal: number;
+  resolvedTotal: number;
+  assignedTotal: number;
+  unresolvedTotal: number;
+  worklogSeconds: number | null;
+  medianResolutionDays: number | null;
+  byProject: BucketCount[];
+  byComponent: BucketCount[];
+  byType: BucketCount[];
+  handledIssues?: IssueSummary[];
+  resolvedIssues?: IssueSummary[];
+}
+
 // ---------- 周报 ----------
 
 export interface OutlineItem {
@@ -659,7 +683,7 @@ export interface DraftItem {
 
 export interface DraftGroup {
   title: string;
-  source: "jira" | "worklog" | "gitlab" | "wiki" | "todo" | "daily";
+  source: "jira" | "worklog" | "gitlab" | "wiki" | "todo";
   items: DraftItem[];
 }
 
@@ -798,6 +822,29 @@ export interface GlUser {
   name: string;
 }
 
+export interface Pipeline {
+  id: number;
+  status: string;
+  webUrl: string | null;
+  ref?: string;
+  refName?: string;
+  sha?: string;
+  source?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PipelineJob {
+  id: number;
+  name: string;
+  stage: string;
+  status: string;
+  webUrl?: string | null;
+  duration?: number | null;
+  failureReason?: string | null;
+  finishedAt?: string | null;
+}
+
 export interface MergeRequest {
   id: number;
   iid: number;
@@ -828,7 +875,7 @@ export interface MergeRequest {
   changesCount: string | null;
   sha: string | null;
   diffRefs: { baseSha: string; headSha: string; startSha: string } | null;
-  headPipeline: { id: number; status: string; webUrl: string | null } | null;
+  headPipeline: Pipeline | null;
   squash: boolean;
   forceRemoveSourceBranch: boolean | null;
   blockingDiscussionsResolved: boolean;
@@ -962,7 +1009,7 @@ export interface WorkLog {
   notes: string[];
 }
 
-export type DocKind = "note" | "daily" | "page";
+export type DocKind = "note" | "page";
 
 export interface Doc {
   id: string;
@@ -972,12 +1019,12 @@ export interface Doc {
   parentId: string | null;
   sort: number;
   tags: string[];
-  day: string | null;
   pinned: boolean;
   sourceSystem: string | null;
   sourceKey: string | null;
   sourceUrl: string | null;
   publishedUrl: string | null;
+  attachments: FileAttachment[];
   createdAt: number;
   updatedAt: number;
 }
@@ -990,11 +1037,11 @@ export interface DocSummary {
   parentId: string | null;
   sort: number;
   tags: string[];
-  day: string | null;
   pinned: boolean;
   sourceSystem: string | null;
   sourceKey: string | null;
   publishedUrl: string | null;
+  attachmentCount?: number;
   updatedAt: number;
 }
 
@@ -1011,6 +1058,7 @@ export interface DocInput {
   sourceSystem?: string | null;
   sourceKey?: string | null;
   sourceUrl?: string | null;
+  attachments?: FileAttachment[];
 }
 
 export interface Backlink {
@@ -1038,6 +1086,16 @@ export interface SyncReport {
   conflicts: number;
   devices: number;
   finishedAt: number;
+}
+
+export interface WorkspaceBackupInfo {
+  path: string;
+  sizeBytes: number;
+  createdAt: number;
+  schemaVersion: number;
+  todoCount: number;
+  docCount: number;
+  taskCount: number;
 }
 
 export interface WorkspaceSettings {
@@ -1167,10 +1225,25 @@ export interface WikiEditSession {
   users: string[];
 }
 
+export interface KbPublishResult {
+  url: string;
+  pageId: string;
+  updated: boolean;
+  doc: Doc;
+}
+
 export interface WikiSavePreview {
   storage: string;
   diff: string;
   changed: boolean;
+}
+
+export interface WikiConflictDiff {
+  remoteVersion: number;
+  remoteTitle: string;
+  remoteUpdatedBy: string;
+  remoteUpdatedWhen: string;
+  diff: string;
 }
 
 export interface WikiDraftAttachment {
@@ -1219,6 +1292,7 @@ export interface SearchResults {
   mergeRequests: MergeRequest[];
   pages: WikiHit[];
   workspace: WorkspaceHit[];
+  tasks: Task[];
   errors: string[];
 }
 
@@ -1238,8 +1312,10 @@ export interface McpAccessConfig {
 export interface CliMcpStatus {
   binaryPath: string | null;
   symlinkPath: string;
+  localBinDir?: string;
   installedInLocalBin: boolean;
   localBinInPath: boolean;
+  pathHint?: string;
   ipcOnline: boolean;
   ipcSocket: string;
   mcpJsonSnippet: string;

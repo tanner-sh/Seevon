@@ -18,6 +18,11 @@ export function wikiDraftImageUrl(id: string): string {
   return `${PREFIX}wiki-draft/${encodeURIComponent(id)}`;
 }
 
+/** 本地工作空间资产的自定义协议地址（`seevon://localhost/ws/<id>`）。 */
+export function wsAssetUrl(id: string): string {
+  return `${PREFIX}ws/${encodeURIComponent(id)}`;
+}
+
 /** 判断地址是否属于某个已配置的系统，返回可交给 assetUrl 的路径。 */
 export function systemPath(src: string, baseUrl: string): string | null {
   if (src.startsWith("/") && !src.startsWith("//")) return src;

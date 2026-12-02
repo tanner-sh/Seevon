@@ -51,10 +51,10 @@ export function SettingsPage() {
   };
 
   useEffect(() => {
-    if (settings) fill(settings);
-    // 只在首次拿到设置时填充表单，避免覆盖正在编辑的内容
+    if (settings && !dirty) fill(settings);
+    // 未在编辑连接表单时随外部设置变更同步刷新，避免覆盖正在编辑的内容
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings === null]);
+  }, [settings]);
 
   const dirty =
     settings !== null &&

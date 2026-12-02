@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { api, errorMessage, type IssueSummary } from "../../api";
+import { api, errorMessage, type BucketCount, type IssueSummary, type JiraPersonalStats } from "../../api";
 import { ErrorBox, NotConfigured, Skeleton, SysImg } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
 import { parseTime } from "../../lib/format";
 import { addDays, dayString, today } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
-import { MY_UNRESOLVED_JQL } from "./jql";
+import { jqlString, MY_UNRESOLVED_JQL, projectKeyOf } from "./jql";
 
 type PeriodId = "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "last90" | "thisYear";
 
@@ -20,7 +20,7 @@ const PERIODS: { id: PeriodId; label: string }[] = [
   { id: "thisYear", label: "今年" },
 ];
 
-/** 时间段的起止日期（含两端）。 */
+/** 时间段的起止日期（含两端，仅在后端返回前用于页眉预览）。 */
 function rangeOf(id: PeriodId): { from: string; to: string } {
   const t = today();
   const now = new Date();
@@ -42,35 +42,13 @@ function rangeOf(id: PeriodId): { from: string; to: string } {
   }
 }
 
-/** 统计中最多取的问题数。 */
-const MAX_ISSUES = 1000;
-const EXTRA = ["components", "resolutiondate"];
-
-async function searchAll(jql: string): Promise<{ issues: IssueSummary[]; total: number }> {
-  const issues: IssueSummary[] = [];
-  let total = 0;
-  do {
-    const page = await api.jiraSearch(jql, issues.length, 100, EXTRA);
-    total = page.total;
-    issues.push(...page.issues);
-    if (page.issues.length === 0) break;
-  } while (issues.length < Math.min(total, MAX_ISSUES));
-  return { issues, total };
-}
-
-interface Stats {
-  handled: { issues: IssueSummary[]; total: number };
-  resolved: { issues: IssueSummary[]; total: number };
-  assigned: number;
-  unresolved: number;
-  worklogSeconds: number | null;
-}
-
 function queries(from: string, to: string) {
   const end = addDays(to, 1);
   const during = `DURING ("${from}", "${end}")`;
+  const handledClause = `status changed by currentUser() ${during}`;
   return {
-    handled: `status changed by currentUser() ${during} ORDER BY updated DESC`,
+    handledClause,
+    handled: `${handledClause} ORDER BY updated DESC`,
     resolved: `resolved >= "${from}" AND resolved < "${end}" AND (assignee = currentUser() OR status changed by currentUser() ${during}) ORDER BY resolved DESC`,
     assigned: `assignee changed to currentUser() ${during}`,
   };
@@ -81,27 +59,26 @@ export function StatsPage() {
   const { isReady } = useSettings();
   const { navigate } = useNav();
   const [period, setPeriod] = useState<PeriodId>("thisMonth");
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [stats, setStats] = useState<JiraPersonalStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const range = useMemo(() => rangeOf(period), [period]);
-  const q = useMemo(() => queries(range.from, range.to), [range]);
+  const previewRange = useMemo(() => rangeOf(period), [period]);
+  const activeRange = useMemo(
+    () => (stats && stats.period === period ? { from: stats.from, to: stats.to } : stats ? { from: stats.from, to: stats.to } : previewRange),
+    [stats, period, previewRange],
+  );
+  const headerRange = stats?.period === period ? { from: stats.from, to: stats.to } : previewRange;
+  const q = useMemo(() => queries(activeRange.from, activeRange.to), [activeRange]);
 
   useEffect(() => {
     if (!isReady("jira")) return;
     let alive = true;
     setLoading(true);
     setError(null);
-    Promise.all([
-      searchAll(q.handled),
-      searchAll(q.resolved),
-      api.jiraSearch(q.assigned, 0, 1),
-      api.jiraSearch(MY_UNRESOLVED_JQL, 0, 1),
-      api.jiraMyWorklogs(range.from, range.to).then((list) => list.reduce((n, w) => n + w.seconds, 0), () => null),
-    ]).then(
-      ([handled, resolved, assigned, unresolved, worklogSeconds]) => {
+    api.jiraPersonalStats(period, true).then(
+      (res) => {
         if (!alive) return;
-        setStats({ handled, resolved, assigned: assigned.total, unresolved: unresolved.total, worklogSeconds });
+        setStats(res);
         setLoading(false);
       },
       (e) => {
@@ -113,7 +90,7 @@ export function StatsPage() {
     return () => {
       alive = false;
     };
-  }, [q, range, isReady]);
+  }, [period, isReady]);
 
   if (!isReady("jira")) {
     return (
@@ -129,7 +106,7 @@ export function StatsPage() {
         <div>
           <h1>统计</h1>
           <p className="muted small">
-            {range.from} 至 {range.to} · 处理过：你修改过状态的问题；解决：这段时间内解决、经办人是你或由你流转的问题；解决用时：从创建到解决
+            {headerRange.from} 至 {headerRange.to} · 处理过：你修改过状态的问题；解决：这段时间内解决、经办人是你或由你流转的问题；解决用时：从创建到解决
           </p>
         </div>
       </header>
@@ -142,16 +119,9 @@ export function StatsPage() {
       </div>
       {error && <ErrorBox message={error} />}
       {!stats && !error && <Skeleton lines={8} height={18} />}
-      {stats && <StatsBody stats={stats} range={range} queries={q} loading={loading} />}
+      {stats && <StatsBody stats={stats} range={activeRange} queries={q} loading={loading} />}
     </section>
   );
-}
-
-function median(values: number[]): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 const DAY_MS = 86400000;
@@ -166,24 +136,38 @@ function formatHours(seconds: number): string {
   return hours < 10 ? `${Number(hours.toFixed(1))}h` : `${Math.round(hours)}h`;
 }
 
-function StatsBody({ stats, range, queries: q, loading }: { stats: Stats; range: { from: string; to: string }; queries: ReturnType<typeof queries>; loading: boolean }) {
+function StatsBody({ stats, range, queries: q, loading }: { stats: JiraPersonalStats; range: { from: string; to: string }; queries: ReturnType<typeof queries>; loading: boolean }) {
   const { navigate } = useNav();
   const menus = useMenus();
-  const resolved = stats.resolved.issues;
-  const durations = resolved.map((i) => i.extra?.resolutiondate && (parseTime(i.extra.resolutiondate).getTime() - parseTime(i.created).getTime()) / DAY_MS).filter((d): d is number => typeof d === "number" && d >= 0);
-  const medianDays = median(durations);
+  const resolved = stats.resolvedIssues ?? [];
+  const handled = stats.handledIssues ?? [];
+  const durationCount = useMemo(
+    () =>
+      resolved.filter((i) => {
+        const at = i.extra?.resolutiondate;
+        return Boolean(at && parseTime(at).getTime() >= parseTime(i.created).getTime());
+      }).length,
+    [resolved],
+  );
+  const medianDays = stats.medianResolutionDays;
   const buckets = useMemo(() => bucketize(resolved, range.from, range.to), [resolved, range]);
-  const handled = stats.handled.issues;
+  const projectKeys = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const issue of handled) {
+      if (!map.has(issue.project.name)) map.set(issue.project.name, projectKeyOf(issue.key));
+    }
+    return map;
+  }, [handled]);
   const open = (jql: string) => navigate({ page: "jira", jql });
 
   return (
     <div className={`stats-body${loading ? " refreshing" : ""}`}>
       <div className="kpi-row">
-        <Kpi label="处理过的问题" value={stats.handled.total} onClick={() => open(q.handled)} />
-        <Kpi label="解决的问题" value={stats.resolved.total} onClick={() => open(q.resolved)} />
-        <Kpi label="新分配给我" value={stats.assigned} onClick={() => open(q.assigned)} />
-        <Kpi label="当前未解决" value={stats.unresolved} onClick={() => open(MY_UNRESOLVED_JQL)} />
-        <Kpi label="解决用时（中位数）" value={medianDays === null ? "—" : formatDays(medianDays)} hint={durations.length > 0 ? `共 ${durations.length} 个问题` : undefined} />
+        <Kpi label="处理过的问题" value={stats.handledTotal} onClick={() => open(q.handled)} />
+        <Kpi label="解决的问题" value={stats.resolvedTotal} onClick={() => open(q.resolved)} />
+        <Kpi label="新分配给我" value={stats.assignedTotal} onClick={() => open(q.assigned)} />
+        <Kpi label="当前未解决" value={stats.unresolvedTotal} onClick={() => open(MY_UNRESOLVED_JQL)} />
+        <Kpi label="解决用时（中位数）" value={medianDays === null ? "—" : formatDays(medianDays)} hint={durationCount > 0 ? `共 ${durationCount} 个问题` : undefined} />
         <Kpi label="登记工时" value={stats.worklogSeconds === null ? "—" : formatHours(stats.worklogSeconds)} hint={stats.worklogSeconds === 0 ? "这段时间没有登记" : undefined} />
       </div>
 
@@ -195,14 +179,48 @@ function StatsBody({ stats, range, queries: q, loading }: { stats: Stats; range:
       </div>
 
       <div className="stats-grid">
-        <Breakdown title="按项目" issues={handled} keyOf={(i) => [i.project.name]} />
-        <Breakdown title="按模块" issues={handled} keyOf={(i) => (i.extra?.components ? i.extra.components.split("、") : ["未设置模块"])} />
-        <Breakdown title="按问题类型" issues={handled} keyOf={(i) => [i.issueType.name]} />
+        <Breakdown
+          title="按项目"
+          buckets={stats.byProject}
+          onSelect={(name, isOther, topNames) => {
+            if (isOther) {
+              const excluded = topNames.map((n) => jqlString(projectKeys.get(n) ?? n)).join(", ");
+              open(`project not in (${excluded}) AND ${q.handledClause} ORDER BY updated DESC`);
+            } else {
+              open(`project = ${jqlString(projectKeys.get(name) ?? name)} AND ${q.handledClause} ORDER BY updated DESC`);
+            }
+          }}
+        />
+        <Breakdown
+          title="按模块"
+          buckets={stats.byComponent}
+          onSelect={(name, isOther) => {
+            if (isOther) {
+              open(q.handled);
+            } else if (name === "未设置模块") {
+              open(`component is EMPTY AND ${q.handledClause} ORDER BY updated DESC`);
+            } else {
+              open(`component = ${jqlString(name)} AND ${q.handledClause} ORDER BY updated DESC`);
+            }
+          }}
+        />
+        <Breakdown
+          title="按问题类型"
+          buckets={stats.byType}
+          onSelect={(name, isOther, topNames) => {
+            if (isOther) {
+              const excluded = topNames.map(jqlString).join(", ");
+              open(`issuetype not in (${excluded}) AND ${q.handledClause} ORDER BY updated DESC`);
+            } else {
+              open(`issuetype = ${jqlString(name)} AND ${q.handledClause} ORDER BY updated DESC`);
+            }
+          }}
+        />
       </div>
 
       <div className="card">
         <div className="card-title">
-          <h2>解决的问题 {stats.resolved.total > resolved.length && <span className="muted small">（显示前 {resolved.length} 个）</span>}</h2>
+          <h2>解决的问题 {stats.resolvedTotal > resolved.length && <span className="muted small">（显示前 {resolved.length} 个）</span>}</h2>
           <button className="btn subtle" onClick={() => open(q.resolved)}>
             在列表中查看 <ExternalLink size={13} />
           </button>
@@ -382,24 +400,59 @@ function ColumnChart({ buckets }: { buckets: Bucket[] }) {
   );
 }
 
-/** 分布：横向条形，最多 8 项，其余合并为“其他”。 */
-function Breakdown({ title, issues, keyOf }: { title: string; issues: IssueSummary[]; keyOf: (i: IssueSummary) => string[] }) {
-  const rows = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const issue of issues) for (const k of keyOf(issue)) counts.set(k, (counts.get(k) ?? 0) + 1);
-    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-    if (sorted.length <= 8) return sorted;
-    const rest = sorted.slice(7).reduce((n, [, c]) => n + c, 0);
-    return [...sorted.slice(0, 7), [`其他 ${sorted.length - 7} 项`, rest] as [string, number]];
-  }, [issues, keyOf]);
-  const max = Math.max(1, ...rows.map(([, c]) => c));
+/** 分布：横向条形，最多 8 项，其余合并为“其他”；点击单行可在问题列表中下钻查看。 */
+function Breakdown({
+  title,
+  buckets,
+  onSelect,
+}: {
+  title: string;
+  buckets: BucketCount[];
+  onSelect?: (name: string, isOther: boolean, topNames: string[]) => void;
+}) {
+  const { rows, topNames } = useMemo(() => {
+    const sorted = [...buckets].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    if (sorted.length <= 8) {
+      return {
+        rows: sorted.map((b) => ({ name: b.name, count: b.count, isOther: false })),
+        topNames: sorted.map((b) => b.name),
+      };
+    }
+    const top = sorted.slice(0, 7);
+    const rest = sorted.slice(7).reduce((n, b) => n + b.count, 0);
+    return {
+      rows: [
+        ...top.map((b) => ({ name: b.name, count: b.count, isOther: false })),
+        { name: `其他 ${sorted.length - 7} 项`, count: rest, isOther: true },
+      ],
+      topNames: top.map((b) => b.name),
+    };
+  }, [buckets]);
+  const max = Math.max(1, ...rows.map((r) => r.count));
   return (
     <div className="card breakdown">
       <h2>{title}</h2>
       {rows.length === 0 && <p className="muted small">没有数据</p>}
       <ul>
-        {rows.map(([name, count]) => (
-          <li key={name} title={`${name}：${count} 个`}>
+        {rows.map(({ name, count, isOther }) => (
+          <li
+            key={name}
+            title={onSelect ? `${name}：${count} 个（点击在问题列表中查看）` : `${name}：${count} 个`}
+            style={onSelect ? { cursor: "pointer" } : undefined}
+            role={onSelect ? "button" : undefined}
+            tabIndex={onSelect ? 0 : undefined}
+            onClick={onSelect ? () => onSelect(name, isOther, topNames) : undefined}
+            onKeyDown={
+              onSelect
+                ? (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelect(name, isOther, topNames);
+                    }
+                  }
+                : undefined
+            }
+          >
             <span className="ellipsis breakdown-name">{name}</span>
             <span className="breakdown-track">
               <span className="breakdown-bar" style={{ width: `${(count / max) * 100}%` }} />

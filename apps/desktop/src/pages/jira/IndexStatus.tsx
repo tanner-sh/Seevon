@@ -1,9 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api, type IndexStatus } from "../../api";
-
-/** 后端问题库有变化（同步进度、同步完成）时发出的事件。 */
-const INDEX_EVENT = "jira-index-changed";
+import { api, JIRA_INDEX_EVENT, type IndexStatus } from "../../api";
 
 /** 本机问题库的状态，同步过程中随进度更新。 */
 export function useIndexStatus(): IndexStatus | null {
@@ -14,7 +10,7 @@ export function useIndexStatus(): IndexStatus | null {
     refresh();
     // 同步时每页都会发事件，合并成每秒最多刷新一次
     let timer: number | null = null;
-    const unlisten = listen(INDEX_EVENT, () => {
+    const unsubscribe = api.subscribe(JIRA_INDEX_EVENT, () => {
       if (timer === null) {
         timer = window.setTimeout(() => {
           timer = null;
@@ -25,7 +21,7 @@ export function useIndexStatus(): IndexStatus | null {
     return () => {
       alive = false;
       if (timer !== null) window.clearTimeout(timer);
-      void unlisten.then((fn) => fn());
+      unsubscribe();
     };
   }, []);
   return status;

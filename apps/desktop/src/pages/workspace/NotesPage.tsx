@@ -17,9 +17,7 @@ export function NotesPage() {
   const [deletedNotes, setDeletedNotes] = useState<DocSummary[]>([]);
   const [showTrash, setShowTrash] = useState(false);
   const [filter, setFilter] = useState("");
-  const [selected, setSelected] = useState<string | null>(
-    current.docId && !current.docId.startsWith("daily-") ? current.docId : null,
-  );
+  const [selected, setSelected] = useState<string | null>(current.docId ?? null);
   const [error, setError] = useState<string | null>(null);
   const contextMenu = useContextMenu();
 
@@ -41,7 +39,7 @@ export function NotesPage() {
   useWorkspaceRefresh(load);
 
   useEffect(() => {
-    if (current.page === "notes" && current.docId && !current.docId.startsWith("daily-")) {
+    if (current.page === "notes" && current.docId) {
       setSelected(current.docId);
     }
   }, [current]);

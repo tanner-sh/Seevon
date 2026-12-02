@@ -25,6 +25,7 @@ seevon-desktop-os.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 chrono.workspace = true
+dirs.workspace = true
 serde_json.workspace = true
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-clipboard-manager.workspace = true

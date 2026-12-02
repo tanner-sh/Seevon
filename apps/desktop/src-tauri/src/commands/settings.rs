@@ -1,6 +1,6 @@
 //! 设置、连接测试、命令行安装、MCP 策略与外部操作审计命令。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use seevon_application::settings_ops::{self, Settings, SettingsInput};
 use seevon_core::{ConnectionInfo, Error, McpAccessConfig, Result, Service};
@@ -22,6 +22,7 @@ pub async fn save_settings(
     input: SettingsInput,
 ) -> Result<Settings> {
     let prev = state.ctx.config();
+    // `settings_ops::save_settings` 内部已向前端发出 `SETTINGS_CHANGED_EVENT` 与 `ATTENTION_EVENT`
     let next = settings_ops::save_settings(&state.ctx, input)?;
     for svc in &next.services {
         if prev.endpoint(svc.service).base_url != svc.base_url {
@@ -38,6 +39,7 @@ pub async fn clear_token(
     service: Service,
 ) -> Result<Settings> {
     super::session::close_login_window(&app, service);
+    // `settings_ops::clear_token` 内部已向前端发出 `SETTINGS_CHANGED_EVENT` 与 `ATTENTION_EVENT`
     settings_ops::clear_token(&state.ctx, service)
 }
 
@@ -56,6 +58,7 @@ pub fn mcp_save_settings(
     state: State<'_, AppState>,
     settings: McpAccessConfig,
 ) -> Result<McpAccessConfig> {
+    // `settings_ops::save_mcp_settings` 内部已向前端发出 `SETTINGS_CHANGED_EVENT`
     settings_ops::save_mcp_settings(&state.ctx, settings)
 }
 
@@ -70,8 +73,10 @@ pub async fn audit_logs(state: State<'_, AppState>, limit: Option<usize>) -> Res
 pub struct CliMcpStatus {
     pub binary_path: Option<String>,
     pub symlink_path: String,
+    pub local_bin_dir: String,
     pub installed_in_local_bin: bool,
     pub local_bin_in_path: bool,
+    pub path_hint: String,
     pub ipc_online: bool,
     pub ipc_socket: String,
     pub mcp_json_snippet: String,
@@ -83,7 +88,7 @@ fn bin_name() -> &'static str {
     if cfg!(windows) { "seevon.exe" } else { "seevon" }
 }
 
-fn is_usable_binary(path: &std::path::Path) -> bool {
+fn is_usable_binary(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
@@ -121,22 +126,80 @@ fn find_seevon_binary(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
 fn user_local_bin_target() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    let local_data = dirs::data_local_dir()
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .or_else(|| {
+            dirs::home_dir()
+                .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+                .map(|h| h.join("AppData").join("Local"))
+        })
+        .ok_or_else(|| Error::Other("无法解析本地应用数据目录".into()))?;
+    Ok(local_data.join("Seevon").join("bin").join("seevon.exe"))
+}
+
+#[cfg(not(windows))]
+fn user_local_bin_target() -> Result<PathBuf> {
+    let home = dirs::home_dir()
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .ok_or_else(|| Error::Other("无法解析用户主目录".into()))?;
     Ok(home.join(".local").join("bin").join(bin_name()))
 }
 
+fn paths_match(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            p.to_string_lossy()
+                .trim_end_matches(['\\', '/'])
+                .to_ascii_lowercase()
+        };
+        norm(a) == norm(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+fn format_path_hint(local_bin_dir: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!(
+            "[Environment]::SetEnvironmentVariable(\"Path\", \"$env:Path;{}\", \"User\")",
+            local_bin_dir.to_string_lossy()
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = local_bin_dir;
+        "export PATH=\"$HOME/.local/bin:$PATH\"".to_string()
+    }
+}
+
+fn resolve_ipc_endpoint_display(paths: &seevon_core::AppPaths) -> String {
+    if let Ok(bytes) = std::fs::read(paths.ipc_endpoint_file())
+        && let Ok(meta) = serde_json::from_slice::<seevon_application::ipc::IpcEndpointMeta>(&bytes)
+        && !meta.address.is_empty()
+    {
+        return meta.address;
+    }
+    paths.ipc_socket_path().to_string_lossy().into_owned()
+}
+
 #[tauri::command]
-pub fn cli_mcp_status(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<CliMcpStatus> {
+pub async fn cli_mcp_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CliMcpStatus> {
     let binary = find_seevon_binary(Some(&app));
     let symlink = user_local_bin_target()?;
     let installed_in_local_bin = symlink.exists();
     let local_bin_dir = symlink.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let local_bin_in_path = std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|p| p == local_bin_dir));
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|p| paths_match(&p, &local_bin_dir)));
+    let path_hint = format_path_hint(&local_bin_dir);
     let cmd_display = if installed_in_local_bin && local_bin_in_path {
         "seevon".to_string()
     } else if installed_in_local_bin {
@@ -162,14 +225,18 @@ pub fn cli_mcp_status(app: tauri::AppHandle, state: State<'_, AppState>) -> Resu
         "[mcp_servers.seevon]\ncommand = \"{}\"\nargs = [\"mcp\", \"serve\"]",
         cmd_display.replace('\\', "\\\\")
     );
+    let ipc_online = seevon_application::probe_ipc_alive(&state.ctx.paths).await;
+    let ipc_socket = resolve_ipc_endpoint_display(&state.ctx.paths);
 
     Ok(CliMcpStatus {
         binary_path: binary.map(|p| p.to_string_lossy().into_owned()),
         symlink_path: symlink.to_string_lossy().into_owned(),
+        local_bin_dir: local_bin_dir.to_string_lossy().into_owned(),
         installed_in_local_bin,
         local_bin_in_path,
-        ipc_online: state.ctx.paths.ipc_endpoint_file().is_file(),
-        ipc_socket: state.ctx.paths.ipc_socket_path().to_string_lossy().into_owned(),
+        path_hint,
+        ipc_online,
+        ipc_socket,
         mcp_json_snippet,
         claude_code_command,
         codex_toml_snippet,
@@ -177,7 +244,10 @@ pub fn cli_mcp_status(app: tauri::AppHandle, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
-pub fn cli_install_path(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<CliMcpStatus> {
+pub async fn cli_install_path(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CliMcpStatus> {
     let binary = find_seevon_binary(Some(&app)).ok_or_else(|| {
         Error::Other("尚未找到随包安装的 seevon 命令行组件，请重新安装桌面应用或运行 `cargo build -p seevon-cli`".into())
     })?;
@@ -203,5 +273,27 @@ pub fn cli_install_path(app: tauri::AppHandle, state: State<'_, AppState>) -> Re
     }
     #[cfg(not(unix))]
     std::fs::copy(&binary, &target)?;
-    cli_mcp_status(app, state)
+    cli_mcp_status(app, state).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_target_and_path_hint_match_current_platform() {
+        let target = user_local_bin_target().unwrap();
+        let dir = target.parent().unwrap();
+        let hint = format_path_hint(dir);
+        #[cfg(windows)]
+        {
+            assert!(target.ends_with(r"Seevon\bin\seevon.exe"));
+            assert!(hint.contains("SetEnvironmentVariable"));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(target.ends_with(".local/bin/seevon"));
+            assert_eq!(hint, "export PATH=\"$HOME/.local/bin:$PATH\"");
+        }
+    }
 }

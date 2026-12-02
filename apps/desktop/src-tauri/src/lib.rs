@@ -10,7 +10,7 @@ mod shortcuts;
 mod state;
 mod tray;
 
-use commands::{activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session, settings, tasks, tools, weekly, wiki, worklog, workspace};
+use commands::{activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session, settings, tasks, weekly, wiki, worklog, workspace};
 use seevon_core::secrets::Store;
 use tauri::Manager;
 
@@ -126,6 +126,7 @@ pub fn run() {
             jira::jira_open_attachment,
             jira::jira_download_attachment,
             jira::jira_preview_attachment,
+            jira::jira_personal_stats,
             jira::jira_edit_fields,
             jira::jira_update_issue,
             jira::jira_cached_create_projects,
@@ -179,6 +180,8 @@ pub fn run() {
             wiki::wiki_preview_save,
             wiki::wiki_save,
             wiki::wiki_create,
+            wiki::wiki_prepare_kb_storage,
+            wiki::wiki_conflict_diff,
             wiki::wiki_index_status,
             wiki::wiki_index_sync,
             wiki::wiki_index_rebuild,
@@ -211,6 +214,8 @@ pub fn run() {
             gitlab::gl_mr_merge,
             gitlab::gl_mr_update,
             gitlab::gl_mr_create,
+            gitlab::gl_pipelines,
+            gitlab::gl_pipeline_jobs,
             search::global_search,
             session::web_access_status,
             session::web_login,
@@ -226,8 +231,6 @@ pub fn run() {
             workspace::ws_docs,
             workspace::ws_doc,
             workspace::ws_full_docs,
-            workspace::ws_daily,
-            workspace::ws_daily_days,
             workspace::ws_save_doc,
             workspace::ws_move_doc,
             workspace::ws_delete_doc,
@@ -237,12 +240,17 @@ pub fn run() {
             workspace::ws_backlinks,
             workspace::ws_search,
             workspace::ws_save_asset,
+            workspace::ws_open_asset,
+            workspace::ws_download_asset,
             workspace::ws_preview_asset,
+            workspace::ws_backup,
+            workspace::ws_restore,
             workspace::ws_settings,
             workspace::ws_save_settings,
             workspace::ws_sync,
             workspace::ws_wiki_page,
             workspace::ws_publish_to_wiki,
+            workspace::kb_publish_to_wiki,
             workspace::kb_clip_jira,
             workspace::kb_clip_wiki,
             devbridge::dev_eval_result,
@@ -267,10 +275,6 @@ pub fn run() {
             capture::capture_hide,
             capture::capture_clipboard,
             capture::clipboard_read_text,
-            tools::tools_hidden,
-            tools::tools_set_hidden,
-            tools::tools_pinned_nav,
-            tools::tools_set_pinned_nav,
         ])
         // 关闭主窗口只是隐藏，应用继续在后台同步、提醒；从托盘或程序坞图标重新打开，⌘Q 或托盘菜单“退出”才退出
         .on_window_event(|window, event| match (window.label(), event) {
@@ -290,12 +294,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("启动 Seevon 失败")
-        .run(|app, event| {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                tray::handle_exit_requested(app, &api);
+            }
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
+            tauri::RunEvent::Reopen { .. } => {
                 tray::show_main(app);
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = (app, event);
+            _ => {}
         });
 }

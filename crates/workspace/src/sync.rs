@@ -1,7 +1,7 @@
 //! 多设备同步（`Seevon/v1/` 协议）：仅同步个人工作空间记录（`todo`、`doc`、`asset`）。
 //!
 //! 严禁同步：凭据、自主任务运行状态（`tasks`/`approvals`/`artifacts`）、工作区租约与剪贴板历史。
-//! 已吸收 Swift 版增强：同日日记按行三路合并、`safe_id` 防路径穿越、原子落盘与快照一致性 `dirty` 复位。
+//! 支持确定性冲突副本保护双端离线并发修改、`safe_id` 防路径穿越、原子落盘与快照一致性 `dirty` 复位。
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -11,7 +11,6 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 use seevon_core::{Error, Result};
 use serde::{Deserialize, Serialize};
-use similar::{ChangeTag, TextDiff};
 
 use crate::{AssetMeta, Db, Doc, SyncReport, Todo, Workspace, load_doc, load_todo, new_id, now_ms, write_doc, write_todo};
 
@@ -90,7 +89,9 @@ fn export(conn: &Connection, file: &Path, assets_dir: &Path) -> Result<usize> {
         stmt.query_map([], crate::todo_from_row).db()?.collect::<rusqlite::Result<_>>().db()?
     };
     let docs: Vec<Doc> = {
-        let mut stmt = conn.prepare(&format!("SELECT {} FROM docs WHERE dirty = 1", crate::DOC_COLUMNS)).db()?;
+        let mut stmt = conn
+            .prepare(&format!("SELECT {} FROM docs WHERE dirty = 1 AND kind != 'daily'", crate::DOC_COLUMNS))
+            .db()?;
         stmt.query_map([], crate::doc_from_row).db()?.collect::<rusqlite::Result<_>>().db()?
     };
     let assets: Vec<(AssetMeta, Vec<u8>)> = {
@@ -176,7 +177,9 @@ pub(crate) fn compact(conn: &Connection, file: &Path) -> Result<()> {
         }
     }
     {
-        let mut stmt = conn.prepare(&format!("SELECT {} FROM docs", crate::DOC_COLUMNS)).db()?;
+        let mut stmt = conn
+            .prepare(&format!("SELECT {} FROM docs WHERE kind != 'daily'", crate::DOC_COLUMNS))
+            .db()?;
         for doc in stmt.query_map([], crate::doc_from_row).db()? {
             text.push_str(&serde_json::to_string(&Record::Doc(doc.db()?))?);
             text.push('\n');
@@ -192,7 +195,7 @@ pub(crate) fn compact(conn: &Connection, file: &Path) -> Result<()> {
 fn break_doc_cycles(conn: &Connection, me: &str) -> Result<usize> {
     let pairs: Vec<(String, String)> = {
         let mut stmt = conn
-            .prepare("SELECT id, parent_id FROM docs WHERE parent_id IS NOT NULL")
+            .prepare("SELECT id, parent_id FROM docs WHERE parent_id IS NOT NULL AND kind != 'daily'")
             .db()?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .db()?
@@ -258,10 +261,24 @@ fn import(conn: &Connection, device: &str, file: &Path, assets_dir: &Path, me: &
     let Some(last_newline) = buf.iter().rposition(|b| *b == b'\n') else { return Ok((0, 0)) };
     let chunk = &buf[..=last_newline];
 
+    let parsed_records: Vec<Record> = chunk
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .filter_map(|line| serde_json::from_slice::<Record>(line).ok())
+        .collect();
+    let chunk_doc_ids: HashSet<String> = parsed_records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Doc(d) if !d.id.is_empty() && !d.updated_by.is_empty() && d.kind != "daily" => {
+                Some(d.id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+
     let tx = conn.unchecked_transaction().db()?;
     let (mut imported, mut conflicts) = (0, 0);
-    for line in chunk.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-        let Ok(record) = serde_json::from_slice::<Record>(line) else { continue };
+    for record in parsed_records {
         match record {
             Record::Header { .. } => {}
             Record::Todo(incoming) => {
@@ -275,51 +292,41 @@ fn import(conn: &Connection, device: &str, file: &Path, assets_dir: &Path, me: &
                 }
             }
             Record::Doc(incoming) => {
-                if incoming.id.is_empty() || incoming.updated_by.is_empty() {
+                if incoming.id.is_empty() || incoming.updated_by.is_empty() || incoming.kind == "daily" {
                     continue;
                 }
                 let local = load_doc(&tx, &incoming.id)?;
                 let wins = local.as_ref().is_none_or(|l| newer(incoming.updated_at, &incoming.updated_by, l.updated_at, &l.updated_by));
-                if !wins {
-                    continue;
-                }
-                if let Some(local) = &local
-                    && incoming.base_at != local.updated_at
-                    && local.updated_by == me
-                    && !local.deleted
-                    && !incoming.deleted
-                    && local.content != incoming.content
-                {
-                    // 两台设备同日各自修改日记：按行合并保留两边新增内容并继续同步，不产生冲突副本
-                    if local.kind == "daily" && incoming.kind == "daily" {
-                        let merged = Doc {
-                            content: merge_lines(&incoming.content, &local.content),
-                            base_at: incoming.updated_at,
-                            updated_at: now_ms().max(incoming.updated_at + 1),
-                            updated_by: me.to_string(),
-                            ..incoming.clone()
-                        };
-                        write_doc(&tx, &merged, true)?;
-                        imported += 1;
-                        continue;
+                if wins {
+                    if let Some(local) = &local {
+                        let diverged = !local.deleted
+                            && !incoming.deleted
+                            && (local.content != incoming.content || local.title != incoming.title);
+                        let concurrent = diverged
+                            && incoming.base_at != local.updated_at
+                            && local.base_at != incoming.updated_at;
+                        if (concurrent || (diverged && incoming.base_at != local.updated_at && local.updated_by == me))
+                            && save_conflict_copy(&tx, local, me, &chunk_doc_ids)?
+                        {
+                            conflicts += 1;
+                        }
                     }
-                    let now = now_ms();
-                    let copy = Doc {
-                        id: new_id(),
-                        title: format!("{}（冲突副本）", if local.title.is_empty() { "无标题" } else { &local.title }),
-                        kind: if local.kind == "daily" { "note".into() } else { local.kind.clone() },
-                        day: None,
-                        created_at: now,
-                        updated_at: now,
-                        updated_by: me.to_string(),
-                        base_at: 0,
-                        ..local.clone()
-                    };
-                    write_doc(&tx, &copy, true)?;
-                    conflicts += 1;
+                    write_doc(&tx, &incoming, false)?;
+                    imported += 1;
+                } else if let Some(local) = &local {
+                    let diverged = !local.deleted
+                        && !incoming.deleted
+                        && (local.content != incoming.content || local.title != incoming.title);
+                    let concurrent = diverged
+                        && incoming.base_at != local.updated_at
+                        && local.base_at != incoming.updated_at;
+                    if concurrent
+                        && incoming.updated_by != me
+                        && save_conflict_copy(&tx, &incoming, me, &chunk_doc_ids)?
+                    {
+                        conflicts += 1;
+                    }
                 }
-                write_doc(&tx, &incoming, false)?;
-                imported += 1;
             }
             Record::Asset(meta) => {
                 if !safe_id(&meta.id) {
@@ -343,48 +350,65 @@ fn import(conn: &Connection, device: &str, file: &Path, assets_dir: &Path, me: &
     Ok((imported, conflicts))
 }
 
-/// 按行合并两份同日日记：保留共同行，并在原相对位置保留双方各自新增的行（移植自 Swift 版 `Sync.swift`）。
-pub fn merge_lines(base: &str, other: &str) -> String {
-    let a: Vec<&str> = base.split('\n').collect();
-    let b: Vec<&str> = other.split('\n').collect();
-    let diff = TextDiff::from_slices(&a, &b);
-    let mut removed = HashSet::new();
-    let mut inserted = HashSet::new();
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            ChangeTag::Delete => {
-                if let Some(idx) = change.old_index() {
-                    removed.insert(idx);
-                }
-            }
-            ChangeTag::Insert => {
-                if let Some(idx) = change.new_index() {
-                    inserted.insert(idx);
-                }
-            }
-            ChangeTag::Equal => {}
+/// 生成符合 `safe_id` 约束的确定性冲突副本 ID，确保快照重写或重复同步时幂等去重。
+pub(crate) fn conflict_doc_id(doc_id: &str, updated_by: &str, updated_at: i64) -> String {
+    let sanitize = |s: &str| -> String {
+        let out: String = s
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' { b as char } else { '_' })
+            .collect();
+        if out.is_empty() { "x".into() } else { out }
+    };
+    let ts = if updated_at < 0 {
+        format!("n{}", updated_at.unsigned_abs())
+    } else {
+        updated_at.to_string()
+    };
+    let raw = format!("conflict-{}-{}-{ts}", sanitize(doc_id), sanitize(updated_by));
+    if raw.len() <= 200 {
+        raw
+    } else {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for &b in doc_id
+            .as_bytes()
+            .iter()
+            .chain(b":")
+            .chain(updated_by.as_bytes())
+            .chain(b":")
+            .chain(ts.as_bytes())
+        {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
         }
+        format!("{}-{hash:016x}", &raw[..180])
     }
-    let mut merged = Vec::with_capacity(a.len() + b.len());
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < a.len() || j < b.len() {
-        if i < a.len() && removed.contains(&i) {
-            merged.push(a[i]);
-            i += 1;
-            continue;
-        }
-        if j < b.len() && inserted.contains(&j) {
-            merged.push(b[j]);
-            j += 1;
-            continue;
-        }
-        if i < a.len() {
-            merged.push(a[i]);
-        }
-        i += 1;
-        j += 1;
+}
+
+fn save_conflict_copy(
+    tx: &Connection,
+    loser: &Doc,
+    me: &str,
+    chunk_doc_ids: &HashSet<String>,
+) -> Result<bool> {
+    let conflict_id = conflict_doc_id(&loser.id, &loser.updated_by, loser.updated_at);
+    debug_assert!(safe_id(&conflict_id));
+    if chunk_doc_ids.contains(&conflict_id) || load_doc(tx, &conflict_id)?.is_some() {
+        return Ok(false);
     }
-    merged.join("\n")
+    let now = Workspace::stamp(Some(loser.updated_at));
+    let base_title = if loser.title.is_empty() { "无标题" } else { &loser.title };
+    let copy = Doc {
+        id: conflict_id,
+        title: format!("{base_title}（冲突副本）"),
+        created_at: now,
+        updated_at: now,
+        updated_by: me.to_string(),
+        base_at: 0,
+        deleted: false,
+        ..loser.clone()
+    };
+    write_doc(tx, &copy, true)?;
+    Ok(true)
 }
 
 fn read_generation(f: &mut fs::File) -> Result<String> {

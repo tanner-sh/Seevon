@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CircleDot, FileText, FolderGit2, GitPullRequest, Loader2, Search, Square } from "lucide-react";
+import { CircleDot, FileText, FolderGit2, GitPullRequest, Loader2, Search, Sparkles, Square } from "lucide-react";
 import type { SearchResults } from "../api";
 import { ErrorBox, StatusPill } from "../components/common";
 import { HIT_GROUPS, HIT_ICONS, MR_STATES } from "../components/CommandPalette";
@@ -7,14 +7,16 @@ import { useMenus } from "../components/MenuHost";
 import { detailWindowMenuItem, detailWindowTarget, useDetailRowOpen } from "../components/DetailWindowActions";
 import { formatTime } from "../lib/format";
 import { Highlight, useUnifiedSearch } from "../lib/search";
+import { TaskStatusPill } from "./intelligence/TaskStatusPill";
 import { backlinkTarget } from "./workspace/Backlinks";
 import { useNav, type NavTarget } from "../state/nav";
 
-type Scope = "all" | "workspace" | "jira" | "wiki" | "gitlab";
+type Scope = "all" | "workspace" | "tasks" | "jira" | "wiki" | "gitlab";
 
 const SCOPES: [Scope, string][] = [
   ["all", "全部"],
   ["workspace", "工作空间"],
+  ["tasks", "自主任务"],
   ["jira", "Jira"],
   ["wiki", "Wiki"],
   ["gitlab", "GitLab"],
@@ -29,6 +31,8 @@ function count(results: SearchResults | null, scope: Scope): number {
   switch (scope) {
     case "workspace":
       return results.workspace.length;
+    case "tasks":
+      return results.tasks.length;
     case "jira":
       return results.issues.length;
     case "wiki":
@@ -40,7 +44,7 @@ function count(results: SearchResults | null, scope: Scope): number {
   }
 }
 
-/** 统一搜索：工作空间、Jira 问题、Wiki 页面、GitLab 合并请求和项目，按类型筛选。 */
+/** 统一搜索：工作空间、自主任务、Jira 问题、Wiki 页面、GitLab 合并请求和项目，按类型筛选。 */
 export function SearchPage() {
   const { current } = useNav();
   const [input, setInput] = useState(current.searchQuery ?? "");
@@ -70,7 +74,7 @@ export function SearchPage() {
       <header className="page-header">
         <div>
           <h1>搜索</h1>
-          <p className="muted small">本机数据（待办、笔记、知识库、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。</p>
+          <p className="muted small">本机数据（待办、笔记、知识库、自主任务、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。</p>
         </div>
       </header>
       <div className="input-icon search-input">
@@ -100,6 +104,22 @@ export function SearchPage() {
                   <Row key={`${h.itemType}-${h.id}`} icon={<Icon size={15} />} target={backlinkTarget(h)} title={h.title || "无标题"} query={q} meta={HIT_GROUPS[h.kind]} snippet={h.snippet} done={h.done} />
                 );
               })}
+            </ResultGroup>
+          )}
+          {show("tasks") && results.tasks.length > 0 && (
+            <ResultGroup title="自主任务" n={results.tasks.length} more={more("tasks", results.tasks.length)}>
+              {take(results.tasks).map((t) => (
+                <Row
+                  key={t.id}
+                  icon={<Sparkles size={15} />}
+                  target={{ page: "tasks", taskId: t.id }}
+                  title={t.title || "未命名任务"}
+                  query={q}
+                  meta={`${t.spec.workflowId} · rev.${t.revision} · ${formatTime(new Date(t.updatedAt).toISOString())}`}
+                  snippet={t.objective}
+                  extra={<TaskStatusPill status={t.status} small />}
+                />
+              ))}
             </ResultGroup>
           )}
           {show("jira") && results.issues.length > 0 && (
@@ -214,4 +234,3 @@ function Row(props: {
     </li>
   );
 }
-

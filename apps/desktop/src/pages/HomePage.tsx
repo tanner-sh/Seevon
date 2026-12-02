@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, CheckCircle2, Clock3, Plug, Plus, Sparkles } from "lucide-react";
-import { api, errorMessage, TASKS_EVENT, type Project, type Task, type WeeklyView, type WikiRecent } from "../api";
+import { ArrowRight, CheckCircle2, Clock3, ExternalLink, PackageCheck, Plug, Plus, Sparkles } from "lucide-react";
+import { api, errorMessage, TASKS_EVENT, type Artifact, type Project, type Task, type WeeklyView, type WikiRecent } from "../api";
 import { ErrorBox, Skeleton, StatusPill, SysImg } from "../components/common";
 import { formatTime } from "../lib/format";
 import { matchesMyUnresolvedIssue, removeIssueFromResult, updateIssueInResult, useJiraIssueChange } from "../lib/jiraChanges";
+import { openLink } from "../lib/links";
 import { reminderLabel, useReminders } from "../lib/reminders";
 import { useNav } from "../state/nav";
 import { useSettings } from "../state/settings";
@@ -14,12 +15,20 @@ import { useIssueMenu } from "./jira/issueMenu";
 import { MY_UNRESOLVED_JQL } from "./jira/jql";
 import { AttentionCalm, AttentionCard } from "./workspace/AttentionCard";
 import { TodayTodos } from "./workspace/TodayTodos";
-import { today } from "../lib/workspace";
+import { today, useWorkspaceRefresh } from "../lib/workspace";
 import { clock, eventTarget, reportText, ReportDialog, timeline, WORK_ICONS } from "./workspace/WorkLog";
 import { DelegateTaskDialog } from "./intelligence/DelegateTaskDialog";
 import { TaskStatusPill } from "./intelligence/TaskStatusPill";
 
 type Loadable<T> = { status: "loading" } | { status: "ok"; data: T } | { status: "error"; message: string } | { status: "off" };
+
+const ARTIFACT_KIND_LABELS: Record<Artifact["kind"], string> = {
+  patch: "补丁",
+  merge_request: "MR",
+  document: "文档",
+  test_report: "测试报告",
+  summary: "摘要",
+};
 
 function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Promise<T | null>, revision?: object) {
   const [state, setState] = useState<Loadable<T>>(enabled ? { status: "loading" } : { status: "off" });
@@ -43,7 +52,7 @@ function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Pro
 }
 
 export function HomePage() {
-  const { isReady, settings } = useSettings();
+  const { isReady, settings, baseUrl } = useSettings();
   const { navigate } = useNav();
   const bindOpen = useDetailRowOpen();
   const menus = useMenus();
@@ -51,6 +60,7 @@ export function HomePage() {
   const [issueChange, setIssueChange] = useState<{ excludedKey?: string }>();
   const [creatingTask, setCreatingTask] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const issueMenu = useIssueMenu();
   const reminders = useReminders();
   const reminderOf = new Map((reminders?.items ?? []).map((r, i) => [r.key, { ...r, rank: i }]));
@@ -85,9 +95,12 @@ export function HomePage() {
   });
 
   useEffect(() => {
-    const loadTasks = () => api.taskList().then(setTasks, () => {});
-    loadTasks();
-    return api.subscribe(TASKS_EVENT, loadTasks);
+    const loadIntelligence = () => {
+      api.taskList().then(setTasks, () => {});
+      api.artifactList().then(setArtifacts, () => {});
+    };
+    loadIntelligence();
+    return api.subscribe(TASKS_EVENT, loadIntelligence);
   }, []);
 
   const now = new Date();
@@ -142,6 +155,49 @@ export function HomePage() {
                     <TaskStatusPill status={t.status} small />
                     <span className="muted small nowrap">{formatTime(new Date(t.updatedAt).toISOString())}</span>
                   </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="card home-card">
+          <div className="card-title">
+            <h2>
+              最近交付 {artifacts.length > 0 && <span className="count">{artifacts.length}</span>}
+            </h2>
+            <button className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
+              全部 <ArrowRight size={14} />
+            </button>
+          </div>
+          {artifacts.length === 0 ? (
+            <p className="muted small">
+              <PackageCheck size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+              暂无已交付成果。自主任务生成的补丁、合并请求、文档与测试报告会归档在这里。
+            </p>
+          ) : (
+            <ul className="home-list">
+              {artifacts.slice(0, 6).map((a) => (
+                <li key={a.id}>
+                  <div className="home-row">
+                    {a.verified ? <CheckCircle2 size={13} className="ok-text" /> : <Clock3 size={13} className="muted" />}
+                    <button className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
+                      {a.title}
+                    </button>
+                    <span className="pill small">{ARTIFACT_KIND_LABELS[a.kind] ?? a.kind}</span>
+                    <span className="muted small nowrap">{formatTime(new Date(a.createdAt).toISOString())}</span>
+                    {a.externalUrl && (
+                      <button
+                        type="button"
+                        className="btn subtle icon"
+                        title="打开关联链接"
+                        aria-label="打开关联链接"
+                        onClick={() => void openLink(a.externalUrl!, baseUrl, navigate)}
+                      >
+                        <ExternalLink size={13} />
+                      </button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -292,7 +348,9 @@ export function HomePage() {
 function WorkLogCard() {
   const { navigate } = useNav();
   const day = today();
-  const [log] = useLoad(true, () => api.wsWorklog(day));
+  const [wsRev, setWsRev] = useState({});
+  useWorkspaceRefresh(() => setWsRev({}));
+  const [log] = useLoad(true, () => api.wsWorklog(day), undefined, wsRev);
   const [report, setReport] = useState<string | null>(null);
   return (
     <div className="card home-card">

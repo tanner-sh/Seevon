@@ -25,6 +25,9 @@ pub const JIRA_INDEX_EVENT: &str = "jira-index-changed";
 pub const WIKI_INDEX_EVENT: &str = "wiki-index-changed";
 pub const WIKI_PAGE_CHANGED_EVENT: &str = "wiki-page-changed";
 pub const TRANSFER_PROGRESS_EVENT: &str = "transfer-progress";
+pub const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
+pub const ACTIVITY_CHANGED_EVENT: &str = "activity-changed";
+pub const JIRA_ISSUE_CHANGED_EVENT: &str = "seevon-jira-issue-changed";
 
 /// 事件发布端口：桌面端实现为 `AppHandle::emit`，独立 CLI/MCP 实现为空操作，未来服务端实现为 SSE 广播。
 pub trait EventSink: Send + Sync {

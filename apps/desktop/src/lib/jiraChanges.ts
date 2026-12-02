@@ -1,18 +1,15 @@
 import { useEffect, useRef } from "react";
-import { isTauri } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { FieldInfo, IssueDetail, IssueSummary, SearchResult } from "@seevon/types";
+import { api, isDesktopRuntime, JIRA_ISSUE_CHANGED_EVENT, type FieldInfo, type IssueDetail, type IssueSummary, type SearchResult } from "../api";
 import { parseTime } from "./format";
 
-const ISSUE_CHANGED = "seevon-jira-issue-changed";
 type WindowIssueChange = { source: string; issue: IssueDetail };
 
 export async function reportIssueChange(request: Promise<IssueDetail>): Promise<IssueDetail> {
   const issue = await request;
-  window.dispatchEvent(new CustomEvent(ISSUE_CHANGED, { detail: issue }));
-  if (isTauri()) {
-    void emit(ISSUE_CHANGED, { source: getCurrentWindow().label, issue } satisfies WindowIssueChange).catch(() => {});
+  window.dispatchEvent(new CustomEvent(JIRA_ISSUE_CHANGED_EVENT, { detail: issue }));
+  if (isDesktopRuntime()) {
+    void api.emit(JIRA_ISSUE_CHANGED_EVENT, { source: getCurrentWindow().label, issue } satisfies WindowIssueChange).catch(() => {});
   }
   return issue;
 }
@@ -21,17 +18,17 @@ export function useJiraIssueChange(onChange: (issue: IssueDetail, remote: boolea
   const latest = useRef(onChange);
   latest.current = onChange;
   useEffect(() => {
-    let active = true;
     const listener = (event: Event) => latest.current((event as CustomEvent<IssueDetail>).detail, false);
-    window.addEventListener(ISSUE_CHANGED, listener);
-    const label = isTauri() ? getCurrentWindow().label : null;
-    const subscription = label && listen<WindowIssueChange>(ISSUE_CHANGED, ({ payload }) => {
-      if (active && payload.source !== label) latest.current(payload.issue, true);
-    }).catch(() => undefined);
+    window.addEventListener(JIRA_ISSUE_CHANGED_EVENT, listener);
+    const label = isDesktopRuntime() ? getCurrentWindow().label : null;
+    const unsubscribe = label
+      ? api.subscribe<WindowIssueChange>(JIRA_ISSUE_CHANGED_EVENT, (payload) => {
+          if (payload.source !== label) latest.current(payload.issue, true);
+        })
+      : null;
     return () => {
-      active = false;
-      window.removeEventListener(ISSUE_CHANGED, listener);
-      if (subscription) void subscription.then((unlisten) => unlisten?.());
+      window.removeEventListener(JIRA_ISSUE_CHANGED_EVENT, listener);
+      unsubscribe?.();
     };
   }, []);
 }

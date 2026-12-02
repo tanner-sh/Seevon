@@ -52,13 +52,16 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
     assert!(link_arr.iter().any(|l| l["relation"] == "delegated_to" && l["targetType"] == "task"));
     assert!(link_arr.iter().any(|l| l["targetType"] == "jira" && l["targetId"] == "AUTH-42"));
 
-    // 3. --read-only 模式下执行写入应返回退出码 5（POLICY_DENIED）
+    // 3. --read-only 模式下执行写入应返回退出码 5（POLICY_DENIED），且 stderr 为合法错误 JSON
     let denied = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .args(["--json", "--read-only", "todo", "rm", &todo_id])
         .output()
         .unwrap();
     assert_eq!(denied.status.code(), Some(5));
+    let err_json: Value = serde_json::from_slice(&denied.stderr).unwrap();
+    assert_eq!(err_json["ok"], false);
+    assert_eq!(err_json["error"]["code"], "POLICY_DENIED");
 
     // 4. 审计日志应完整记录允许的写操作与被拦截的写操作
     let audit_out = Command::new(bin())
@@ -75,11 +78,11 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
 }
 
 #[test]
-fn cli_mcp_serve_stdio_subprocess_roundtrip() {
+fn cli_mcp_serve_stdio_subprocess_roundtrip_and_readonly_audit() {
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(bin())
         .env("SEEVON_HOME", home.path())
-        .args(["mcp", "serve", "--read-only", "--toolsets", "core,workspace"])
+        .args(["mcp", "serve", "--read-only", "--toolsets", "core,workspace,wiki"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -107,7 +110,7 @@ fn cli_mcp_serve_stdio_subprocess_roundtrip() {
     let init_resp: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(init_resp["result"]["serverInfo"]["name"], "seevon");
 
-    // --read-only 且限定 core,workspace 时，任何写工具与 jira/gitlab 工具均不应出现在列表中
+    // --read-only 且限定 core,workspace,wiki 时：暴露只读工具（含 wiki_edit_preview），隐藏一切写工具与 jira/gitlab 工具
     let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
     writeln!(stdin, "{list_req}").unwrap();
     stdin.flush().unwrap();
@@ -122,10 +125,296 @@ fn cli_mcp_serve_stdio_subprocess_roundtrip() {
         .collect();
     assert!(names.contains(&"seevon_today_attention"));
     assert!(names.contains(&"ws_todo_list"));
+    assert!(names.contains(&"wiki_edit_preview"));
     assert!(!names.contains(&"ws_todo_upsert"));
+    assert!(!names.contains(&"wiki_edit_commit"));
     assert!(!names.contains(&"jira_issue_context"));
+
+    // 尝试越权调用本地写工具 ws_todo_upsert：返回 isError=true 并落盘拒绝审计日志
+    let write_req = json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+            "name": "ws_todo_upsert",
+            "arguments": { "title": "越权新建待办" }
+        }
+    });
+    writeln!(stdin, "{write_req}").unwrap();
+    stdin.flush().unwrap();
+    line.clear();
+    stdout.read_line(&mut line).unwrap();
+    let write_resp: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(write_resp["result"]["isError"], true);
 
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success());
+
+    // 通过 CLI `audit --json` 核验网关越权拦截记录
+    let audit_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "audit", "--limit", "10"])
+        .output()
+        .unwrap();
+    assert!(audit_out.status.success());
+    let audits: Value = serde_json::from_slice(&audit_out.stdout).unwrap();
+    let arr = audits.as_array().unwrap();
+    assert!(arr.iter().any(|l| {
+        l["channel"] == "mcp"
+            && l["actor"] == "e2e-runner"
+            && l["action"] == "ws_todo_upsert"
+            && l["allowed"] == false
+    }));
+}
+
+#[test]
+fn cli_note_kb_trash_restore_and_backup_restore_roundtrip() {
+    let home = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let backup_file = backup_dir.path().join("workspace-snapshot.db");
+
+    // 确认已移除 `seevon daily` 子命令
+    let daily_removed = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["daily"])
+        .output()
+        .unwrap();
+    assert!(!daily_removed.status.success());
+
+    // 1. 新建笔记与知识库页面
+    let note_create = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "note", "create", "--title", "排障复盘笔记", "--body", "记录网关超时原因"])
+        .output()
+        .unwrap();
+    assert!(note_create.status.success());
+    let note: Value = serde_json::from_slice(&note_create.stdout).unwrap();
+    let note_id = note["id"].as_str().unwrap().to_string();
+
+    let kb_create = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "kb", "create", "--title", "限流设计规范", "--body", "# 令牌桶方案"])
+        .output()
+        .unwrap();
+    assert!(kb_create.status.success());
+    let kb: Value = serde_json::from_slice(&kb_create.stdout).unwrap();
+    let kb_id = kb["id"].as_str().unwrap().to_string();
+
+    // 2. 创建工作空间全量备份快照
+    let backup_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "backup", backup_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(backup_out.status.success(), "stderr: {}", String::from_utf8_lossy(&backup_out.stderr));
+    let backup_info: Value = serde_json::from_slice(&backup_out.stdout).unwrap();
+    assert_eq!(backup_info["docCount"], 2);
+    assert!(backup_info["sizeBytes"].as_u64().unwrap() > 0);
+
+    // 3. 软删除笔记与知识库页面，验证回收站 `--deleted` 查询与 `restore` 恢复
+    assert!(
+        Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "note", "rm", &note_id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "kb", "rm", &kb_id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let deleted_notes: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "note", "--deleted"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(deleted_notes.as_array().unwrap().len(), 1);
+    assert_eq!(deleted_notes[0]["id"], note_id);
+
+    let deleted_kb: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "kb", "list", "--deleted"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(deleted_kb.as_array().unwrap().len(), 1);
+    assert_eq!(deleted_kb[0]["id"], kb_id);
+
+    // 从回收站恢复
+    let note_restored: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "note", "restore", &note_id])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(note_restored["restored"], 1);
+
+    let kb_restored: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "kb", "restore", &kb_id])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(kb_restored["restored"], 1);
+
+    // 4. 再次删除并制造增量脏数据，验证 `restore` 从备份文件完整回滚还原
+    Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["note", "rm", &note_id])
+        .output()
+        .unwrap();
+    Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["todo", "add", "备份之后的临时脏待办"])
+        .output()
+        .unwrap();
+
+    let restore_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "restore", backup_file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(restore_out.status.success(), "stderr: {}", String::from_utf8_lossy(&restore_out.stderr));
+    let restore_info: Value = serde_json::from_slice(&restore_out.stdout).unwrap();
+    assert_eq!(restore_info["docCount"], 2);
+    assert_eq!(restore_info["todoCount"], 0);
+
+    let notes_after: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "note", "list"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(notes_after.as_array().unwrap().len(), 1);
+    assert_eq!(notes_after[0]["title"], "排障复盘笔记");
+}
+
+#[test]
+fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
+    let home = tempfile::tempdir().unwrap();
+    let fake_user_home = tempfile::tempdir().unwrap();
+    let creds_file = home.path().join("isolated-creds.json");
+
+    // 1. doctor --offline --json 返回合法结构化 JSON
+    let doc_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "doctor", "--offline"])
+        .output()
+        .unwrap();
+    assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
+    let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    assert!(doc_json["configDir"].is_string());
+    assert!(doc_json["mcpPolicy"].is_object());
+    assert_eq!(doc_json["services"].as_array().unwrap().len(), 3);
+
+    // 2. config set-url + auth set-token --json + auth test --json（失败退出码非 0）+ auth clear-token --json
+    let set_url = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "config", "set-url", "jira", "http://127.0.0.1:9"])
+        .output()
+        .unwrap();
+    assert!(set_url.status.success());
+
+    let set_tok = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "auth", "set-token", "jira", "--token", "secret-pat-xyz"])
+        .output()
+        .unwrap();
+    assert!(set_tok.status.success(), "stderr: {}", String::from_utf8_lossy(&set_tok.stderr));
+    let set_tok_stdout = String::from_utf8_lossy(&set_tok.stdout);
+    assert!(!set_tok_stdout.contains("secret-pat-xyz"), "不得回显明文 Token");
+    let set_tok_json: Value = serde_json::from_slice(&set_tok.stdout).unwrap();
+    assert_eq!(set_tok_json["ok"], true);
+    assert_eq!(set_tok_json["service"], "jira");
+    assert_eq!(set_tok_json["hasToken"], true);
+
+    let auth_test = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "auth", "test", "jira"])
+        .output()
+        .unwrap();
+    assert!(!auth_test.status.success(), "连接失败时 auth test 必须返回非零退出码");
+    let auth_test_json: Value = serde_json::from_slice(&auth_test.stdout).unwrap();
+    assert_eq!(auth_test_json["ok"], false);
+    assert_eq!(auth_test_json["results"][0]["service"], "jira");
+    assert_eq!(auth_test_json["results"][0]["connected"], false);
+
+    let clear_tok = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "auth", "clear-token", "jira"])
+        .output()
+        .unwrap();
+    assert!(clear_tok.status.success());
+    let clear_json: Value = serde_json::from_slice(&clear_tok.stdout).unwrap();
+    assert_eq!(clear_json["ok"], true);
+    assert_eq!(clear_json["hasToken"], false);
+
+    // 3. mcp install --json、未知 target 报错与 AppImage 复制分支验证
+    for target in ["snippet", "claude-code", "codex"] {
+        let inst = Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .args(["--json", "mcp", "install", "--target", target, "--read-only"])
+            .output()
+            .unwrap();
+        assert!(inst.status.success(), "target={target} failed");
+        let parsed: Value = serde_json::from_slice(&inst.stdout).unwrap();
+        assert!(parsed.is_object());
+    }
+
+    let bad_target = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "mcp", "install", "--target", "non-existent-ide"])
+        .output()
+        .unwrap();
+    assert!(!bad_target.status.success());
+
+    let appimage_install = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("HOME", fake_user_home.path())
+        .env("USERPROFILE", fake_user_home.path())
+        .env("APPIMAGE", "/opt/Seevon.AppImage")
+        .args(["--json", "mcp", "install", "--target", "path"])
+        .output()
+        .unwrap();
+    assert!(
+        appimage_install.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&appimage_install.stderr)
+    );
+    let inst_path_json: Value = serde_json::from_slice(&appimage_install.stdout).unwrap();
+    assert_eq!(inst_path_json["ok"], true);
+    assert_eq!(inst_path_json["method"], "copy");
+    let installed_bin = std::path::PathBuf::from(inst_path_json["installedPath"].as_str().unwrap());
+    let meta = std::fs::symlink_metadata(&installed_bin).unwrap();
+    assert!(meta.is_file() && !meta.file_type().is_symlink(), "AppImage 环境必须复制实体二进制而非软链");
 }

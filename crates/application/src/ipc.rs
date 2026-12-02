@@ -2,9 +2,11 @@
 //! - **Server**：嵌入桌面端进程启动，Unix（macOS/Linux）监听 `0600` Unix Domain Socket，Windows 监听 `127.0.0.1` 随机端口，配合 `0600` 端点元数据文件中的每次启动随机令牌双重鉴权；
 //! - **Backend**：供 CLI 与 MCP 客户端使用——桌面端运行时自动走本地 IPC（实时刷新 UI + 免钥匙串重复弹窗 + 复用 SSO 会话）；桌面端未启动或中途退出时，毫秒级无缝回退至进程内直连 `AppContext`。
 
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use seevon_core::secrets::Store;
 use seevon_core::{AppPaths, Error, Result};
@@ -15,11 +17,13 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::context::{AppContext, NoopEventSink};
-use crate::policy::CallerInfo;
+use crate::policy::{CallerInfo, Channel, record_denied_audit};
 use crate::rpc::{self, RpcErrorPayload};
 
 const MAX_IPC_LINE_BYTES: usize = 32 * 1024 * 1024;
 const IPC_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const IPC_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const IPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -382,6 +386,12 @@ pub async fn try_call_ipc_detailed(
     };
     payload.push(b'\n');
 
+    let read_timeout = if method == "ping" {
+        IPC_HANDSHAKE_TIMEOUT
+    } else {
+        IPC_REQUEST_TIMEOUT
+    };
+
     #[cfg(unix)]
     if meta.transport == "unix" {
         let Ok(Ok(stream)) =
@@ -390,7 +400,7 @@ pub async fn try_call_ipc_detailed(
             return IpcCallOutcome::Unavailable;
         };
         let (r, w) = stream.into_split();
-        return exchange_once(r, w, &payload).await;
+        return exchange_once(r, w, &payload, read_timeout).await;
     }
 
     let Ok(Ok(stream)) =
@@ -399,7 +409,7 @@ pub async fn try_call_ipc_detailed(
         return IpcCallOutcome::Unavailable;
     };
     let (r, w) = stream.into_split();
-    exchange_once(r, w, &payload).await
+    exchange_once(r, w, &payload, read_timeout).await
 }
 
 /// 兼容探测辅助：仅在收到回执时返回 `Some`。
@@ -415,22 +425,50 @@ pub async fn try_call_ipc(
     }
 }
 
-async fn exchange_once<R, W>(reader: R, mut writer: W, payload: &[u8]) -> IpcCallOutcome
+async fn exchange_once<R, W>(
+    reader: R,
+    writer: W,
+    payload: &[u8],
+    read_timeout: Duration,
+) -> IpcCallOutcome
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    if writer.write_all(payload).await.is_err() || writer.flush().await.is_err() {
+    exchange_once_with_timeouts(reader, writer, payload, IPC_HANDSHAKE_TIMEOUT, read_timeout).await
+}
+
+async fn exchange_once_with_timeouts<R, W>(
+    reader: R,
+    mut writer: W,
+    payload: &[u8],
+    write_timeout: Duration,
+    read_timeout: Duration,
+) -> IpcCallOutcome
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let write_res = tokio::time::timeout(write_timeout, async {
+        writer.write_all(payload).await?;
+        writer.flush().await
+    })
+    .await;
+    if !matches!(write_res, Ok(Ok(()))) {
         return IpcCallOutcome::Unavailable;
     }
-    let mut line = String::new();
-    let Ok(n) = BufReader::new(reader).read_line(&mut line).await else {
+
+    let mut lines = BufReader::new(reader);
+    let mut line_buf = Vec::new();
+    let read_res = tokio::time::timeout(
+        read_timeout,
+        read_bounded_ipc_line(&mut lines, &mut line_buf, MAX_IPC_LINE_BYTES),
+    )
+    .await;
+    let Ok(Ok(Some(false))) = read_res else {
         return IpcCallOutcome::DisconnectedAfterSend;
     };
-    if n == 0 {
-        return IpcCallOutcome::DisconnectedAfterSend;
-    }
-    let Ok(resp) = serde_json::from_str::<WireResponse>(&line) else {
+    let Ok(resp) = serde_json::from_slice::<WireResponse>(&line_buf) else {
         return IpcCallOutcome::DisconnectedAfterSend;
     };
     if resp.ok {
@@ -452,6 +490,108 @@ pub async fn probe_desktop_ipc(paths: &AppPaths) -> Option<u32> {
     val.get("pid").and_then(Value::as_u64).map(|p| p as u32)
 }
 
+/// 真实发起一次 `ping` 探测本机 IPC 是否在线响应，供桌面宿主设置页准确判断 `ipc_online`，避免崩溃残留 endpoint 文件误报。
+pub async fn probe_ipc_alive(paths: &AppPaths) -> bool {
+    probe_desktop_ipc(paths).await.is_some()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    content_hash: Option<u64>,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                let len = meta.len();
+                let modified = meta.modified().ok();
+                let content_hash = (len <= 256 * 1024)
+                    .then(|| std::fs::read(path).ok())
+                    .flatten()
+                    .map(|bytes| {
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        bytes.hash(&mut hasher);
+                        hasher.finish()
+                    });
+                Self {
+                    exists: true,
+                    len,
+                    modified,
+                    content_hash,
+                }
+            }
+            Err(_) => Self {
+                exists: false,
+                len: 0,
+                modified: None,
+                content_hash: None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiskFingerprint(BTreeMap<PathBuf, FileStamp>);
+
+impl DiskFingerprint {
+    fn capture(paths: &AppPaths) -> Self {
+        let mut map = BTreeMap::new();
+        let mut watch = vec![
+            paths.config_file(),
+            paths.dev_credentials_file(),
+            paths.config_dir.join("credentials.json"),
+            paths.config_dir.join("web-sessions.json"),
+        ];
+        if let Ok(sess) = Store::default_for(&paths.config_dir).session_file() {
+            watch.push(sess);
+        }
+        if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty()) {
+            let p = PathBuf::from(custom);
+            watch.push(p.with_extension("sessions.json"));
+            watch.push(p);
+        }
+
+        let mut session_dirs = vec![paths.config_dir.clone()];
+        if paths
+            .config_dir
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|n| n.to_str())
+            == Some("profiles")
+            && let Some(root_cfg) = paths.config_dir.parent().and_then(Path::parent)
+        {
+            session_dirs.push(root_cfg.to_path_buf());
+        }
+        for dir in session_dirs {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("web-sessions") && n.ends_with(".json"))
+                    {
+                        watch.push(p);
+                    }
+                }
+            }
+        }
+
+        for p in watch {
+            map.entry(p.clone()).or_insert_with(|| FileStamp::of(&p));
+        }
+        Self(map)
+    }
+}
+
+struct StandaloneSnapshot {
+    ctx: Arc<AppContext>,
+    fingerprint: DiskFingerprint,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionMode {
     /// 默认智能混合模式：优先复用在线桌面端本地 IPC，不可达时自动降级直连本地核心。
@@ -466,7 +606,7 @@ pub enum ExecutionMode {
 pub struct HybridBackend {
     pub paths: AppPaths,
     mode: ExecutionMode,
-    standalone_ctx: Mutex<Option<Arc<AppContext>>>,
+    standalone_ctx: Mutex<Option<StandaloneSnapshot>>,
 }
 
 impl HybridBackend {
@@ -484,12 +624,19 @@ impl HybridBackend {
 
     async fn ensure_standalone(&self) -> Result<Arc<AppContext>> {
         let mut slot = self.standalone_ctx.lock().await;
-        if let Some(ctx) = slot.as_ref() {
-            return Ok(ctx.clone());
+        let current_fp = DiskFingerprint::capture(&self.paths);
+        if let Some(existing) = slot.as_ref()
+            && existing.fingerprint == current_fp
+        {
+            return Ok(existing.ctx.clone());
         }
         let store = Store::default_for(&self.paths.config_dir);
         let ctx = AppContext::open(self.paths.clone(), store, Arc::new(NoopEventSink), true)?;
-        *slot = Some(ctx.clone());
+        let fresh_fp = DiskFingerprint::capture(&self.paths);
+        *slot = Some(StandaloneSnapshot {
+            ctx: ctx.clone(),
+            fingerprint: fresh_fp,
+        });
         Ok(ctx)
     }
 
@@ -524,7 +671,7 @@ impl HybridBackend {
                 }
                 match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
                     IpcCallOutcome::Completed(res) => return res.map(|v| (v, "desktop-ipc")),
-                    IpcCallOutcome::DisconnectedAfterSend if !rpc::is_read_only_method(method) => {
+                    IpcCallOutcome::DisconnectedAfterSend if !rpc::is_read_only_request(method, &params) => {
                         return Err(Error::Other(
                             "桌面端在处理请求期间退出或中断响应，写操作可能已生效；为避免重复提交未自动重放，请先核对当前状态".into(),
                         ));
@@ -540,6 +687,34 @@ impl HybridBackend {
 
     pub async fn call(&self, caller: &CallerInfo, method: &str, params: Value) -> Result<Value> {
         self.call_with_route(caller, method, params).await.map(|(v, _)| v)
+    }
+
+    /// 供网关侧（如 `crates/mcp`）在拦截越权写工具时通过当前后端落盘一条 `allowed = false` 的拒绝审计记录。
+    pub async fn record_denied_audit(
+        &self,
+        caller: &CallerInfo,
+        action: &str,
+        resource: &str,
+        risk_level: &str,
+        detail: &str,
+        error: &str,
+    ) {
+        if caller.channel == Channel::Desktop {
+            return;
+        }
+        let params = json!({
+            "action": action,
+            "resource": resource,
+            "riskLevel": risk_level,
+            "detail": detail,
+            "error": error,
+        });
+        if self.call(caller, "audit_record_denied", params).await.is_err()
+            && self.mode != ExecutionMode::IpcOnly
+            && let Ok(ctx) = self.ensure_standalone().await
+        {
+            record_denied_audit(&ctx, caller, action, resource, risk_level, detail, error);
+        }
     }
 }
 
@@ -562,6 +737,8 @@ fn has_explicit_service_env_override() -> bool {
 mod tests {
     use super::*;
     use crate::context::EventSink;
+    use seevon_core::Service;
+    use seevon_core::secrets::Secret;
     use std::sync::Mutex as StdMutex;
 
     struct RecordingSink(StdMutex<Vec<String>>);
@@ -705,5 +882,113 @@ mod tests {
         drop(cli_w);
         drop(cli_lines);
         srv_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn standalone_snapshot_reloads_on_external_config_or_credentials_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let backend = HybridBackend::new(paths.clone(), ExecutionMode::Standalone);
+        let caller = CallerInfo::cli(false);
+
+        let initial = backend.call(&caller, "get_settings", json!({})).await.unwrap();
+        assert_eq!(initial["proxy"], "");
+
+        // 模拟外部进程直接修改磁盘 config.json 与凭据文件，不重启长驻 backend（如 seevon mcp serve）
+        let mut cfg = seevon_core::AppConfig::load(&paths.config_file()).unwrap();
+        cfg.proxy = Some("http://127.0.0.1:8899".into());
+        cfg.jira.base_url = "https://jira.hot-reload.example.com".into();
+        cfg.mcp.read_only = true;
+        cfg.save(&paths.config_file()).unwrap();
+
+        let store = Store::default_for(&paths.config_dir);
+        let mut secrets = std::collections::HashMap::new();
+        secrets.insert(
+            seevon_core::secrets::key(Service::Jira, Secret::Token),
+            "hot-reloaded-pat".into(),
+        );
+        store.save(&secrets).unwrap();
+
+        let refreshed = backend.call(&caller, "get_settings", json!({})).await.unwrap();
+        assert_eq!(refreshed["proxy"], "http://127.0.0.1:8899");
+        let jira_svc = refreshed["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["service"] == "jira")
+            .unwrap();
+        assert_eq!(jira_svc["baseUrl"], "https://jira.hot-reload.example.com");
+        assert_eq!(jira_svc["hasToken"], true);
+
+        // MCP 策略热刷生效：原先只读=false，外部改为 read_only=true 后立即拦截 MCP 本地写
+        let mcp_caller = CallerInfo::mcp("cursor", None);
+        let denied = backend
+            .call(
+                &mcp_caller,
+                "ws_save_todo",
+                json!({ "input": { "title": "应被新策略拦截" } }),
+            )
+            .await;
+        assert!(matches!(denied, Err(Error::PolicyDenied(_))));
+    }
+
+    #[tokio::test]
+    async fn exchange_once_times_out_on_hung_half_open_socket_and_probe_ipc_alive_is_accurate() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+
+        // 1. 残留崩溃后的陈旧 ipc-endpoint.json 时，probe_ipc_alive 必须返回 false
+        std::fs::create_dir_all(&paths.cache_dir).unwrap();
+        let stale_meta = IpcEndpointMeta {
+            pid: 999_999,
+            transport: "tcp".into(),
+            address: "127.0.0.1:1".into(),
+            token: "dead-token".into(),
+            started_at: 1,
+        };
+        std::fs::write(paths.ipc_endpoint_file(), serde_json::to_vec(&stale_meta).unwrap()).unwrap();
+        assert!(!probe_ipc_alive(&paths).await);
+
+        // 2. 正常启动 IPC Server 后，probe_ipc_alive 返回 true；同时验证网关拒绝审计落盘
+        let host_ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let server = start_ipc_server(host_ctx.clone()).await.unwrap();
+        assert!(probe_ipc_alive(&paths).await);
+
+        let backend = HybridBackend::new(paths.clone(), ExecutionMode::Auto);
+        let mcp_caller = CallerInfo::mcp("claude-code", None);
+        backend
+            .record_denied_audit(
+                &mcp_caller,
+                "jira_mutate_issue",
+                "ABC-9",
+                "L2_JIRA_WRITE",
+                "网关侧拦截未授权写工具",
+                "MCP 未开启 jira 写权限",
+            )
+            .await;
+        let logs = host_ctx.workspace.list_audit_logs(10).unwrap();
+        assert_eq!(logs.len(), 1);
+        assert!(!logs[0].allowed);
+        assert_eq!(logs[0].action, "jira_mutate_issue");
+        drop(server);
+
+        // 3. 验证半开挂起连接在超时时间内返回 DisconnectedAfterSend，绝不永久阻塞
+        let (cli, _srv_hung) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(cli);
+        let outcome = exchange_once_with_timeouts(
+            r,
+            w,
+            b"{\"token\":\"t\"}\n",
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(matches!(outcome, IpcCallOutcome::DisconnectedAfterSend));
     }
 }

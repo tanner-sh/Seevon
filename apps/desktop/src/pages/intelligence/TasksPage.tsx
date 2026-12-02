@@ -7,12 +7,13 @@ import { toast } from "../../components/Toast";
 import { formatTime } from "../../lib/format";
 import { useNav } from "../../state/nav";
 import { backlinkTarget } from "../workspace/Backlinks";
+import { gitlabRefTarget } from "../workspace/todoMenu";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
 import { STATUS_LABEL, TASK_QUEUE_HINT } from "./taskPresentation";
 import { TaskStatusPill } from "./TaskStatusPill";
 
 const FINISHED = new Set<Task["status"]>(["DELIVERED", "FAILED", "CANCELLED"]);
-const LINK_LABEL: Record<string, string> = { todo: "待办", doc: "文档", jira: "Jira", gitlab: "GitLab", task: "自主任务" };
+const LINK_LABEL: Record<string, string> = { todo: "待办", doc: "文档", jira: "Jira", wiki: "Wiki", gitlab: "GitLab", task: "自主任务" };
 type LinkResult = { taskId: string; links: ObjectLink[] } | { taskId: string; error: string };
 
 /** 自主任务列表与详情页（PRD §4.2 / §6.1 / TK-01）。 */
@@ -96,12 +97,15 @@ export function TasksPage() {
       if (peerType === "doc") {
         const doc = await api.wsDoc(peerId);
         if (!doc) throw new Error("关联文档已删除或不可用");
-        if (doc.kind === "daily") throw new Error("关联来源是历史日记，当前版本已移除日记页面");
         navigate(backlinkTarget({ itemType: "doc", id: doc.id, kind: doc.kind }));
       } else if (peerType === "todo") {
         navigate({ page: "todos", todoId: peerId });
       } else if (peerType === "jira") {
         navigate({ page: "jira", issueKey: peerId });
+      } else if (peerType === "wiki") {
+        navigate({ page: "wiki", wikiPage: peerId });
+      } else if (peerType === "gitlab") {
+        navigate(gitlabRefTarget(peerId));
       } else if (peerType === "task") {
         navigate({ page: "tasks", taskId: peerId });
       }
@@ -258,7 +262,7 @@ export function TasksPage() {
                     const peerId = isSource ? l.targetId : l.sourceId;
                     const source = selected.spec.source;
                     const title = source.refId === peerId ? source.refTitle || peerId : peerId;
-                    const navigable = ["todo", "doc", "jira", "task"].includes(peerType);
+                    const navigable = ["todo", "doc", "jira", "wiki", "gitlab", "task"].includes(peerType);
                     return (
                       <li key={`${l.sourceType}:${l.sourceId}:${l.targetType}:${l.targetId}:${l.relation}`}>
                         <span className="pill small">{LINK_LABEL[peerType] ?? peerType}</span>

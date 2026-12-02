@@ -2,7 +2,7 @@
 
 use std::io::Read;
 
-use clap::{Args, Subcommand};
+use clap::Subcommand;
 use seevon_application::{CallerInfo, HybridBackend};
 use seevon_core::Result;
 use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
@@ -88,10 +88,12 @@ pub enum TodoCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum NoteCmd {
-    /// 列出全部笔记
+    /// 列出全部笔记（加 --deleted 查看 30 天内已软删除笔记）
     List {
         #[arg(long)]
         tag: Option<String>,
+        #[arg(long)]
+        deleted: bool,
     },
     /// 读取笔记全文
     Get { id: String },
@@ -122,29 +124,19 @@ pub enum NoteCmd {
     },
     /// 软删除笔记
     Rm { id: String },
+    /// 从回收站恢复已删除笔记
+    Restore { id: String },
     /// 查看标签统计
     Tags,
 }
 
-#[derive(Args, Debug)]
-pub struct DailyArgs {
-    /// 日期 YYYY-MM-DD（省略则今天）
-    pub day: Option<String>,
-    /// 向当日日记末尾追加一段文字
-    #[arg(long)]
-    pub append: Option<String>,
-    /// 从标准输入追加内容
-    #[arg(long)]
-    pub stdin: bool,
-    /// 列出所有已有日记的日期
-    #[arg(long)]
-    pub days: bool,
-}
-
 #[derive(Subcommand, Debug)]
 pub enum KbCmd {
-    /// 列出知识库页面摘要
-    List,
+    /// 列出知识库页面摘要（加 --deleted 查看 30 天内已软删除页面）
+    List {
+        #[arg(long)]
+        deleted: bool,
+    },
     /// 读取知识库页面全文
     Get { id: String },
     /// 在工作空间全文索引中搜索
@@ -184,6 +176,8 @@ pub enum KbCmd {
     },
     /// 软删除知识库页面
     Rm { id: String },
+    /// 从回收站恢复已删除知识库页面
+    Restore { id: String },
     /// 查询指向某对象的反向链接
     Backlinks { system: String, key: String },
     /// 预览工作空间二进制资产
@@ -224,7 +218,7 @@ pub enum WeeklyCmd {
         #[arg(long)]
         section: Option<String>,
     },
-    /// 自动汇总 Jira / GitLab / Wiki / 待办 / 日记生成本周周报草稿
+    /// 自动汇总 Jira / GitLab / Wiki / 待办生成本周周报草稿
     Draft {
         #[arg(long)]
         section: Option<String>,
@@ -469,10 +463,24 @@ pub async fn run_todo(b: &HybridBackend, c: &CallerInfo, cmd: TodoCmd, json_mode
     Ok(())
 }
 
-pub async fn run_note(b: &HybridBackend, c: &CallerInfo, cmd: NoteCmd, json_mode: bool) -> Result<()> {
-    match cmd {
-        NoteCmd::List { tag } => {
-            let v = b.call(c, "ws_docs", json!({ "kind": "note" })).await?;
+pub async fn run_note(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: Option<NoteCmd>,
+    top_deleted: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let resolved = cmd.unwrap_or(NoteCmd::List {
+        tag: None,
+        deleted: top_deleted,
+    });
+    match resolved {
+        NoteCmd::List { tag, deleted } => {
+            let v = if deleted || top_deleted {
+                b.call(c, "ws_deleted_docs", json!({ "kind": "note", "days": 30 })).await?
+            } else {
+                b.call(c, "ws_docs", json!({ "kind": "note" })).await?
+            };
             let list: Vec<Value> = v
                 .as_array()
                 .cloned()
@@ -482,7 +490,7 @@ pub async fn run_note(b: &HybridBackend, c: &CallerInfo, cmd: NoteCmd, json_mode
                     Some(t) => d
                         .get("tags")
                         .and_then(Value::as_array)
-                        .is_some_and(| arr| arr.iter().any(|x| x.as_str() == Some(t.as_str()))),
+                        .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(t.as_str()))),
                     None => true,
                 })
                 .collect();
@@ -527,6 +535,14 @@ pub async fn run_note(b: &HybridBackend, c: &CallerInfo, cmd: NoteCmd, json_mode
             let n = b.call(c, "ws_delete_doc", json!({ "id": id })).await?;
             if json_mode { print_json(&json!({ "deleted": n })) } else { println!("✓ 已删除笔记：{id}") }
         }
+        NoteCmd::Restore { id } => {
+            let n = b.call(c, "ws_restore_doc", json!({ "id": id })).await?;
+            if json_mode {
+                print_json(&json!({ "restored": n, "id": id }));
+            } else {
+                println!("✓ 已恢复笔记：{id}（共 {n} 条）");
+            }
+        }
         NoteCmd::Tags => {
             let v = b.call(c, "ws_tags", json!({})).await?;
             print_json(&v);
@@ -535,48 +551,23 @@ pub async fn run_note(b: &HybridBackend, c: &CallerInfo, cmd: NoteCmd, json_mode
     Ok(())
 }
 
-pub async fn run_daily(b: &HybridBackend, c: &CallerInfo, args: DailyArgs, json_mode: bool) -> Result<()> {
-    if args.days {
-        let v = b.call(c, "ws_daily_days", json!({})).await?;
-        print_json(&v);
-        return Ok(());
-    }
-    let day = args
-        .day
-        .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-    let cur = b.call(c, "ws_daily", json!({ "day": day })).await?;
-    if args.append.is_some() || args.stdin {
-        let extra = if args.stdin {
-            read_body_input(None, Some("-".into()))?
-        } else {
-            args.append.unwrap_or_default()
-        };
-        let old = s(&cur, "content");
-        let merged = if old.trim().is_empty() {
-            extra
-        } else {
-            format!("{}\n\n{}", old.trim_end(), extra)
-        };
-        let saved = b
-            .call(
-                c,
-                "ws_save_doc",
-                json!({ "input": { "id": cur["id"], "kind": "daily", "title": day, "content": merged } }),
-            )
-            .await?;
-        if json_mode { print_json(&saved) } else { println!("✓ 已追加到 {day} 日记") }
-    } else if json_mode {
-        print_json(&cur);
-    } else {
-        println!("# 日记 {day}\n\n{}", s(&cur, "content"));
-    }
-    Ok(())
-}
-
-pub async fn run_kb(b: &HybridBackend, c: &CallerInfo, cmd: KbCmd, json_mode: bool) -> Result<()> {
-    match cmd {
-        KbCmd::List => {
-            let v = b.call(c, "ws_docs", json!({ "kind": "page" })).await?;
+pub async fn run_kb(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: Option<KbCmd>,
+    top_deleted: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let resolved = cmd.unwrap_or(KbCmd::List {
+        deleted: top_deleted,
+    });
+    match resolved {
+        KbCmd::List { deleted } => {
+            let v = if deleted || top_deleted {
+                b.call(c, "ws_deleted_docs", json!({ "kind": "page", "days": 30 })).await?
+            } else {
+                b.call(c, "ws_docs", json!({ "kind": "page" })).await?
+            };
             print_docs(&v, json_mode);
         }
         KbCmd::Get { id } => {
@@ -618,6 +609,14 @@ pub async fn run_kb(b: &HybridBackend, c: &CallerInfo, cmd: KbCmd, json_mode: bo
         KbCmd::Rm { id } => {
             let n = b.call(c, "ws_delete_doc", json!({ "id": id })).await?;
             if json_mode { print_json(&json!({ "deleted": n })) } else { println!("✓ 已删除知识库页面（共 {n} 页）") }
+        }
+        KbCmd::Restore { id } => {
+            let n = b.call(c, "ws_restore_doc", json!({ "id": id })).await?;
+            if json_mode {
+                print_json(&json!({ "restored": n, "id": id }));
+            } else {
+                println!("✓ 已恢复知识库页面：{id}（共 {n} 页）");
+            }
         }
         KbCmd::Backlinks { system, key } => {
             let v = b.call(c, "ws_backlinks", json!({ "system": system, "key": key })).await?;

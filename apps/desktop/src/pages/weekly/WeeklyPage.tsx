@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type Draft, type DraftGroup, type OutlineItem, type WeeklyView } from "../../api";
 import { CalendarPlus, ExternalLink, History, RefreshCw, Save, Sparkles } from "lucide-react";
@@ -160,8 +161,19 @@ export function WeeklyPage() {
     }
   };
 
-  const switchSection = (title: string) => {
-    if (dirty && !window.confirm("当前小节有未保存的修改（已暂存在本地），确定切换吗？")) return;
+  const switchSection = async (title: string) => {
+    if (entry?.sectionTitle === title) return;
+    if (
+      dirty &&
+      !(await confirmDialog("当前小节有未保存的修改（已暂存在本地），确定切换吗？", {
+        title: "切换周报小节",
+        kind: "warning",
+        okLabel: "切换",
+        cancelLabel: "继续编辑",
+      }))
+    ) {
+      return;
+    }
     setNotice(null);
     void load(title);
   };
@@ -213,7 +225,7 @@ export function WeeklyPage() {
 
         <div className="segmented sections">
           {view.sections.map((s) => (
-            <button key={s.title} className={entry?.sectionTitle === s.title ? "active" : ""} onClick={() => switchSection(s.title)}>
+            <button key={s.title} className={entry?.sectionTitle === s.title ? "active" : ""} onClick={() => void switchSection(s.title)}>
               {s.title}
               {s.coversToday && <span className="tag">本周</span>}
             </button>
@@ -319,9 +331,9 @@ function DiffBlock({ title, before, after }: { title: string; before: OutlineIte
   );
 }
 
-const SOURCE_LABELS: Record<string, string> = { jira: "Jira", worklog: "工作日志", gitlab: "GitLab", wiki: "Wiki", todo: "待办", daily: "日记" };
+const SOURCE_LABELS: Record<DraftGroup["source"], string> = { jira: "Jira", worklog: "工作日志", gitlab: "GitLab", wiki: "Wiki", todo: "待办" };
 
-/** 作为周报条目的分组（问题、代码、工作日志）；其余（Wiki、待办、日记）是参考，单条插入时不加分组标题。 */
+/** 作为周报条目的分组（问题、代码、工作日志）；其余（Wiki、待办）是参考，单条插入时不加分组标题。 */
 const isWorkGroup = (g: DraftGroup) => g.source === "jira" || g.source === "gitlab" || g.source === "worklog";
 
 function DraftPanel({ section, content, onInsert }: { section: string; content: EditorItem[]; onInsert: (group: string | null, texts: string[]) => void }) {

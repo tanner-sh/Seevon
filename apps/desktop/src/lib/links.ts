@@ -54,7 +54,12 @@ export function routeUrl(url: string, baseUrl: BaseUrl): NavTarget | "wiki" | nu
   if (Number.isInteger(mr) && mr > 0) return { page: "gitlab", projectPath, mrIid: mr };
   if (kind === "commit" && /^[0-9a-f]{7,40}$/i.test(args[0] ?? "")) return { page: "gitlab", projectPath, commitSha: args[0].toLowerCase() };
   // 分支名可以含 /，带着目录时由项目页按已有分支确定
-  if ((kind === "tree" || kind === "commits" || kind === "blob") && args.length > 0) return { page: "gitlab", projectPath, gitRef: args.join("/") };
+  if ((kind === "tree" || kind === "commits" || kind === "blob") && args.length > 0) {
+    return { page: "gitlab", projectPath, gitRef: args.join("/"), gitKind: kind };
+  }
+  if (kind === "commits") {
+    return { page: "gitlab", projectPath, gitKind: "commits" };
+  }
   return { page: "gitlab", projectPath };
 }
 

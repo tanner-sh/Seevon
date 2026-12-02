@@ -12,7 +12,7 @@ use seevon_core::Result;
 use serde_json::json;
 
 use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
-use commands_ws::{ActivityCmd, DailyArgs, KbCmd, NoteCmd, TaskCmd, TodoCmd, WeeklyCmd};
+use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TaskCmd, TodoCmd, WeeklyCmd};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -72,15 +72,19 @@ enum Commands {
     },
     /// 个人笔记管理
     Note {
+        /// 列出 30 天内已软删除的回收站笔记
+        #[arg(long)]
+        deleted: bool,
         #[command(subcommand)]
-        cmd: NoteCmd,
+        cmd: Option<NoteCmd>,
     },
-    /// 每日日记查看与追加
-    Daily(DailyArgs),
     /// 知识库管理、外部剪藏沉淀与发布到 Confluence
     Kb {
+        /// 列出 30 天内已软删除的回收站知识库页面
+        #[arg(long)]
+        deleted: bool,
         #[command(subcommand)]
-        cmd: KbCmd,
+        cmd: Option<KbCmd>,
     },
     /// 个人周报读取、智能多源草稿生成与保存
     Weekly {
@@ -97,7 +101,7 @@ enum Commands {
         #[command(subcommand)]
         cmd: WikiCmd,
     },
-    /// GitLab 仓库浏览与 Merge Request 审查
+    /// GitLab 仓库浏览、流水线与 Merge Request 审查
     #[command(visible_alias = "gl")]
     Gitlab {
         #[command(subcommand)]
@@ -115,6 +119,10 @@ enum Commands {
     },
     /// 立即触发一次 Seevon/v1/ 多设备文件夹同步
     Sync,
+    /// 将本地工作空间 SQLite 数据库与资产一致备份至指定路径
+    Backup { path: String },
+    /// 从指定备份路径恢复本地工作空间
+    Restore { path: String },
     /// 预览本地文档或表格附件（Excel/CSV/Word/ZIP/文本）
     Preview { path: String },
     /// 全链路连通性、数据库与桌面端 IPC 协同健康检查（兼容原 devtools ping）
@@ -182,9 +190,12 @@ async fn execute(cli: Cli) -> Result<()> {
         Commands::Worklog { day } => commands_ws::run_worklog(&backend, &caller, day, json_mode).await,
         Commands::Activity { cmd } => commands_ws::run_activity(&backend, &caller, cmd, json_mode).await,
         Commands::Todo { cmd } => commands_ws::run_todo(&backend, &caller, cmd, json_mode).await,
-        Commands::Note { cmd } => commands_ws::run_note(&backend, &caller, cmd, json_mode).await,
-        Commands::Daily(args) => commands_ws::run_daily(&backend, &caller, args, json_mode).await,
-        Commands::Kb { cmd } => commands_ws::run_kb(&backend, &caller, cmd, json_mode).await,
+        Commands::Note { deleted, cmd } => {
+            commands_ws::run_note(&backend, &caller, cmd, deleted, json_mode).await
+        }
+        Commands::Kb { deleted, cmd } => {
+            commands_ws::run_kb(&backend, &caller, cmd, deleted, json_mode).await
+        }
         Commands::Weekly { cmd } => commands_ws::run_weekly(&backend, &caller, cmd, json_mode).await,
         Commands::Jira { cmd } => commands_ext::run_jira(&backend, &caller, cmd, json_mode).await,
         Commands::Wiki { cmd } => commands_ext::run_wiki(&backend, &caller, cmd, json_mode).await,
@@ -196,6 +207,36 @@ async fn execute(cli: Cli) -> Result<()> {
             output::print_json(&v);
             Ok(())
         }
+        Commands::Backup { path } => {
+            let v = backend.call(&caller, "ws_backup", json!({ "path": path })).await?;
+            if json_mode {
+                output::print_json(&v);
+            } else {
+                println!(
+                    "✓ 已备份工作空间至 {}（待办 {} · 文档 {} · 任务 {}）",
+                    output::s(&v, "path"),
+                    output::u(&v, "todoCount"),
+                    output::u(&v, "docCount"),
+                    output::u(&v, "taskCount")
+                );
+            }
+            Ok(())
+        }
+        Commands::Restore { path } => {
+            let v = backend.call(&caller, "ws_restore", json!({ "path": path })).await?;
+            if json_mode {
+                output::print_json(&v);
+            } else {
+                println!(
+                    "✓ 已从 {} 恢复工作空间（待办 {} · 文档 {} · 任务 {}）",
+                    output::s(&v, "path"),
+                    output::u(&v, "todoCount"),
+                    output::u(&v, "docCount"),
+                    output::u(&v, "taskCount")
+                );
+            }
+            Ok(())
+        }
         Commands::Preview { path } => {
             let v = backend.call(&caller, "preview_local_file", json!({ "path": path })).await?;
             output::print_json(&v);
@@ -203,7 +244,7 @@ async fn execute(cli: Cli) -> Result<()> {
         }
         Commands::Doctor { offline } => commands_ext::run_doctor(&backend, &caller, offline, json_mode).await,
         Commands::Config { cmd } => commands_ext::run_config(&backend, &caller, cmd).await,
-        Commands::Auth { cmd } => commands_ext::run_auth(&backend, &caller, cmd).await,
+        Commands::Auth { cmd } => commands_ext::run_auth(&backend, &caller, cmd, json_mode).await,
         Commands::Audit { limit } => {
             let v = backend.call(&caller, "audit_logs", json!({ "limit": limit })).await?;
             output::print_json(&v);
@@ -211,5 +252,45 @@ async fn execute(cli: Cli) -> Result<()> {
         }
         Commands::Mcp { cmd } => commands_ext::run_mcp(backend, &caller, cmd, json_mode).await,
         Commands::Completions { .. } => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_command_schema_and_new_subcommands_parse_cleanly() {
+        Cli::command().debug_assert();
+
+        let cases: &[&[&str]] = &[
+            &["seevon", "backup", "/tmp/ws.bak"],
+            &["seevon", "restore", "/tmp/ws.bak"],
+            &["seevon", "note", "--deleted"],
+            &["seevon", "note", "list", "--deleted"],
+            &["seevon", "note", "restore", "doc-1"],
+            &["seevon", "kb", "--deleted"],
+            &["seevon", "kb", "list", "--deleted"],
+            &["seevon", "kb", "restore", "page-1"],
+            &["seevon", "jira", "create", "--fields-json", "{}", "--markdown"],
+            &["seevon", "jira", "update", "ABC-1", "--fields-json", "{}", "--markdown"],
+            &["seevon", "jira", "edit", "ABC-1", "--fields-json", "{}", "--markdown"],
+            &["seevon", "jira", "comment", "ABC-1", "--body", "**ok**", "--markdown"],
+            &["seevon", "jira", "transition", "ABC-1", "31", "--comment", "done", "--markdown"],
+            &["seevon", "jira", "create-projects"],
+            &["seevon", "jira", "create-fields", "ABC", "10001"],
+            &["seevon", "jira", "edit-fields", "ABC-1"],
+            &["seevon", "jira", "upload", "ABC-1", "a.png", "b.log"],
+            &["seevon", "wiki", "attachments", "12345"],
+            &["seevon", "wiki", "upload", "12345", "arch.png"],
+            &["seevon", "wiki", "comments", "12345"],
+            &["seevon", "gitlab", "pipelines", "group/repo", "--ref", "main"],
+            &["seevon", "gitlab", "jobs", "group/repo", "8899"],
+        ];
+        for argv in cases {
+            Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("解析失败 {argv:?}: {e}"));
+        }
+        assert!(Cli::try_parse_from(["seevon", "daily"]).is_err());
     }
 }

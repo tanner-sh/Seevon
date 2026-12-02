@@ -770,8 +770,14 @@ pub struct JiraPersonalStats {
     pub assigned_total: u32,
     pub unresolved_total: u32,
     pub worklog_seconds: Option<u64>,
+    pub median_resolution_days: Option<f64>,
     pub by_project: Vec<BucketCount>,
     pub by_type: Vec<BucketCount>,
+    pub by_component: Vec<BucketCount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handled_issues: Option<Vec<IssueSummary>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_issues: Option<Vec<IssueSummary>>,
 }
 
 pub fn resolve_stats_period(period: &str) -> Result<(NaiveDate, NaiveDate)> {
@@ -822,7 +828,76 @@ async fn search_all_cap(jira: &JiraClient, jql: &str, max_issues: usize) -> Resu
     Ok((all, total))
 }
 
-pub async fn jira_personal_stats(ctx: &AppContext, period: &str) -> Result<JiraPersonalStats> {
+fn parse_jira_timestamp_ms(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    parse_time(s)
+        .or_else(|| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis())
+        .or_else(|| {
+            s.get(..10)
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+                .map(|dt| dt.and_utc().timestamp_millis())
+        })
+}
+
+fn compute_median_resolution_days(resolved_issues: &[IssueSummary]) -> Option<f64> {
+    let mut durations: Vec<f64> = resolved_issues
+        .iter()
+        .filter_map(|issue| {
+            let created_ms = parse_jira_timestamp_ms(&issue.created)?;
+            let resolved_ms = issue
+                .extra
+                .get("resolutiondate")
+                .and_then(|r| parse_jira_timestamp_ms(r))?;
+            Some(((resolved_ms - created_ms).max(0) as f64) / 86_400_000.0)
+        })
+        .collect();
+    if durations.is_empty() {
+        return None;
+    }
+    durations.sort_by(|a, b| a.total_cmp(b));
+    let mid = durations.len() / 2;
+    let raw = if durations.len() % 2 == 1 {
+        durations[mid]
+    } else {
+        (durations[mid - 1] + durations[mid]) / 2.0
+    };
+    Some((raw * 100.0).round() / 100.0)
+}
+
+fn tally_component_buckets(issues: &[IssueSummary]) -> HashMap<String, usize> {
+    let mut comp_counts: HashMap<String, usize> = HashMap::new();
+    for issue in issues {
+        let parts: Vec<&str> = issue
+            .extra
+            .get("components")
+            .map(|s| {
+                s.split('、')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if parts.is_empty() {
+            *comp_counts.entry("未设置模块".to_string()).or_default() += 1;
+        } else {
+            for comp in parts {
+                *comp_counts.entry(comp.to_string()).or_default() += 1;
+            }
+        }
+    }
+    comp_counts
+}
+
+pub async fn jira_personal_stats(
+    ctx: &AppContext,
+    period: &str,
+    include_issues: bool,
+) -> Result<JiraPersonalStats> {
     let (from, to) = resolve_stats_period(period)?;
     let end = to + Duration::days(1);
     let during = format!("DURING (\"{from}\", \"{end}\")");
@@ -833,16 +908,17 @@ pub async fn jira_personal_stats(ctx: &AppContext, period: &str) -> Result<JiraP
     let q_assigned = format!("assignee changed to currentUser() {during}");
     let jira = ctx.jira()?;
     let (from_s, to_s) = (from.to_string(), to.to_string());
+    let cap = if include_issues { 1000 } else { 500 };
 
     let (handled, resolved, assigned, unresolved, worklogs) = tokio::join!(
-        search_all_cap(&jira, &q_handled, 500),
-        search_all_cap(&jira, &q_resolved, 500),
+        search_all_cap(&jira, &q_handled, cap),
+        search_all_cap(&jira, &q_resolved, cap),
         jira.search(&q_assigned, 0, 1),
         jira.search(MY_UNRESOLVED_JQL, 0, 1),
         my_worklogs(ctx, &from_s, &to_s),
     );
     let (handled_issues, handled_total) = handled?;
-    let (_resolved_issues, resolved_total) = resolved?;
+    let (resolved_issues, resolved_total) = resolved?;
     let assigned_total = assigned?.total;
     let unresolved_total = unresolved?.total;
     let worklog_seconds = worklogs.ok().map(|list| list.into_iter().map(|w| w.seconds).sum());
@@ -853,6 +929,9 @@ pub async fn jira_personal_stats(ctx: &AppContext, period: &str) -> Result<JiraP
         *proj_counts.entry(issue.project.name.clone()).or_default() += 1;
         *type_counts.entry(issue.issue_type.name.clone()).or_default() += 1;
     }
+    let comp_counts = tally_component_buckets(&handled_issues);
+    let median_resolution_days = compute_median_resolution_days(&resolved_issues);
+
     let to_buckets = |m: HashMap<String, usize>| {
         let mut list: Vec<BucketCount> = m
             .into_iter()
@@ -871,8 +950,12 @@ pub async fn jira_personal_stats(ctx: &AppContext, period: &str) -> Result<JiraP
         assigned_total,
         unresolved_total,
         worklog_seconds,
+        median_resolution_days,
         by_project: to_buckets(proj_counts),
         by_type: to_buckets(type_counts),
+        by_component: to_buckets(comp_counts),
+        handled_issues: include_issues.then_some(handled_issues),
+        resolved_issues: include_issues.then_some(resolved_issues),
     })
 }
 
@@ -915,4 +998,139 @@ pub async fn jira_issue_context(ctx: &AppContext, key: &str) -> Result<IssueCont
         wiki_pages,
         code_refs: refs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::NoopEventSink;
+    use seevon_core::AppPaths;
+    use seevon_core::secrets::{Secret, Store};
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn personal_stats_computes_components_median_days_and_optional_issue_lists() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET /rest/api/2/myself") {
+                    serde_json::to_string(&json!({ "name": "alice", "displayName": "Alice" })).unwrap()
+                } else if first_line.contains("resolved+%3E%3D") || first_line.contains("resolved%20%3E%3D") {
+                    // resolved issues: 2.0 days and 4.0 days -> median = 3.0
+                    serde_json::to_string(&json!({
+                        "total": 2,
+                        "issues": [
+                            {
+                                "id": "1", "key": "PRJ-1",
+                                "fields": {
+                                    "summary": "修复订单锁",
+                                    "status": { "name": "已解决", "statusCategory": { "key": "done" } },
+                                    "issuetype": { "name": "缺陷" },
+                                    "project": { "name": "交易系统" },
+                                    "created": "2026-11-01T10:00:00.000+0800",
+                                    "updated": "2026-11-03T10:00:00.000+0800",
+                                    "resolutiondate": "2026-11-03T10:00:00.000+0800",
+                                    "components": [{ "name": "订单中心" }, { "name": "支付网关" }]
+                                }
+                            },
+                            {
+                                "id": "2", "key": "PRJ-2",
+                                "fields": {
+                                    "summary": "优化对账脚本",
+                                    "status": { "name": "已解决", "statusCategory": { "key": "done" } },
+                                    "issuetype": { "name": "任务" },
+                                    "project": { "name": "交易系统" },
+                                    "created": "2026-11-01T10:00:00.000+0800",
+                                    "updated": "2026-11-05T10:00:00.000+0800",
+                                    "resolutiondate": "2026-11-05T10:00:00.000+0800",
+                                    "components": []
+                                }
+                            }
+                        ]
+                    }))
+                    .unwrap()
+                } else if first_line.contains("status+changed+by") || first_line.contains("status%20changed%20by") {
+                    serde_json::to_string(&json!({
+                        "total": 2,
+                        "issues": [
+                            {
+                                "id": "1", "key": "PRJ-1",
+                                "fields": {
+                                    "summary": "修复订单锁",
+                                    "status": { "name": "已解决", "statusCategory": { "key": "done" } },
+                                    "issuetype": { "name": "缺陷" },
+                                    "project": { "name": "交易系统" },
+                                    "created": "2026-11-01T10:00:00.000+0800",
+                                    "updated": "2026-11-03T10:00:00.000+0800",
+                                    "components": [{ "name": "订单中心" }, { "name": "支付网关" }]
+                                }
+                            },
+                            {
+                                "id": "2", "key": "PRJ-2",
+                                "fields": {
+                                    "summary": "优化对账脚本",
+                                    "status": { "name": "进行中", "statusCategory": { "key": "indeterminate" } },
+                                    "issuetype": { "name": "任务" },
+                                    "project": { "name": "交易系统" },
+                                    "created": "2026-11-01T10:00:00.000+0800",
+                                    "updated": "2026-11-05T10:00:00.000+0800"
+                                }
+                            }
+                        ]
+                    }))
+                    .unwrap()
+                } else {
+                    serde_json::to_string(&json!({ "total": 0, "issues": [] })).unwrap()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let mut cfg = ctx.config();
+        cfg.jira.base_url = base;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat").unwrap();
+
+        let compact = jira_personal_stats(&ctx, "2026-11-01..2026-11-30", false)
+            .await
+            .unwrap();
+        assert_eq!(compact.median_resolution_days, Some(3.0));
+        assert!(compact.handled_issues.is_none());
+        assert!(compact.resolved_issues.is_none());
+        let compact_json = serde_json::to_value(&compact).unwrap();
+        assert!(compact_json.get("handledIssues").is_none());
+        assert!(compact_json.get("resolvedIssues").is_none());
+        assert_eq!(compact.by_component.len(), 3);
+        assert!(compact.by_component.iter().any(|b| b.name == "订单中心" && b.count == 1));
+        assert!(compact.by_component.iter().any(|b| b.name == "支付网关" && b.count == 1));
+        assert!(compact.by_component.iter().any(|b| b.name == "未设置模块" && b.count == 1));
+
+        let detailed = jira_personal_stats(&ctx, "2026-11-01..2026-11-30", true)
+            .await
+            .unwrap();
+        assert_eq!(detailed.handled_issues.as_ref().unwrap().len(), 2);
+        assert_eq!(detailed.resolved_issues.as_ref().unwrap().len(), 2);
+
+        srv.abort();
+    }
 }

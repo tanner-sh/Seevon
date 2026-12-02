@@ -63,19 +63,38 @@ pub enum JiraCmd {
         comment: Option<String>,
         #[arg(long)]
         fields_json: Option<String>,
+        /// 将 Markdown 格式的 description / comment 自动转为中文与花括号安全的 Jira Wiki 标记
+        #[arg(long)]
+        markdown: bool,
     },
+    /// 列出当前用户可创建问题的 Jira 项目及问题类型
+    CreateProjects,
+    /// 查询指定项目与问题类型下创建问题所需的字段定义
+    CreateFields {
+        project: String,
+        issue_type_id: String,
+    },
+    /// 查询指定问题可编辑的字段定义
+    EditFields { key: String },
     /// 创建问题（传入 JSON 字段对象）
     Create {
         #[arg(long)]
         fields_json: String,
         #[arg(long)]
         attach: Vec<String>,
+        /// 将 Markdown 格式的 description 自动转为 Jira Wiki 标记
+        #[arg(long)]
+        markdown: bool,
     },
     /// 更新问题字段
+    #[command(visible_alias = "update")]
     Edit {
         key: String,
         #[arg(long)]
         fields_json: String,
+        /// 将 Markdown 格式的 description 自动转为 Jira Wiki 标记
+        #[arg(long)]
+        markdown: bool,
     },
     /// 发表评论
     Comment {
@@ -84,6 +103,15 @@ pub enum JiraCmd {
         body: Option<String>,
         #[arg(long)]
         body_file: Option<String>,
+        /// 将 Markdown 正文自动转为中文与花括号安全的 Jira Wiki 标记
+        #[arg(long)]
+        markdown: bool,
+    },
+    /// 上传一个或多个本地附件至指定问题
+    Upload {
+        key: String,
+        #[arg(required = true, num_args = 1..)]
+        files: Vec<String>,
     },
     /// 分配经办人（不传 username 则取消分配）
     Assign {
@@ -161,6 +189,12 @@ pub enum WikiCmd {
     },
     Resolve { url: String },
     Versions { page: String },
+    /// 列出 Wiki 页面附件清单
+    Attachments { page: String },
+    /// 上传本地文件作为 Wiki 页面附件
+    Upload { page: String, file: String },
+    /// 列出 Wiki 页面评论
+    Comments { page: String },
     Diff {
         page: String,
         #[arg(long)]
@@ -170,6 +204,14 @@ pub enum WikiCmd {
     },
     /// 无损编辑第 1 步：准备占位符保护会话
     EditPrepare { page: String },
+    /// 无损编辑只读预览：凭 edit_token 预览 Unified Diff（不消耗令牌、不写远端）
+    EditPreview {
+        edit_token: String,
+        #[arg(short, long)]
+        body: Option<String>,
+        #[arg(long)]
+        body_file: Option<String>,
+    },
     /// 无损编辑第 2 步：预览 Diff 或正式提交（传 --commit 正式保存）
     EditCommit {
         edit_token: String,
@@ -259,6 +301,19 @@ pub enum GitlabCmd {
     },
     Commit { project_id: u64, sha: String },
     Compare { project_id: u64, from: String, to: String },
+    /// 查询项目流水线（Pipelines）列表
+    Pipelines {
+        project: String,
+        #[arg(long = "ref", alias = "git-ref")]
+        git_ref: Option<String>,
+        #[arg(short, long, default_value_t = 20)]
+        limit: u64,
+    },
+    /// 查询指定流水线下的全部 Job 状态
+    Jobs {
+        project: String,
+        pipeline_id: u64,
+    },
     Mr {
         #[command(subcommand)]
         cmd: MrCmd,
@@ -412,9 +467,48 @@ pub enum McpCmd {
     },
 }
 
+async fn resolve_gitlab_project_id(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    project: &str,
+) -> Result<u64> {
+    let trimmed = project.trim();
+    if let Ok(id) = trimmed.parse::<u64>() {
+        return Ok(id);
+    }
+    let p = b.call(c, "gl_project", json!({ "path": trimmed })).await?;
+    p.get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::Other(format!("无法解析 GitLab 项目 ID：{project}")))
+}
+
+fn is_appimage_runtime(exe: &std::path::Path) -> bool {
+    exe.to_string_lossy().contains("/tmp/.mount_")
+        || std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty())
+}
+
+fn copy_executable_atomically(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+    let tmp = dst.with_extension("install-tmp");
+    std::fs::copy(src, &tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&tmp, dst)?;
+    Ok(())
+}
+
 pub async fn run_jira(b: &HybridBackend, c: &CallerInfo, cmd: JiraCmd, json_mode: bool) -> Result<()> {
     match cmd {
-        JiraCmd::Me => println!("{}", s(&json!({ "v": b.call(c, "jira_me", json!({})).await? }), "v")),
+        JiraCmd::Me => {
+            let me = b.call(c, "jira_me", json!({})).await?;
+            if json_mode {
+                print_json(&json!({ "username": me }));
+            } else {
+                println!("{}", me.as_str().unwrap_or_default());
+            }
+        }
         JiraCmd::Search { jql, limit, start } => {
             let v = b.call(c, "jira_search", json!({ "jql": jql, "startAt": start, "maxResults": limit })).await?;
             if json_mode {
@@ -434,27 +528,84 @@ pub async fn run_jira(b: &HybridBackend, c: &CallerInfo, cmd: JiraCmd, json_mode
         JiraCmd::Reminders => print_json(&b.call(c, "jira_reminders", json!({})).await?),
         JiraCmd::Stats { period } => print_json(&b.call(c, "jira_stats", json!({ "period": period })).await?),
         JiraCmd::Transitions { key } => print_json(&b.call(c, "jira_transitions", json!({ "key": key })).await?),
-        JiraCmd::Transition { key, transition_id, comment, fields_json } => {
+        JiraCmd::Transition { key, transition_id, comment, fields_json, markdown } => {
             let fields: Value = match fields_json {
                 Some(raw) => serde_json::from_str(&raw)?,
                 None => json!({}),
             };
             let v = b
-                .call(c, "jira_transition", json!({ "key": key, "transitionId": transition_id, "fields": fields, "comment": comment }))
+                .call(
+                    c,
+                    "jira_transition",
+                    json!({
+                        "key": key,
+                        "transitionId": transition_id,
+                        "fields": fields,
+                        "comment": comment,
+                        "markdown": markdown
+                    }),
+                )
                 .await?;
             if json_mode { print_json(&v) } else { println!("✓ {key} 已流转至 {}", s(&v["status"], "name")) }
         }
-        JiraCmd::Create { fields_json, attach } => {
-            let fields: Value = serde_json::from_str(&fields_json)?;
-            print_json(&b.call(c, "jira_create_issue", json!({ "fields": fields, "attachments": attach })).await?);
+        JiraCmd::CreateProjects => {
+            print_json(&b.call(c, "jira_create_projects", json!({})).await?);
         }
-        JiraCmd::Edit { key, fields_json } => {
-            let fields: Value = serde_json::from_str(&fields_json)?;
-            print_json(&b.call(c, "jira_update_issue", json!({ "key": key, "fields": fields })).await?);
+        JiraCmd::CreateFields { project, issue_type_id } => {
+            print_json(
+                &b.call(
+                    c,
+                    "jira_create_fields",
+                    json!({ "projectKey": project, "issueTypeId": issue_type_id }),
+                )
+                .await?,
+            );
         }
-        JiraCmd::Comment { key, body, body_file } => {
+        JiraCmd::EditFields { key } => {
+            print_json(&b.call(c, "jira_edit_fields", json!({ "key": key })).await?);
+        }
+        JiraCmd::Create { fields_json, attach, markdown } => {
+            let fields: Value = serde_json::from_str(&fields_json)?;
+            print_json(
+                &b.call(
+                    c,
+                    "jira_create_issue",
+                    json!({ "fields": fields, "attachments": attach, "markdown": markdown }),
+                )
+                .await?,
+            );
+        }
+        JiraCmd::Edit { key, fields_json, markdown } => {
+            let fields: Value = serde_json::from_str(&fields_json)?;
+            print_json(
+                &b.call(
+                    c,
+                    "jira_update_issue",
+                    json!({ "key": key, "fields": fields, "markdown": markdown }),
+                )
+                .await?,
+            );
+        }
+        JiraCmd::Comment { key, body, body_file, markdown } => {
             let content = read_body_input(body, body_file)?;
-            print_json(&b.call(c, "jira_add_comment", json!({ "key": key, "body": content })).await?);
+            print_json(
+                &b.call(
+                    c,
+                    "jira_add_comment",
+                    json!({ "key": key, "body": content, "markdown": markdown }),
+                )
+                .await?,
+            );
+        }
+        JiraCmd::Upload { key, files } => {
+            print_json(
+                &b.call(
+                    c,
+                    "jira_upload_attachments",
+                    json!({ "key": key, "paths": files }),
+                )
+                .await?,
+            );
         }
         JiraCmd::Assign { key, username } => {
             let v = b.call(c, "jira_assign", json!({ "key": key, "assignee": username })).await?;
@@ -483,7 +634,11 @@ pub async fn run_jira(b: &HybridBackend, c: &CallerInfo, cmd: JiraCmd, json_mode
                 let saved = b
                     .call(c, "jira_download_attachment", json!({ "url": url, "filename": filename, "outDir": out_dir }))
                     .await?;
-                println!("{}", saved.as_str().unwrap_or_default());
+                if json_mode {
+                    print_json(&json!({ "ok": true, "path": saved, "filename": filename }));
+                } else {
+                    println!("{}", saved.as_str().unwrap_or_default());
+                }
             }
         }
         JiraCmd::Index { cmd } => match cmd {
@@ -529,11 +684,32 @@ pub async fn run_wiki(b: &HybridBackend, c: &CallerInfo, cmd: WikiCmd, json_mode
         WikiCmd::Recent { limit } => print_json(&b.call(c, "wiki_recent", json!({ "limit": limit })).await?),
         WikiCmd::Resolve { url } => print_json(&b.call(c, "wiki_resolve", json!({ "input": url })).await?),
         WikiCmd::Versions { page } => print_json(&b.call(c, "wiki_versions", json!({ "page": page })).await?),
+        WikiCmd::Attachments { page } => print_json(&b.call(c, "wiki_attachments", json!({ "page": page })).await?),
+        WikiCmd::Upload { page, file } => {
+            b.call(c, "wiki_upload_attachment", json!({ "page": page, "path": file })).await?;
+            if json_mode {
+                print_json(&json!({ "ok": true, "page": page, "path": file }));
+            } else {
+                println!("✓ 已上传附件至 Wiki 页面 {page}：{file}");
+            }
+        }
+        WikiCmd::Comments { page } => print_json(&b.call(c, "wiki_comments", json!({ "page": page })).await?),
         WikiCmd::Diff { page, from, to } => {
             let d = b.call(c, "wiki_diff", json!({ "page": page, "from": from, "to": to })).await?;
             if json_mode { print_json(&d) } else { println!("{}", d.as_str().unwrap_or_default()) }
         }
         WikiCmd::EditPrepare { page } => print_json(&b.call(c, "wiki_agent_prepare_edit", json!({ "page": page })).await?),
+        WikiCmd::EditPreview { edit_token, body, body_file } => {
+            let content = read_body_input(body, body_file)?;
+            print_json(
+                &b.call(
+                    c,
+                    "wiki_agent_preview_edit",
+                    json!({ "editToken": edit_token, "markdown": content }),
+                )
+                .await?,
+            );
+        }
         WikiCmd::EditCommit { edit_token, xhtml_file, title, message, commit } => {
             let xhtml = read_body_input(None, Some(xhtml_file))?;
             print_json(
@@ -553,8 +729,13 @@ pub async fn run_wiki(b: &HybridBackend, c: &CallerInfo, cmd: WikiCmd, json_mode
             print_json(&b.call(c, "wiki_add_comment", json!({ "page": page, "parent": parent, "text": body })).await?);
         }
         WikiCmd::TaskCheck { page, task_id, undo } => {
-            b.call(c, "wiki_set_task", json!({ "page": page, "task": task_id, "done": !undo })).await?;
-            println!("✓ 已更新 Wiki 内联任务状态");
+            let done = !undo;
+            b.call(c, "wiki_set_task", json!({ "page": page, "task": task_id, "done": done })).await?;
+            if json_mode {
+                print_json(&json!({ "ok": true, "page": page, "taskId": task_id, "done": done }));
+            } else {
+                println!("✓ 已更新 Wiki 内联任务状态");
+            }
         }
         WikiCmd::Index { cmd } => match cmd {
             WikiIndexCmd::Status => print_json(&b.call(c, "wiki_index_status", json!({})).await?),
@@ -603,6 +784,28 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
         }
         GitlabCmd::Compare { project_id, from, to } => {
             print_json(&b.call(c, "gl_compare", json!({ "project": project_id, "from": from, "to": to })).await?)
+        }
+        GitlabCmd::Pipelines { project, git_ref, limit } => {
+            let pid = resolve_gitlab_project_id(b, c, &project).await?;
+            print_json(
+                &b.call(
+                    c,
+                    "gl_pipelines",
+                    json!({ "projectId": pid, "refName": git_ref, "perPage": limit }),
+                )
+                .await?,
+            );
+        }
+        GitlabCmd::Jobs { project, pipeline_id } => {
+            let pid = resolve_gitlab_project_id(b, c, &project).await?;
+            print_json(
+                &b.call(
+                    c,
+                    "gl_pipeline_jobs",
+                    json!({ "projectId": pid, "pipelineId": pipeline_id }),
+                )
+                .await?,
+            );
         }
         GitlabCmd::Mr { cmd } => match cmd {
             MrCmd::List { scope, state, project, search } => {
@@ -776,7 +979,7 @@ pub async fn run_config(b: &HybridBackend, c: &CallerInfo, cmd: ConfigCmd) -> Re
     Ok(())
 }
 
-pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd) -> Result<()> {
+pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode: bool) -> Result<()> {
     match cmd {
         AuthCmd::Status => {
             let settings = b.call(c, "get_settings", json!({})).await?;
@@ -804,44 +1007,135 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd) -> Result
             }
             let mut tokens = HashMap::new();
             tokens.insert(svc.key().to_string(), tok);
-            b.call(
-                c,
-                "save_settings",
-                json!({
-                    "input": {
-                        "proxy": cur["proxy"],
-                        "baseUrls": base_urls,
-                        "tokens": tokens,
-                        "weeklyPage": cur["weeklyPageId"],
-                        "weeklyPersonName": cur["weeklyPersonName"],
-                        "webAccounts": {}
-                    }
-                }),
-            )
-            .await?;
-            println!("✓ 已保存 {} 的认证 Token", svc.label());
+            let saved = b
+                .call(
+                    c,
+                    "save_settings",
+                    json!({
+                        "input": {
+                            "proxy": cur["proxy"],
+                            "baseUrls": base_urls,
+                            "tokens": tokens,
+                            "weeklyPage": cur["weeklyPageId"],
+                            "weeklyPersonName": cur["weeklyPersonName"],
+                            "webAccounts": {}
+                        }
+                    }),
+                )
+                .await?;
+            if json_mode {
+                print_json(&json!({
+                    "ok": true,
+                    "service": svc.key(),
+                    "label": svc.label(),
+                    "hasToken": true,
+                    "settings": saved,
+                }));
+            } else {
+                println!("✓ 已保存 {} 的认证 Token", svc.label());
+            }
         }
         AuthCmd::ClearToken { service } => {
             let svc = parse_service(&service)?;
-            b.call(c, "clear_token", json!({ "service": svc })).await?;
-            println!("✓ 已清除 {} 的 Token", svc.label());
+            let saved = b.call(c, "clear_token", json!({ "service": svc })).await?;
+            if json_mode {
+                print_json(&json!({
+                    "ok": true,
+                    "service": svc.key(),
+                    "label": svc.label(),
+                    "hasToken": false,
+                    "settings": saved,
+                }));
+            } else {
+                println!("✓ 已清除 {} 的 Token", svc.label());
+            }
         }
         AuthCmd::Test { service } => {
             let list = match service {
                 Some(raw) => vec![parse_service(&raw)?],
-                None => Service::ALL.to_vec(),
+                None => {
+                    let cur = b.call(c, "get_settings", json!({})).await?;
+                    let configured: Vec<Service> = cur
+                        .get("services")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|item| {
+                                    let has_url = item
+                                        .get("baseUrl")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|u| !u.trim().is_empty());
+                                    let has_tok = item
+                                        .get("hasToken")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    has_url || has_tok
+                                })
+                                .filter_map(|item| {
+                                    item.get("service")
+                                        .and_then(Value::as_str)
+                                        .and_then(|s| parse_service(s).ok())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if configured.is_empty() {
+                        Service::ALL.to_vec()
+                    } else {
+                        configured
+                    }
+                }
             };
+
+            let mut results = Vec::with_capacity(list.len());
+            let mut first_err: Option<Error> = None;
             for svc in list {
                 match b.call(c, "test_connection", json!({ "service": svc })).await {
-                    Ok(info) => println!(
-                        "✓ {:<10} {} ({}) 版本 {}",
-                        svc.label(),
-                        s(&info, "displayName"),
-                        s(&info, "username"),
-                        info.get("serverVersion").and_then(Value::as_str).unwrap_or("未知")
-                    ),
-                    Err(e) => println!("✗ {:<10} {e}", svc.label()),
+                    Ok(info) => {
+                        if !json_mode {
+                            println!(
+                                "✓ {:<10} {} ({}) 版本 {}",
+                                svc.label(),
+                                s(&info, "displayName"),
+                                s(&info, "username"),
+                                info.get("serverVersion").and_then(Value::as_str).unwrap_or("未知")
+                            );
+                        }
+                        results.push(json!({
+                            "service": svc.key(),
+                            "label": svc.label(),
+                            "ok": true,
+                            "connected": true,
+                            "info": info,
+                        }));
+                    }
+                    Err(e) => {
+                        if !json_mode {
+                            println!("✗ {:<10} {e}", svc.label());
+                        }
+                        results.push(json!({
+                            "service": svc.key(),
+                            "label": svc.label(),
+                            "ok": false,
+                            "connected": false,
+                            "code": crate::output::error_code_str(&e),
+                            "error": e.to_string(),
+                        }));
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
                 }
+            }
+
+            if json_mode {
+                print_json(&json!({
+                    "ok": first_err.is_none(),
+                    "results": results,
+                }));
+            }
+            if let Some(err) = first_err {
+                return Err(err);
             }
         }
     }
@@ -924,6 +1218,30 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
             Ok(())
         }
         McpCmd::Install { target, allow_write, read_only } => {
+            let normalized_target = target.trim().to_ascii_lowercase();
+            const VALID_TARGETS: &[&str] = &[
+                "snippet",
+                "claude-code",
+                "codex",
+                "antigravity",
+                "cursor",
+                "claude-desktop",
+                "path",
+            ];
+            if !VALID_TARGETS.contains(&normalized_target.as_str()) {
+                return Err(Error::Other(format!(
+                    "未知的 --target `{target}`（可选：{}）",
+                    VALID_TARGETS.join(" / ")
+                )));
+            }
+            if !allow_write.is_empty()
+                && !(allow_write.len() == 1 && allow_write[0].trim().eq_ignore_ascii_case("none"))
+            {
+                for raw in allow_write.iter().filter(|s| !s.trim().is_empty()) {
+                    parse_service(raw)?;
+                }
+            }
+
             let exe = std::env::current_exe()
                 .unwrap_or_else(|_| PathBuf::from("seevon"));
             let mut mcp_args = vec!["mcp".to_string(), "serve".to_string()];
@@ -935,7 +1253,7 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                 mcp_args.push(allow_write.join(","));
             }
 
-            if target == "path" {
+            if normalized_target == "path" {
                 let home = std::env::var_os("HOME")
                     .or_else(|| std::env::var_os("USERPROFILE"))
                     .map(PathBuf::from)
@@ -944,14 +1262,33 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                 if let Some(p) = link.parent() {
                     std::fs::create_dir_all(p)?;
                 }
-                if link.exists() || link.symlink_metadata().is_ok() {
-                    let _ = std::fs::remove_file(&link);
+                let use_copy = cfg!(not(unix)) || is_appimage_runtime(&exe);
+                let method = if use_copy {
+                    copy_executable_atomically(&exe, &link)?;
+                    "copy"
+                } else {
+                    if (link.exists() || link.symlink_metadata().is_ok()) && link != exe {
+                        let _ = std::fs::remove_file(&link);
+                    }
+                    #[cfg(unix)]
+                    if link != exe {
+                        std::os::unix::fs::symlink(&exe, &link)?;
+                    }
+                    "symlink"
+                };
+                if json_mode {
+                    print_json(&json!({
+                        "ok": true,
+                        "target": "path",
+                        "method": method,
+                        "installedPath": link.to_string_lossy(),
+                        "sourcePath": exe.to_string_lossy(),
+                    }));
+                } else if use_copy {
+                    println!("✓ 已复制可执行文件：{} <- {}", link.display(), exe.display());
+                } else {
+                    println!("✓ 已安装命令软链：{} -> {}", link.display(), exe.display());
                 }
-                #[cfg(unix)]
-                std::os::unix::fs::symlink(&exe, &link)?;
-                #[cfg(not(unix))]
-                std::fs::copy(&exe, &link)?;
-                println!("✓ 已安装命令软链：{} -> {}", link.display(), exe.display());
                 return Ok(());
             }
 
@@ -964,13 +1301,38 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                     }
                 }
             });
-            match target.as_str() {
+            match normalized_target.as_str() {
                 "claude-code" => {
-                    println!("claude mcp add seevon -- \"{}\" {}", cmd_str, mcp_args.join(" "));
+                    let shell_cmd = format!("claude mcp add seevon -- \"{}\" {}", cmd_str, mcp_args.join(" "));
+                    if json_mode {
+                        print_json(&json!({
+                            "target": "claude-code",
+                            "command": cmd_str,
+                            "args": mcp_args,
+                            "cliCommand": shell_cmd,
+                            "mcpServers": snippet["mcpServers"],
+                        }));
+                    } else {
+                        println!("{shell_cmd}");
+                    }
                 }
                 "codex" => {
                     let quoted_args: Vec<String> = mcp_args.iter().map(|a| format!("\"{a}\"")).collect();
-                    println!("[mcp_servers.seevon]\ncommand = \"{}\"\nargs = [{}]", cmd_str, quoted_args.join(", "));
+                    let toml_snippet = format!(
+                        "[mcp_servers.seevon]\ncommand = \"{}\"\nargs = [{}]",
+                        cmd_str,
+                        quoted_args.join(", ")
+                    );
+                    if json_mode {
+                        print_json(&json!({
+                            "target": "codex",
+                            "command": cmd_str,
+                            "args": mcp_args,
+                            "toml": toml_snippet,
+                        }));
+                    } else {
+                        println!("{toml_snippet}");
+                    }
                 }
                 _ => print_json(&snippet),
             }
@@ -980,7 +1342,7 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
 }
 
 pub fn print_completions(shell: &str) -> Result<()> {
-    let subs = "today search worklog activity todo note daily kb weekly jira wiki gitlab gl coderef task sync doctor config auth audit preview mcp completions";
+    let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef task sync backup restore doctor config auth audit preview mcp completions";
     match shell {
         "zsh" => println!(
             "#compdef seevon\n_seevon() {{\n  local -a subcmds\n  subcmds=({subs})\n  if (( CURRENT == 2 )); then\n    _describe 'command' subcmds\n  fi\n}}\ncompdef _seevon seevon"
@@ -1000,4 +1362,18 @@ pub fn print_completions(shell: &str) -> Result<()> {
         other => return Err(Error::Other(format!("不支持的 Shell：{other}（可选 zsh / bash / fish / powershell）"))),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn detects_appimage_mount_paths() {
+        assert!(is_appimage_runtime(Path::new("/tmp/.mount_SeevonAbCdEf/usr/bin/seevon")));
+        if std::env::var_os("APPIMAGE").is_none() {
+            assert!(!is_appimage_runtime(Path::new("/usr/local/bin/seevon")));
+        }
+    }
 }

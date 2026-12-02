@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api, WEB_SESSION_EVENT, type Service, type Settings, type WebAccess } from "../api";
+import { api, SETTINGS_CHANGED_EVENT, WEB_SESSION_EVENT, type Service, type Settings, type WebAccess } from "../api";
 
 interface SettingsContextValue {
   settings: Settings | null;
@@ -36,16 +35,22 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
+  const loadSettings = useCallback(() => {
+    void api.getSettings().then(setSettings, () => setSettings(null));
+  }, []);
+
   useEffect(() => {
-    api.getSettings().then(setSettings, () => setSettings(null));
-    const unlisten = listen(WEB_SESSION_EVENT, refreshSessions);
+    loadSettings();
+    const unsubSession = api.subscribe(WEB_SESSION_EVENT, refreshSessions);
+    const unsubSettings = api.subscribe(SETTINGS_CHANGED_EVENT, loadSettings);
     window.addEventListener("online", refreshSessions);
     return () => {
       latestRefresh.current++;
-      void unlisten.then((fn) => fn());
+      unsubSession();
+      unsubSettings();
       window.removeEventListener("online", refreshSessions);
     };
-  }, [refreshSessions]);
+  }, [loadSettings, refreshSessions]);
 
   // 保存设置后重新检测，覆盖替换 Token 或更改代理等情况。
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { api, type DetailWindowTarget } from "./api";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles.css";
 
 // macOS 上窗口透明，侧边栏显示系统材质
@@ -43,4 +44,10 @@ const glass = !detail && !viewer && navigator.userAgent.includes("Mac")
     )
   : Promise.resolve();
 
-void Promise.all([load, glass]).then(([ui]) => createRoot(document.getElementById("root")!).render(<StrictMode>{ui}</StrictMode>));
+void Promise.all([load, glass]).then(([ui]) =>
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <ErrorBoundary resetKey={location.hash || "main"}>{ui}</ErrorBoundary>
+    </StrictMode>,
+  ),
+);

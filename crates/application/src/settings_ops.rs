@@ -8,7 +8,7 @@ use seevon_core::secrets::Secret;
 use seevon_core::{ConnectionInfo, Error, McpAccessConfig, Result, Service};
 use serde::{Deserialize, Serialize};
 
-use crate::context::{AppContext, confirms_login_required};
+use crate::context::{ATTENTION_EVENT, AppContext, SETTINGS_CHANGED_EVENT, confirms_login_required};
 
 pub const WEB_SERVICES: [Service; 2] = [Service::Jira, Service::Confluence];
 const WEB_STATUS_TIMEOUT: Duration = Duration::from_secs(8);
@@ -217,7 +217,10 @@ pub fn save_settings(ctx: &AppContext, input: SettingsInput) -> Result<Settings>
     if cleared_gitlab {
         ctx.gl_project_names.lock().unwrap().clear();
     }
-    get_settings(ctx)
+    let out = get_settings(ctx)?;
+    ctx.emit_empty(SETTINGS_CHANGED_EVENT);
+    ctx.emit_empty(ATTENTION_EVENT);
+    Ok(out)
 }
 
 pub fn clear_token(ctx: &AppContext, service: Service) -> Result<Settings> {
@@ -230,7 +233,10 @@ pub fn clear_token(ctx: &AppContext, service: Service) -> Result<Settings> {
     if service == Service::Gitlab {
         ctx.gl_project_names.lock().unwrap().clear();
     }
-    get_settings(ctx)
+    let out = get_settings(ctx)?;
+    ctx.emit_empty(SETTINGS_CHANGED_EVENT);
+    ctx.emit_empty(ATTENTION_EVENT);
+    Ok(out)
 }
 
 pub async fn test_connection(ctx: &AppContext, service: Service) -> Result<ConnectionInfo> {
@@ -258,6 +264,7 @@ pub fn save_mcp_settings(ctx: &AppContext, mut mcp: McpAccessConfig) -> Result<M
     let mut cfg = ctx.config();
     cfg.mcp = mcp.clone();
     ctx.update_config(cfg)?;
+    ctx.emit_empty(SETTINGS_CHANGED_EVENT);
     Ok(mcp)
 }
 

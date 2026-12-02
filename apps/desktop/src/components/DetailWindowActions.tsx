@@ -37,7 +37,13 @@ export function detailWindowTarget(nav?: NavTarget): DetailWindowTarget | undefi
   if (nav?.page === "gitlab" && nav.projectId) {
     if (nav.mrIid) return { kind: "gitlab-mr", projectId: nav.projectId, iid: nav.mrIid };
     if (nav.commitSha) return { kind: "gitlab-commit", projectId: nav.projectId, sha: nav.commitSha };
-    return { kind: "gitlab-project", projectId: nav.projectId, gitRef: nav.gitRef };
+    return {
+      kind: "gitlab-project",
+      projectId: nav.projectId,
+      gitRef: nav.gitRef,
+      gitPath: nav.gitPath,
+      gitKind: nav.gitKind,
+    };
   }
 }
 

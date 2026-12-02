@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNav, type PageId } from "../state/nav";
+import { useNav, type NavTarget } from "../state/nav";
 import {
   BookOpen,
   CheckSquare,
@@ -18,6 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Highlight, useUnifiedSearch } from "../lib/search";
+import { TaskStatusPill } from "../pages/intelligence/TaskStatusPill";
 import { backlinkTarget } from "../pages/workspace/Backlinks";
 import { StatusPill } from "./common";
 import { openLink, routeUrl } from "../lib/links";
@@ -33,29 +34,18 @@ interface Item {
   run: () => void;
 }
 
-const PAGES: { page: PageId; label: string; keywords: string }[] = [
-  { page: "home", label: "今天", keywords: "home today 首页 今天 概览 需要关注 jt" },
-  { page: "todos", label: "待办", keywords: "todo 待办 db" },
-  { page: "notes", label: "笔记", keywords: "notes 笔记 bj" },
-  { page: "kb", label: "知识库", keywords: "kb knowledge 知识库 文档 zsk" },
-  { page: "tasks", label: "自主任务", keywords: "tasks autonomous 自主任务 智能任务 委托 zzr" },
-  { page: "workflows", label: "工作流", keywords: "workflows 工作流 模板 gzl" },
-  { page: "agents", label: "Agents", keywords: "agents provider codex claude acp 智能体" },
-  { page: "artifacts", label: "交付物", keywords: "artifacts deliverables 交付物 补丁 报告 jfw" },
-  { page: "jira", label: "Jira", keywords: "jira issue 问题 我的问题 wt" },
-  { page: "activity", label: "动态", keywords: "activity 动态 通知 dt" },
-  { page: "weekly", label: "周报", keywords: "weekly 周报 zb" },
-  { page: "wiki", label: "Confluence", keywords: "wiki confluence 文档 页面 空间 wd" },
-  { page: "gitlab", label: "GitLab", keywords: "gitlab code 代码 项目 合并请求 dm" },
-  { page: "stats", label: "统计", keywords: "stats 统计 报表 tj" },
-  { page: "settings", label: "设置", keywords: "settings 设置 sz" },
-];
+interface NavCommand {
+  id: string;
+  label: string;
+  keywords: string;
+  target: NavTarget;
+}
 
-export const HIT_ICONS = { todo: CheckSquare, note: NotepadText, daily: NotepadText, page: BookOpen } as const;
-export const HIT_GROUPS = { todo: "待办", note: "笔记", daily: "笔记", page: "知识库" } as const;
+export const HIT_ICONS = { todo: CheckSquare, note: NotepadText, page: BookOpen } as const;
+export const HIT_GROUPS = { todo: "待办", note: "笔记", page: "知识库" } as const;
 export const MR_STATES: Record<string, string> = { opened: "打开", merged: "已合并", closed: "已关闭", locked: "已锁定" };
 
-/** ⌘K 全局命令面板：页面跳转、新建自主任务/待办，统一搜索工作空间与企业系统。 */
+/** ⌘K 全局命令面板：页面跳转、新建自主任务/待办，统一搜索工作空间、自主任务与企业系统。 */
 export function CommandPalette({
   onClose,
   onQuickTodo,
@@ -77,19 +67,63 @@ export function CommandPalette({
     onClose();
   };
 
+  const navCommands = useMemo<NavCommand[]>(() => {
+    const jiraReady = isReady("jira");
+    const wikiReady = isReady("confluence");
+    const gitlabReady = isReady("gitlab");
+
+    const cmds: NavCommand[] = [
+      { id: "home", label: "今天", keywords: "home today 首页 今天 概览 需要关注 jt", target: { page: "home" } },
+      { id: "todos", label: "待办", keywords: "todo 待办 db", target: { page: "todos" } },
+      { id: "notes", label: "笔记", keywords: "notes 笔记 bj", target: { page: "notes" } },
+      { id: "kb", label: "知识库", keywords: "kb knowledge 知识库 文档 zsk", target: { page: "kb" } },
+      { id: "tasks", label: "自主任务", keywords: "tasks autonomous 自主任务 智能任务 委托 zzr", target: { page: "tasks" } },
+      { id: "workflows", label: "工作流", keywords: "workflows 工作流 模板 gzl", target: { page: "workflows" } },
+      { id: "agents", label: "Agents", keywords: "agents provider codex claude acp antigravity 智能体", target: { page: "agents" } },
+      { id: "artifacts", label: "交付物", keywords: "artifacts deliverables 交付物 补丁 报告 jfw", target: { page: "artifacts" } },
+    ];
+
+    if (jiraReady) {
+      cmds.push(
+        { id: "jira", label: "Jira", keywords: "jira issue 问题 我的问题 wt", target: { page: "jira", jiraTab: "issues" } },
+        { id: "jira-activity", label: "动态", keywords: "activity 动态 通知 dt jira", target: { page: "jira", jiraTab: "activity" } },
+        { id: "jira-stats", label: "统计", keywords: "stats 统计 报表 tj jira", target: { page: "jira", jiraTab: "stats" } },
+      );
+    }
+
+    if (wikiReady) {
+      cmds.push(
+        { id: "wiki", label: "Confluence", keywords: "wiki confluence 文档 页面 空间 wd", target: { page: "wiki", wikiTab: "browse" } },
+        { id: "wiki-weekly", label: "周报", keywords: "weekly 周报 zb wiki confluence", target: { page: "wiki", wikiTab: "weekly" } },
+      );
+      if (!jiraReady) {
+        cmds.push({ id: "wiki-activity", label: "动态", keywords: "activity 动态 通知 dt wiki confluence", target: { page: "wiki", wikiTab: "activity" } });
+      }
+    }
+
+    if (gitlabReady) {
+      cmds.push({ id: "gitlab", label: "GitLab", keywords: "gitlab code 代码 项目 合并请求 dm", target: { page: "gitlab" } });
+    }
+
+    cmds.push({ id: "settings", label: "设置", keywords: "settings 设置 sz", target: { page: "settings" } });
+    return cmds;
+  }, [isReady]);
+
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
     const go = (fn: () => void) => () => {
       fn();
       onClose();
     };
-    const list: Item[] = PAGES.filter((p) => !q || p.label.toLowerCase().includes(q) || p.keywords.includes(q)).map((p) => ({
-      id: `page-${p.page}`,
-      icon: CornerDownLeft,
-      group: "跳转",
-      title: p.label,
-      run: go(() => navigate({ page: p.page })),
-    }));
+    const list: Item[] = navCommands
+      .filter((p) => !q || p.label.toLowerCase().includes(q) || p.keywords.includes(q))
+      .map((p) => ({
+        id: `page-${p.id}`,
+        icon: CornerDownLeft,
+        group: "跳转",
+        title: p.label,
+        run: go(() => navigate(p.target)),
+      }));
     if (/^https?:\/\//.test(query.trim())) {
       const url = query.trim();
       const route = routeUrl(url, baseUrl);
@@ -112,7 +146,14 @@ export function CommandPalette({
       }
     }
     if (onQuickTask && (!q || "新建自主任务 交给seevon 委托 task agent".includes(q))) {
-      list.push({ id: "action-task", icon: Sparkles, group: "操作", title: "交给 Seevon 执行（新建自主任务）", run: go(onQuickTask) });
+      list.push({
+        id: "action-task",
+        icon: Sparkles,
+        group: "操作",
+        title: "交给 Seevon 执行（新建自主任务）",
+        subtitle: "⌘⇧T",
+        run: go(onQuickTask),
+      });
     }
     if (!q || "新建待办 xjdb todo".includes(q)) {
       list.push({ id: "action-todo", icon: Plus, group: "操作", title: "新建待办", subtitle: "⌘⇧N", run: go(onQuickTodo) });
@@ -146,6 +187,17 @@ export function CommandPalette({
         title: h.title || "无标题",
         subtitle: `${HIT_GROUPS[h.kind]}${h.snippet ? ` · ${h.snippet}` : ""}`,
         run: go(() => navigate(backlinkTarget(h))),
+      });
+    }
+    for (const t of results?.tasks ?? []) {
+      list.push({
+        id: `task-${t.id}`,
+        icon: Sparkles,
+        group: "自主任务",
+        title: t.title || "未命名任务",
+        subtitle: t.objective,
+        extra: <TaskStatusPill status={t.status} small />,
+        run: go(() => navigate({ page: "tasks", taskId: t.id })),
       });
     }
     for (const i of results?.issues ?? []) {
@@ -191,7 +243,7 @@ export function CommandPalette({
       });
     }
     return list;
-  }, [query, results, navigate, onClose, onQuickTodo, onQuickTask, baseUrl, isReady]);
+  }, [query, results, navCommands, navigate, onClose, onQuickTodo, onQuickTask, baseUrl, isReady]);
 
   useEffect(() => setActive(0), [query]);
   useEffect(() => setActive((a) => Math.min(a, Math.max(items.length - 1, 0))), [items.length]);

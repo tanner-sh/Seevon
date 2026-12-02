@@ -1,19 +1,25 @@
 import { useEffect, useState } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { FolderSync, RefreshCw } from "lucide-react";
-import { api, errorMessage, type WorkspaceSettings } from "../../api";
-import { formatTime } from "../../lib/format";
+import { confirm as confirmDialog, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ArchiveRestore, DatabaseBackup, FolderSync, RefreshCw } from "lucide-react";
+import { api, errorMessage, SETTINGS_CHANGED_EVENT, TASKS_EVENT, type WorkspaceSettings } from "../../api";
+import { refreshAttention } from "../../lib/attention";
+import { formatSize, formatTime } from "../../lib/format";
 import { workspaceChanged } from "../../lib/workspace";
 import { ErrorBox, SwitchRow } from "../../components/common";
+import { toast } from "../../components/Toast";
 
-/** 设置页中的工作空间设置：同步文件夹、Jira 问题自动加入待办。修改后立即生效。 */
+/** 设置页中的工作空间设置：同步文件夹、Jira 问题自动加入待办、本地数据库备份与恢复。修改后立即生效。 */
 export function WorkspaceSettingsCard() {
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.wsSettings().then(setSettings, (e) => setError(errorMessage(e)));
+    const load = () => {
+      void api.wsSettings().then(setSettings, (e) => setError(errorMessage(e)));
+    };
+    load();
+    return api.subscribe(SETTINGS_CHANGED_EVENT, load);
   }, []);
 
   const update = async (syncDir: string, jiraTodos: boolean) => {
@@ -44,6 +50,54 @@ export function WorkspaceSettingsCard() {
     } catch (e) {
       setError(errorMessage(e));
       setSettings(await api.wsSettings().catch(() => settings));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportBackup = async () => {
+    try {
+      const dest = await saveDialog({
+        title: "导出工作空间备份",
+        defaultPath: "seevon-workspace-backup.db",
+        filters: [{ name: "SQLite Backup", extensions: ["db", "sqlite"] }],
+      });
+      if (!dest) return;
+      setBusy(true);
+      setError(null);
+      const info = await api.wsBackup(dest);
+      toast(`已导出备份（${formatSize(info.sizeBytes)} · 待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}）`);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreBackup = async () => {
+    try {
+      const src = await openDialog({
+        multiple: false,
+        directory: false,
+        title: "选择工作空间备份文件",
+        filters: [{ name: "SQLite Backup", extensions: ["db", "sqlite"] }],
+      });
+      if (typeof src !== "string" || !src) return;
+      const confirmed = await confirmDialog(
+        "恢复备份将使用所选文件替换当前工作空间数据。系统会在恢复前自动保存当前数据库的快照以防误操作，确定继续恢复吗？",
+        { title: "从备份恢复本地数据", kind: "warning", okLabel: "确认恢复", cancelLabel: "取消" },
+      );
+      if (!confirmed) return;
+      setBusy(true);
+      setError(null);
+      const info = await api.wsRestore(src);
+      setSettings(await api.wsSettings());
+      workspaceChanged();
+      void refreshAttention().catch(() => {});
+      void api.emit(TASKS_EVENT, null).catch(() => {});
+      toast(`已从备份恢复（${formatSize(info.sizeBytes)} · 待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}）`);
+    } catch (e) {
+      setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -121,6 +175,24 @@ export function WorkspaceSettingsCard() {
         disabled={busy}
         onChange={(checked) => void update(settings.syncDir, checked)}
       />
+
+      <div className="card-section">
+        <div className="session-row">
+          <div>
+            <h3>本地数据备份与恢复</h3>
+            <p className="muted small">将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库、任务与附件资产）导出归档；从备份恢复前会自动生成快照。</p>
+          </div>
+          <div className="row-actions">
+            <button type="button" className="btn" disabled={busy} onClick={() => void exportBackup()}>
+              <DatabaseBackup size={14} /> 导出备份…
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => void restoreBackup()}>
+              <ArchiveRestore size={14} /> 从备份恢复…
+            </button>
+          </div>
+        </div>
+      </div>
+
       {error && <ErrorBox message={error} />}
     </div>
   );

@@ -5,7 +5,7 @@ use seevon_core::{Error, Result, Service};
 use seevon_jira::{ActivityEvent, parse_time};
 use serde::{Deserialize, Serialize};
 
-use crate::context::AppContext;
+use crate::context::{ACTIVITY_CHANGED_EVENT, ATTENTION_EVENT, AppContext};
 
 const JIRA_STORE_KEY: &str = "jira:activity";
 const WIKI_STORE_KEY: &str = "wiki:activity";
@@ -159,7 +159,13 @@ pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
         return Err(Error::Other(errors.join("；")));
     }
 
+    let has_updates = !fresh.is_empty();
     let (events, last_check) = load_combined_events(ctx);
+    drop(_guard);
+    if has_updates {
+        ctx.emit_empty(ACTIVITY_CHANGED_EVENT);
+        ctx.emit_empty(ATTENTION_EVENT);
+    }
     Ok(ActivityPoll {
         feed: build_feed(events, last_check),
         fresh: fresh.into_iter().filter(|e| !e.read).collect(),
@@ -195,6 +201,9 @@ pub async fn mark_activity_read(ctx: &AppContext, ids: Option<Vec<String>>) -> R
     }
 
     let (events, last_check) = load_combined_events(ctx);
+    drop(_guard);
+    ctx.emit_empty(ACTIVITY_CHANGED_EVENT);
+    ctx.emit_empty(ATTENTION_EVENT);
     Ok(build_feed(events, last_check))
 }
 

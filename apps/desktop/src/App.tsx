@@ -125,6 +125,11 @@ function Shell() {
   const [kept, setKept] = useState<PageId[]>([]);
   if (KEEP_ALIVE[current.page] && !kept.includes(current.page)) setKept([...kept, current.page]);
 
+  const jiraReady = isReady("jira");
+  const wikiReady = isReady("confluence");
+  const gitlabReady = isReady("gitlab");
+  const configuredEnterprise = ENTERPRISE_NAV.filter((item) => isReady(item.service));
+
   useEffect(() => {
     try {
       localStorage.setItem(SIDEBAR_HIDDEN_KEY, String(sidebarHidden));
@@ -146,20 +151,29 @@ function Shell() {
         setQuickTodo(true);
         return;
       }
+      if (e.shiftKey && e.key.toLowerCase() === "t") {
+        e.preventDefault();
+        setQuickTask(true);
+        return;
+      }
       if (e.key === ",") {
         e.preventDefault();
         navigate({ page: "settings" });
         return;
       }
-      const index = e.key === "0" ? 9 : Number(e.key) - 1;
+      const index = /^[0-9]$/.test(e.key) ? (e.key === "0" ? 9 : Number(e.key) - 1) : -1;
       if (!e.shiftKey && !e.altKey && index >= 0 && index < SHORTCUT_ORDER.length) {
+        const targetPage = SHORTCUT_ORDER[index];
+        if ((targetPage === "jira" && !jiraReady) || (targetPage === "wiki" && !wikiReady) || (targetPage === "gitlab" && !gitlabReady)) {
+          return;
+        }
         e.preventDefault();
-        navigate({ page: SHORTCUT_ORDER[index] });
+        navigate({ page: targetPage });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate]);
+  }, [navigate, jiraReady, wikiReady, gitlabReady]);
 
   useEffect(() => {
     void refreshAttention().catch(() => {});
@@ -185,6 +199,8 @@ function Shell() {
   useEffect(() => {
     return api.subscribe<string>(TRAY_EVENT, (payload) => {
       if (payload === "quick-todo") setQuickTodo(true);
+      else if (payload === "new-task" || payload === "quick-task") setQuickTask(true);
+      else if (payload === "gitlab") navigate({ page: "gitlab" });
       else if (payload === "search") setPaletteOpen(true);
       else if (payload.startsWith("page:")) {
         const targetPage = payload.slice(5) as PageId;
@@ -194,10 +210,6 @@ function Shell() {
       }
     });
   }, [navigate, baseUrl]);
-
-  const jiraReady = isReady("jira");
-  const wikiReady = isReady("confluence");
-  const configuredEnterprise = ENTERPRISE_NAV.filter((item) => isReady(item.service));
 
   const attention = useAttention();
   const [unscheduled, setUnscheduled] = useState<number | null>(null);

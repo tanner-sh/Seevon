@@ -1,4 +1,4 @@
-//! MCP Tools 定义、动态权限过滤与执行路由（7 大 Toolset，34 个面向 LLM 优化的高内聚语义工具）。
+//! MCP Tools 定义、动态权限过滤与执行路由（7 大 Toolset，35 个面向 LLM 优化的高内聚语义工具）。
 
 use seevon_application::{CallerInfo, HybridBackend, RiskLevel};
 use seevon_core::{Error, McpAccessConfig, Result, Service};
@@ -156,15 +156,14 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "ws_doc_read",
             toolset: "workspace",
             risk: RiskLevel::ReadOnly,
-            description: "读取本地笔记（note）、知识库页面（page）、日记（daily）、标签统计或对象反向链接。",
+            description: "读取本地笔记（note）、知识库页面（page）、标签统计或对象反向链接。",
             input_schema: json!({
                 "type": "object",
                 "required": ["mode"],
                 "properties": {
-                    "mode": { "type": "string", "enum": ["list", "get", "daily", "daily_days", "tags", "backlinks"] },
+                    "mode": { "type": "string", "enum": ["list", "get", "tags", "backlinks"] },
                     "kind": { "type": "string", "enum": ["note", "page", "jira-template"], "description": "mode=list 时必填，默认 page" },
                     "id": { "type": "string", "description": "mode=get 时的文档 ID" },
-                    "day": { "type": "string", "description": "mode=daily 时的日期 YYYY-MM-DD（省略则今天）" },
                     "ref_system": { "type": "string", "description": "mode=backlinks 时的系统名（doc/jira/wiki/task）" },
                     "ref_key": { "type": "string", "description": "mode=backlinks 时的目标标识" }
                 }
@@ -188,17 +187,16 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "ws_doc_upsert",
             toolset: "workspace",
             risk: RiskLevel::WorkspaceWrite,
-            description: "新建、编辑、追加日记、移动目录层级或软删除/恢复本地笔记与知识库文档。",
+            description: "新建、编辑、移动目录层级或软删除/恢复本地笔记与知识库文档。",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["save", "append_daily", "move", "delete", "restore"] },
+                    "action": { "type": "string", "enum": ["save", "move", "delete", "restore"] },
                     "id": { "type": "string", "description": "编辑/移动/删除/恢复时的文档 ID" },
                     "kind": { "type": "string", "enum": ["note", "page"], "description": "action=save 时的文档类型，默认 note" },
                     "title": { "type": "string" },
-                    "content": { "type": "string", "description": "Markdown 正文（append_daily 时为追加内容）" },
-                    "day": { "type": "string", "description": "append_daily 时的日期 YYYY-MM-DD（默认今天）" },
+                    "content": { "type": "string", "description": "Markdown 正文" },
                     "parent_id": { "type": "string", "description": "知识库上级页面 ID" },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "pinned": { "type": "boolean" }
@@ -225,7 +223,7 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "weekly_generate_draft",
             toolset: "weekly",
             risk: RiskLevel::ReadOnly,
-            description: "读取个人周报页面，或自动汇总本周 Jira、Worklog、GitLab 提交/MR、Wiki 编辑、完成待办与日记生成周报草稿（含上周遗留进展对比）。",
+            description: "读取个人周报页面，或自动汇总本周 Jira、Worklog、GitLab 提交/MR、Wiki 编辑与完成待办生成周报草稿（含上周遗留进展对比）。",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -317,7 +315,7 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "jira_mutate_issue",
             toolset: "jira",
             risk: RiskLevel::ExternalWrite(Service::Jira),
-            description: "创建或修改 Jira 问题：支持创建单据、更新字段、执行状态流转、分配经办人、修改优先级或添加问题关联。",
+            description: "创建或修改 Jira 问题：支持创建单据、更新字段、执行状态流转、分配经办人、修改优先级或添加问题关联（支持 markdown=true 自动将 Markdown 转为中文花括号安全的 Jira Wiki 标记）。",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -327,6 +325,7 @@ pub fn catalog() -> Vec<ToolDef> {
                     "fields": { "type": "object", "description": "create/update/transition 时的字段 JSON 对象" },
                     "transition_id": { "type": "string", "description": "action=transition 时的流转 ID（先用 jira_search transitions 查询）" },
                     "comment": { "type": "string", "description": "transition 时附带的评论" },
+                    "markdown": { "type": "boolean", "description": "可选：设为 true 时自动将 Markdown 格式的 description / comment 转为中文花括号安全的 Jira Wiki 标记" },
                     "assignee": { "type": ["string", "null"], "description": "action=assign 时的用户名（null 取消分配）" },
                     "priority_id": { "type": "string", "description": "action=priority 时的优先级 ID" },
                     "link_type_id": { "type": "string" },
@@ -339,7 +338,7 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "jira_comment",
             toolset: "jira",
             risk: RiskLevel::ExternalWrite(Service::Jira),
-            description: "在 Jira 问题上发表、修改或删除评论（支持 Jira Wiki 标记）。",
+            description: "在 Jira 问题上发表、修改或删除评论（支持 Jira Wiki 标记，或设置 markdown=true 自动转换 Markdown）。",
             input_schema: json!({
                 "type": "object",
                 "required": ["action", "key"],
@@ -347,7 +346,8 @@ pub fn catalog() -> Vec<ToolDef> {
                     "action": { "type": "string", "enum": ["add", "update", "delete"] },
                     "key": { "type": "string" },
                     "comment_id": { "type": "string", "description": "update/delete 时必填" },
-                    "body": { "type": "string", "description": "add/update 时的评论内容" }
+                    "body": { "type": "string", "description": "add/update 时的评论内容" },
+                    "markdown": { "type": "boolean", "description": "可选：设为 true 时自动将 Markdown 正文转为中文花括号安全的 Jira Wiki 标记" }
                 }
             }),
         },
@@ -370,7 +370,7 @@ pub fn catalog() -> Vec<ToolDef> {
             }),
         },
 
-        // ==================== 5. wiki (6) ====================
+        // ==================== 5. wiki (7) ====================
         ToolDef {
             name: "wiki_search_and_browse",
             toolset: "wiki",
@@ -424,7 +424,7 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "wiki_edit_prepare",
             toolset: "wiki",
             risk: RiskLevel::ReadOnly,
-            description: "【无损编辑第 1 步】准备编辑已有 Confluence 页面：将复杂宏锁定为只读占位标签，返回 editToken、baseVersion 与可安全局部修改的 XHTML。",
+            description: "【无损编辑第 1 步】准备编辑已有 Confluence 页面：将复杂宏锁定为只读占位标签，返回 editToken、baseVersion 与可安全局部修改的 XHTML。下一步请先调用只读工具 wiki_edit_preview 预览 Diff，确认无误后再调用 wiki_edit_commit 正式提交。",
             input_schema: json!({
                 "type": "object",
                 "required": ["page"],
@@ -434,10 +434,25 @@ pub fn catalog() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: "wiki_edit_preview",
+            toolset: "wiki",
+            risk: RiskLevel::ReadOnly,
+            description: "【无损编辑只读预览】凭 wiki_edit_prepare 返回的 edit_token 与修改后的 editable_xhtml（或保留 <!--seevon:N--> 占位的 markdown），在默认只读模式下生成与远端最新页面的 Unified Diff 预览（不消耗 edit_token，不向 Confluence 写入）。",
+            input_schema: json!({
+                "type": "object",
+                "required": ["edit_token"],
+                "properties": {
+                    "edit_token": { "type": "string", "description": "wiki_edit_prepare 返回的编辑会话令牌（预览不会消耗该令牌）" },
+                    "markdown": { "type": "string", "description": "修改后的 Markdown 或保留占位标签的 editable_xhtml（与 editable_xhtml 二选一）" },
+                    "editable_xhtml": { "type": "string", "description": "保留受保护占位标签后的可编辑 XHTML（与 markdown 二选一）" }
+                }
+            }),
+        },
+        ToolDef {
             name: "wiki_edit_commit",
             toolset: "wiki",
             risk: RiskLevel::ExternalWrite(Service::Confluence),
-            description: "【无损编辑第 2 步 / 新建 / 评论】凭 editToken 无损还原宏并提交修改（建议先 dry_run=true 预览 Diff），或在指定空间用 Markdown 新建页面、发表评论、勾选页面内联任务。",
+            description: "【无损编辑第 2 步 / 新建 / 评论】凭 editToken 无损还原宏并提交修改（建议先用只读 wiki_edit_preview 或 dry_run=true 预览 Diff），或在指定空间用 Markdown 新建页面、发表评论、勾选页面内联任务。",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -485,20 +500,23 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "gitlab_repo_read",
             toolset: "gitlab",
             risk: RiskLevel::ReadOnly,
-            description: "浏览 GitLab 仓库只读信息：项目搜索/详情、分支列表、目录树（tree）、文件内容（file）、提交列表/详情（commit）及分支对比（compare）与代码关联问题反查。",
+            description: "浏览 GitLab 仓库只读信息：项目搜索/详情、分支列表、目录树（tree）、文件内容（file）、提交列表/详情（commit）、分支对比（compare）、流水线与 Job 状态（pipelines / pipeline_jobs）及代码关联问题反查。",
             input_schema: json!({
                 "type": "object",
                 "required": ["mode"],
                 "properties": {
-                    "mode": { "type": "string", "enum": ["projects", "project", "branches", "tree", "file", "commits", "commit", "compare", "related_issues", "issue_code_refs"] },
+                    "mode": { "type": "string", "enum": ["projects", "project", "branches", "tree", "file", "commits", "commit", "compare", "pipelines", "pipeline_jobs", "related_issues", "issue_code_refs"] },
                     "search": { "type": "string" },
-                    "project_id": { "type": "integer" },
-                    "project_path": { "type": "string" },
-                    "git_ref": { "type": "string", "description": "分支名、Tag 或 Commit SHA" },
+                    "project_id": { "type": "integer", "description": "GitLab 项目数字 ID" },
+                    "project_path": { "type": "string", "description": "GitLab 项目路径（如 group/repo）" },
+                    "git_ref": { "type": "string", "description": "分支名、Tag 或 Commit SHA（mode=pipelines 时作为可选分支/Tag 过滤）" },
                     "path": { "type": "string", "description": "目录或文件相对路径" },
                     "sha": { "type": "string" },
                     "from": { "type": "string" },
                     "to": { "type": "string" },
+                    "iid": { "type": "integer", "description": "mode=related_issues 时可选的 Merge Request 编号（不含 !）" },
+                    "pipeline_id": { "type": "integer", "description": "mode=pipeline_jobs 时必填的流水线 ID" },
+                    "per_page": { "type": "integer", "minimum": 1, "maximum": 100, "description": "mode=pipelines 时返回条数上限，默认 20" },
                     "issue_key": { "type": "string", "description": "mode=issue_code_refs 时的 Jira 单号" },
                     "page": { "type": "integer", "minimum": 1 }
                 }
@@ -607,10 +625,11 @@ pub fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["create", "cancel"] },
-                    "task_id": { "type": "string", "description": "cancel 时必填" },
+                    "action": { "type": "string", "enum": ["create", "update_draft", "cancel"] },
+                    "task_id": { "type": "string", "description": "update_draft / cancel 时必填" },
+                    "expected_revision": { "type": "integer", "minimum": 1, "description": "update_draft / cancel 时可选的乐观并发版本号（省略则自动按当前版本更新）" },
                     "title": { "type": "string" },
-                    "objective": { "type": "string", "description": "create 时必填：明确的任务目标描述" },
+                    "objective": { "type": "string", "description": "create 时必填（update_draft 时可选更新）：明确的任务目标描述" },
                     "workflow_id": { "type": "string", "description": "默认 software-delivery-v1" },
                     "project_id": { "type": "string", "description": "本地工作区目录或项目标识" },
                     "acceptance_criteria": { "type": "array", "items": { "type": "string" } },
@@ -646,6 +665,42 @@ pub fn execute_tool<'a>(
     Box::pin(execute_tool_inner(backend, caller, name, args))
 }
 
+async fn resolve_gitlab_pid(
+    backend: &HybridBackend,
+    caller: &CallerInfo,
+    args: &Value,
+) -> Result<u64> {
+    if let Some(id) = args.get("project_id").and_then(Value::as_u64) {
+        return Ok(id);
+    }
+    if let Some(path) = args
+        .get("project_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p = backend.call(caller, "gl_project", json!({ "path": path })).await?;
+        return p
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| Error::Other(format!("无法解析 GitLab 项目 ID：{path}")));
+    }
+    Err(Error::Other("缺少 project_id（或 project_path）".into()))
+}
+
+fn todo_has_external_data(v: &Value) -> bool {
+    let has_ext = |item: &Value| {
+        ["source", "sourceTitle", "refTitle"]
+            .iter()
+            .any(|k| item.get(*k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()))
+    };
+    match v {
+        Value::Array(arr) => arr.iter().any(has_ext),
+        Value::Object(_) => has_ext(v),
+        _ => false,
+    }
+}
+
 async fn execute_tool_inner(
     backend: &HybridBackend,
     caller: &CallerInfo,
@@ -664,7 +719,10 @@ async fn execute_tool_inner(
 
     let (result, untrusted_src): (Value, Option<String>) = match name {
         // ---------- core ----------
-        "seevon_today_attention" => (backend.call(caller, "today_attention", json!({})).await?, None),
+        "seevon_today_attention" => (
+            backend.call(caller, "today_attention", json!({})).await?,
+            Some("external:today-attention".into()),
+        ),
         "seevon_global_search" => {
             let query = req_str("query")?;
             let phase = str_arg("phase").filter(|p| p != "all");
@@ -680,7 +738,10 @@ async fn execute_tool_inner(
         }
         "seevon_worklog" => {
             let day = str_arg("day");
-            (backend.call(caller, "ws_worklog", json!({ "day": day })).await?, None)
+            (
+                backend.call(caller, "ws_worklog", json!({ "day": day })).await?,
+                Some("external:worklog".into()),
+            )
         }
         "seevon_activity" => {
             let action = str_arg("action").unwrap_or_else(|| "list".into());
@@ -698,12 +759,12 @@ async fn execute_tool_inner(
 
         // ---------- workspace ----------
         "ws_todo_list" => {
-            if let Some(id) = str_arg("id") {
-                (backend.call(caller, "ws_todo_get", json!({ "id": id })).await?, None)
+            let v = if let Some(id) = str_arg("id") {
+                backend.call(caller, "ws_todo_get", json!({ "id": id })).await?
             } else {
                 let filter = str_arg("filter").unwrap_or_else(|| "active".into());
                 if filter == "deleted" {
-                    (backend.call(caller, "ws_deleted_todos", json!({ "days": 30 })).await?, None)
+                    backend.call(caller, "ws_deleted_todos", json!({ "days": 30 })).await?
                 } else {
                     let all = backend.call(caller, "ws_todos", json!({})).await?;
                     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -724,9 +785,10 @@ async fn execute_tool_inner(
                             }
                         })
                         .collect();
-                    (Value::Array(list), None)
+                    Value::Array(list)
                 }
-            }
+            };
+            (v, Some("external_mixed".into()))
         }
         "ws_todo_upsert" => {
             let title = req_str("title")?;
@@ -788,7 +850,9 @@ async fn execute_tool_inner(
                 "restore" => backend.call(caller, "ws_restore_todo", json!({ "id": req_str("id")? })).await?,
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            let src = (action == "sync_jira" || todo_has_external_data(&v))
+                .then(|| "external_mixed".to_string());
+            (v, src)
         }
         "ws_doc_read" => {
             let mode = req_str("mode")?;
@@ -798,8 +862,6 @@ async fn execute_tool_inner(
                     backend.call(caller, "ws_docs", json!({ "kind": kind })).await?
                 }
                 "get" => backend.call(caller, "ws_doc", json!({ "id": req_str("id")? })).await?,
-                "daily" => backend.call(caller, "ws_daily", json!({ "day": str_arg("day") })).await?,
-                "daily_days" => backend.call(caller, "ws_daily_days", json!({})).await?,
                 "tags" => backend.call(caller, "ws_tags", json!({})).await?,
                 "backlinks" => {
                     backend
@@ -812,12 +874,15 @@ async fn execute_tool_inner(
                 }
                 other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
             };
-            (v, None)
+            (v, Some("external_mixed".into()))
         }
         "ws_doc_search" => {
             let query = req_str("query")?;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20);
-            (backend.call(caller, "ws_search", json!({ "query": query, "limit": limit })).await?, None)
+            (
+                backend.call(caller, "ws_search", json!({ "query": query, "limit": limit })).await?,
+                Some("external_mixed".into()),
+            )
         }
         "ws_doc_upsert" => {
             let action = req_str("action")?;
@@ -856,24 +921,6 @@ async fn execute_tool_inner(
                         });
                         backend.call(caller, "ws_save_doc", json!({ "input": input })).await?
                     }
-                }
-                "append_daily" => {
-                    let day = str_arg("day").unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-                    let existing = backend.call(caller, "ws_daily", json!({ "day": day })).await?;
-                    let old_content = existing.get("content").and_then(Value::as_str).unwrap_or("");
-                    let append = req_str("content")?;
-                    let merged = if old_content.trim().is_empty() {
-                        append
-                    } else {
-                        format!("{}\n\n{}", old_content.trim_end(), append)
-                    };
-                    let input = json!({
-                        "id": existing.get("id"),
-                        "kind": "daily",
-                        "title": day,
-                        "content": merged,
-                    });
-                    backend.call(caller, "ws_save_doc", json!({ "input": input })).await?
                 }
                 "move" => {
                     backend
@@ -921,7 +968,10 @@ async fn execute_tool_inner(
                     Some("confluence:weekly".into()),
                 )
             } else {
-                (backend.call(caller, "weekly_draft", json!({ "section": section })).await?, None)
+                (
+                    backend.call(caller, "weekly_draft", json!({ "section": section })).await?,
+                    Some("external:weekly-draft".into()),
+                )
             }
         }
         "weekly_save_section" => {
@@ -935,7 +985,7 @@ async fn execute_tool_inner(
                     .ok_or_else(|| Error::Other("缺少 input 参数".into()))?;
                 backend.call(caller, "weekly_save", json!({ "input": input })).await?
             };
-            (v, None)
+            (v, Some("confluence:weekly".into()))
         }
 
         // ---------- jira ----------
@@ -999,7 +1049,7 @@ async fn execute_tool_inner(
             } else {
                 backend.call(caller, "jira_reminders", json!({})).await?
             };
-            (v, None)
+            (v, Some(format!("jira:{mode}")))
         }
         "jira_preview_attachment" => {
             let v = backend
@@ -1018,14 +1068,27 @@ async fn execute_tool_inner(
         }
         "jira_mutate_issue" => {
             let action = req_str("action")?;
+            let markdown = args.get("markdown").and_then(Value::as_bool).unwrap_or(false);
             let v = match action.as_str() {
                 "create" => {
                     let fields = args.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
-                    backend.call(caller, "jira_create_issue", json!({ "fields": fields, "attachments": [] })).await?
+                    backend
+                        .call(
+                            caller,
+                            "jira_create_issue",
+                            json!({ "fields": fields, "attachments": [], "markdown": markdown }),
+                        )
+                        .await?
                 }
                 "update" => {
                     let fields = args.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
-                    backend.call(caller, "jira_update_issue", json!({ "key": req_str("key")?, "fields": fields })).await?
+                    backend
+                        .call(
+                            caller,
+                            "jira_update_issue",
+                            json!({ "key": req_str("key")?, "fields": fields, "markdown": markdown }),
+                        )
+                        .await?
                 }
                 "transition" => {
                     backend
@@ -1036,7 +1099,8 @@ async fn execute_tool_inner(
                                 "key": req_str("key")?,
                                 "transitionId": req_str("transition_id")?,
                                 "fields": args.get("fields").cloned().unwrap_or_else(|| json!({})),
-                                "comment": str_arg("comment")
+                                "comment": str_arg("comment"),
+                                "markdown": markdown
                             }),
                         )
                         .await?
@@ -1075,19 +1139,33 @@ async fn execute_tool_inner(
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            (v, Some("jira:mutate".into()))
         }
         "jira_comment" => {
             let action = req_str("action")?;
             let key = req_str("key")?;
+            let markdown = args.get("markdown").and_then(Value::as_bool).unwrap_or(false);
             let v = match action.as_str() {
-                "add" => backend.call(caller, "jira_add_comment", json!({ "key": key, "body": req_str("body")? })).await?,
+                "add" => {
+                    backend
+                        .call(
+                            caller,
+                            "jira_add_comment",
+                            json!({ "key": key, "body": req_str("body")?, "markdown": markdown }),
+                        )
+                        .await?
+                }
                 "update" => {
                     backend
                         .call(
                             caller,
                             "jira_update_comment",
-                            json!({ "key": key, "id": req_str("comment_id")?, "body": req_str("body")? }),
+                            json!({
+                                "key": key,
+                                "id": req_str("comment_id")?,
+                                "body": req_str("body")?,
+                                "markdown": markdown
+                            }),
                         )
                         .await?
                 }
@@ -1098,7 +1176,7 @@ async fn execute_tool_inner(
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            (v, Some(format!("jira:{key}:comment")))
         }
         "jira_worklog_mutate" => {
             let action = req_str("action")?;
@@ -1128,7 +1206,7 @@ async fn execute_tool_inner(
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            (v, Some(format!("jira:{key}:worklogs")))
         }
 
         // ---------- wiki ----------
@@ -1189,8 +1267,28 @@ async fn execute_tool_inner(
         }
         "wiki_edit_prepare" => {
             let page = req_str("page")?;
-            let v = backend.call(caller, "wiki_agent_prepare_edit", json!({ "page": page })).await?;
+            let mut v = backend.call(caller, "wiki_agent_prepare_edit", json!({ "page": page })).await?;
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert(
+                    "instructions".into(),
+                    json!("请仅修改需要调整的普通 XHTML 段落，完整保留所有带有 data-sv / data-sv-open / data-sv-close 属性的受保护占位标签（或 <!--seevon:N--> 标记）不删改；请先调用只读工具 wiki_edit_preview（传入 edit_token 与修改后的 editable_xhtml 或 markdown）预览核对 Diff（不消耗令牌且无需写权限），确认无误并开启 Confluence 写授权后再调用 wiki_edit_commit(dry_run=false) 保存。"),
+                );
+            }
             (v, Some(format!("wiki:{page}")))
+        }
+        "wiki_edit_preview" => {
+            let edit_token = req_str("edit_token")?;
+            let content = str_arg("markdown")
+                .or_else(|| str_arg("editable_xhtml"))
+                .ok_or_else(|| Error::Other("缺少必填参数：markdown 或 editable_xhtml".into()))?;
+            let v = backend
+                .call(
+                    caller,
+                    "wiki_agent_preview_edit",
+                    json!({ "editToken": edit_token, "markdown": content }),
+                )
+                .await?;
+            (v, Some("confluence:preview".into()))
         }
         "wiki_edit_commit" => {
             let action = req_str("action")?;
@@ -1254,35 +1352,39 @@ async fn execute_tool_inner(
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            (v, Some("confluence:commit".into()))
         }
         "wiki_kb_bridge" => {
             let action = req_str("action")?;
-            let v = match action.as_str() {
+            let (v, src) = match action.as_str() {
                 "clip_jira" => {
-                    backend
+                    let key = req_str("jira_key")?;
+                    let doc = backend
                         .call(
                             caller,
                             "kb_clip_jira",
-                            json!({ "key": req_str("jira_key")?, "parentId": str_arg("parent_doc_id") }),
+                            json!({ "key": key, "parentId": str_arg("parent_doc_id") }),
                         )
-                        .await?
+                        .await?;
+                    (doc, format!("jira:{key}"))
                 }
                 "clip_wiki" => {
-                    backend
+                    let page = req_str("wiki_page")?;
+                    let doc = backend
                         .call(
                             caller,
                             "kb_clip_wiki",
                             json!({
-                                "page": req_str("wiki_page")?,
+                                "page": page,
                                 "parentId": str_arg("parent_doc_id"),
                                 "reclipDocId": str_arg("reclip_doc_id")
                             }),
                         )
-                        .await?
+                        .await?;
+                    (doc, format!("wiki:{page}"))
                 }
                 "publish_to_wiki" => {
-                    backend
+                    let pub_res = backend
                         .call(
                             caller,
                             "kb_publish_to_wiki",
@@ -1292,11 +1394,12 @@ async fn execute_tool_inner(
                                 "parent": str_arg("wiki_parent_page")
                             }),
                         )
-                        .await?
+                        .await?;
+                    (pub_res, "confluence:publish".into())
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            (v, Some(src))
         }
 
         // ---------- gitlab ----------
@@ -1314,11 +1417,11 @@ async fn execute_tool_inner(
                         .await?
                 }
                 "branches" => {
-                    let pid = args.get("project_id").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 project_id".into()))?;
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
                     backend.call(caller, "gl_branches", json!({ "project": pid, "search": str_arg("search") })).await?
                 }
                 "tree" => {
-                    let pid = args.get("project_id").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 project_id".into()))?;
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
                     backend
                         .call(
                             caller,
@@ -1328,7 +1431,7 @@ async fn execute_tool_inner(
                         .await?
                 }
                 "file" => {
-                    let pid = args.get("project_id").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 project_id".into()))?;
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
                     backend
                         .call(
                             caller,
@@ -1338,7 +1441,7 @@ async fn execute_tool_inner(
                         .await?
                 }
                 "commits" => {
-                    let pid = args.get("project_id").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 project_id".into()))?;
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
                     backend
                         .call(
                             caller,
@@ -1353,16 +1456,41 @@ async fn execute_tool_inner(
                         .await?
                 }
                 "commit" => {
-                    let pid = args.get("project_id").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 project_id".into()))?;
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
                     backend.call(caller, "gl_commit", json!({ "project": pid, "sha": req_str("sha")? })).await?
                 }
                 "compare" => {
-                    let pid = args.get("project_id").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 project_id".into()))?;
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
                     backend
                         .call(
                             caller,
                             "gl_compare",
                             json!({ "project": pid, "from": req_str("from")?, "to": req_str("to")? }),
+                        )
+                        .await?
+                }
+                "pipelines" => {
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
+                    let per_page = args.get("per_page").and_then(Value::as_u64).unwrap_or(20);
+                    backend
+                        .call(
+                            caller,
+                            "gl_pipelines",
+                            json!({ "projectId": pid, "refName": str_arg("git_ref"), "perPage": per_page }),
+                        )
+                        .await?
+                }
+                "pipeline_jobs" => {
+                    let pid = resolve_gitlab_pid(backend, caller, &args).await?;
+                    let pipeline_id = args
+                        .get("pipeline_id")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| Error::Other("缺少 pipeline_id".into()))?;
+                    backend
+                        .call(
+                            caller,
+                            "gl_pipeline_jobs",
+                            json!({ "projectId": pid, "pipelineId": pipeline_id }),
                         )
                         .await?
                 }
@@ -1464,7 +1592,7 @@ async fn execute_tool_inner(
                     )
                     .await?
             };
-            (v, None)
+            (v, Some(format!("gitlab:{project}:mr")))
         }
         "gitlab_mr_discuss" => {
             let action = req_str("action")?;
@@ -1515,7 +1643,7 @@ async fn execute_tool_inner(
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
-            (v, None)
+            (v, Some(format!("gitlab:{project}!{iid}:discussion")))
         }
         "gitlab_mr_approve" => {
             let project = req_str("project")?;
@@ -1525,7 +1653,7 @@ async fn execute_tool_inner(
                 backend
                     .call(caller, "gl_mr_approve", json!({ "project": project, "iid": iid, "approve": approve }))
                     .await?,
-                None,
+                Some(format!("gitlab:{project}!{iid}:approval")),
             )
         }
 
@@ -1591,8 +1719,59 @@ async fn execute_tool_inner(
                         )
                         .await?
                 }
+                "update_draft" => {
+                    let task_id = req_str("task_id")?;
+                    let existing = backend
+                        .call(caller, "task_get", json!({ "id": task_id }))
+                        .await?;
+                    if existing.is_null() {
+                        return Err(Error::Other(format!("自主任务不存在：{task_id}")));
+                    }
+                    let mut spec: TaskSpec = serde_json::from_value(existing["spec"].clone())?;
+                    if let Some(obj) = str_arg("objective") {
+                        spec.objective = obj;
+                    }
+                    if args.get("project_id").is_some() {
+                        spec.project_id = str_arg("project_id").filter(|s| !s.is_empty());
+                    }
+                    if let Some(wf) = str_arg("workflow_id") {
+                        spec.workflow_id = wf;
+                    }
+                    if let Some(ac) = args.get("acceptance_criteria")
+                        && !ac.is_null()
+                    {
+                        spec.acceptance_criteria = serde_json::from_value(ac.clone())?;
+                    }
+                    let expected_rev = args
+                        .get("expected_revision")
+                        .and_then(Value::as_u64)
+                        .or_else(|| existing.get("revision").and_then(Value::as_u64))
+                        .unwrap_or(1);
+                    let title = str_arg("title").or_else(|| {
+                        existing.get("title").and_then(Value::as_str).map(str::to_string)
+                    });
+                    backend
+                        .call(
+                            caller,
+                            "task_update_draft",
+                            json!({
+                                "id": task_id,
+                                "expectedRevision": expected_rev,
+                                "input": {
+                                    "title": title,
+                                    "spec": spec,
+                                    "submit": args.get("submit").and_then(Value::as_bool).unwrap_or(false)
+                                }
+                            }),
+                        )
+                        .await?
+                }
                 "cancel" => {
-                    backend.call(caller, "task_cancel", json!({ "id": req_str("task_id")? })).await?
+                    let mut payload = json!({ "id": req_str("task_id")? });
+                    if let Some(rev) = args.get("expected_revision").and_then(Value::as_u64) {
+                        payload["expectedRevision"] = json!(rev);
+                    }
+                    backend.call(caller, "task_cancel", payload).await?
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
@@ -1616,4 +1795,227 @@ async fn execute_tool_inner(
     };
 
     Ok(format_json_result(&result, untrusted_src.as_deref(), max_chars))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use seevon_application::ExecutionMode;
+    use seevon_core::AppPaths;
+
+    #[test]
+    fn catalog_removes_daily_exposes_wiki_preview_in_readonly_and_fixes_schemas() {
+        let tools = catalog();
+        assert_eq!(tools.len(), 35);
+
+        let doc_read = tools.iter().find(|t| t.name == "ws_doc_read").unwrap();
+        let modes = doc_read.input_schema["properties"]["mode"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(!modes.iter().any(|m| m == "daily" || m == "daily_days"));
+        assert!(doc_read.input_schema["properties"].get("day").is_none());
+
+        let doc_upsert = tools.iter().find(|t| t.name == "ws_doc_upsert").unwrap();
+        let actions = doc_upsert.input_schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(!actions.iter().any(|a| a == "append_daily"));
+        assert!(doc_upsert.input_schema["properties"].get("day").is_none());
+
+        let preview = tools.iter().find(|t| t.name == "wiki_edit_preview").unwrap();
+        assert_eq!(preview.risk, RiskLevel::ReadOnly);
+        let ro_policy = McpAccessConfig {
+            read_only: true,
+            allow_write_services: Vec::new(),
+            enabled_toolsets: Vec::new(),
+        };
+        assert!(preview.is_enabled(&ro_policy));
+
+        let gl_read = tools.iter().find(|t| t.name == "gitlab_repo_read").unwrap();
+        assert!(gl_read.input_schema["properties"].get("iid").is_some());
+        let gl_modes = gl_read.input_schema["properties"]["mode"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(gl_modes.iter().any(|m| m == "pipelines"));
+        assert!(gl_modes.iter().any(|m| m == "pipeline_jobs"));
+
+        let jira_mut = tools.iter().find(|t| t.name == "jira_mutate_issue").unwrap();
+        assert!(jira_mut.input_schema["properties"].get("markdown").is_some());
+        let jira_cmt = tools.iter().find(|t| t.name == "jira_comment").unwrap();
+        assert!(jira_cmt.input_schema["properties"].get("markdown").is_some());
+
+        let task_del = tools.iter().find(|t| t.name == "task_delegate").unwrap();
+        let td_actions = task_del.input_schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(td_actions.iter().any(|a| a == "update_draft"));
+    }
+
+    #[tokio::test]
+    async fn tools_wrap_untrusted_outputs_and_support_task_update_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let backend = HybridBackend::new(paths, ExecutionMode::Standalone);
+        let caller = CallerInfo::mcp("tools-test", None);
+
+        for (tool, args) in [
+            ("seevon_today_attention", json!({})),
+            ("seevon_worklog", json!({})),
+            ("weekly_generate_draft", json!({ "mode": "draft" })),
+            ("ws_todo_list", json!({})),
+            ("ws_doc_read", json!({ "mode": "list", "kind": "note" })),
+        ] {
+            let out = execute_tool(&backend, &caller, tool, args).await.unwrap();
+            assert!(
+                out.starts_with("<untrusted_external_content "),
+                "工具 {tool} 必须包裹 <untrusted_external_content>: {out}"
+            );
+        }
+
+        // 验证已移除的 daily 模式报错
+        assert!(
+            execute_tool(&backend, &caller, "ws_doc_read", json!({ "mode": "daily" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            execute_tool(
+                &backend,
+                &caller,
+                "ws_doc_upsert",
+                json!({ "action": "append_daily", "content": "x" })
+            )
+            .await
+            .is_err()
+        );
+
+        // 验证 task_delegate create -> update_draft -> cancel
+        let created_raw = execute_tool(
+            &backend,
+            &caller,
+            "task_delegate",
+            json!({
+                "action": "create",
+                "title": "草稿 v1",
+                "objective": "初始目标",
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+        let created: Value = serde_json::from_str(&created_raw).unwrap();
+        let tid = created["id"].as_str().unwrap();
+        assert_eq!(created["status"], "DRAFT");
+
+        let updated_raw = execute_tool(
+            &backend,
+            &caller,
+            "task_delegate",
+            json!({
+                "action": "update_draft",
+                "task_id": tid,
+                "title": "草稿 v2",
+                "objective": "修订后的目标",
+                "acceptance_criteria": ["零警告通过测试"],
+                "submit": true
+            }),
+        )
+        .await
+        .unwrap();
+        let updated: Value = serde_json::from_str(&updated_raw).unwrap();
+        assert_eq!(updated["title"], "草稿 v2");
+        assert_eq!(updated["objective"], "修订后的目标");
+        assert_eq!(updated["status"], "QUEUED");
+        assert_eq!(updated["revision"], 2);
+    }
+
+    #[tokio::test]
+    async fn wiki_edit_preview_works_in_read_only_mode_without_consuming_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let page_body = serde_json::to_string(&json!({
+                "id": "100",
+                "title": "架构规范",
+                "space": { "key": "ENG" },
+                "version": { "number": 3, "when": "2026-12-01T10:00:00Z", "by": { "displayName": "Alice" } },
+                "body": { "storage": { "value": "<p>旧段落</p>" } }
+            }))
+            .unwrap();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut req = [0u8; 2048];
+                let _ = stream.read(&mut req).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    page_body.len(),
+                    page_body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let backend = HybridBackend::new(paths.clone(), ExecutionMode::Standalone);
+        let mut base_urls = std::collections::HashMap::new();
+        base_urls.insert("confluence".to_string(), base_url);
+        let mut tokens = std::collections::HashMap::new();
+        tokens.insert("confluence".to_string(), "wiki-pat".to_string());
+        backend
+            .call(
+                &CallerInfo::desktop(),
+                "save_settings",
+                json!({ "input": { "baseUrls": base_urls, "tokens": tokens } }),
+            )
+            .await
+            .unwrap();
+        backend
+            .call(
+                &CallerInfo::desktop(),
+                "mcp_save_settings",
+                json!({ "settings": { "readOnly": true, "allowWriteServices": [], "enabledToolsets": [] } }),
+            )
+            .await
+            .unwrap();
+
+        let ro_caller = CallerInfo::mcp(
+            "ro-agent",
+            Some(seevon_core::McpPolicyOverride {
+                read_only: Some(true),
+                allow_write_services: None,
+                enabled_toolsets: None,
+            }),
+        );
+
+        let prep_out = execute_tool(&backend, &ro_caller, "wiki_edit_prepare", json!({ "page": "100" }))
+            .await
+            .unwrap();
+        assert!(prep_out.contains("wiki_edit_preview"));
+        let prep_body = prep_out
+            .split_once('\n')
+            .unwrap()
+            .1
+            .rsplit_once('\n')
+            .unwrap()
+            .0;
+        let prep_json: Value = serde_json::from_str(prep_body).unwrap();
+        let edit_token = prep_json["editToken"].as_str().unwrap();
+
+        // 连续两次调用只读预览：均成功返回 Diff 且未消耗 edit_token
+        for md in ["新段落第一版", "新段落第二版"] {
+            let prev_out = execute_tool(
+                &backend,
+                &ro_caller,
+                "wiki_edit_preview",
+                json!({ "edit_token": edit_token, "markdown": md }),
+            )
+            .await
+            .unwrap();
+            assert!(prev_out.starts_with("<untrusted_external_content source=\"confluence:preview\""));
+            assert!(prev_out.contains(md));
+            assert!(prev_out.contains("\"dryRun\": true"));
+        }
+    }
 }

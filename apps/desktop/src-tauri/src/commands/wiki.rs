@@ -209,6 +209,27 @@ pub async fn wiki_create(
 }
 
 #[tauri::command]
+pub async fn wiki_prepare_kb_storage(
+    state: State<'_, AppState>,
+    markdown: String,
+    page_id: Option<String>,
+) -> Result<serde_json::Value> {
+    let (storage, stripped) =
+        wiki_ops::clean_or_upload_kb_storage(&state.ctx, &markdown, page_id.as_deref()).await?;
+    Ok(serde_json::json!({ "storage": storage, "stripped": stripped }))
+}
+
+#[tauri::command]
+pub async fn wiki_conflict_diff(
+    state: State<'_, AppState>,
+    page_id: String,
+    draft_html: String,
+    draft_fragments: Vec<String>,
+) -> Result<wiki_ops::WikiConflictDiff> {
+    wiki_ops::wiki_conflict_diff(&state.ctx, &page_id, &draft_html, &draft_fragments).await
+}
+
+#[tauri::command]
 pub async fn wiki_index_status(state: State<'_, AppState>) -> Result<WikiIndexStatus> {
     wiki_ops::wiki_index_status(&state.ctx).await
 }

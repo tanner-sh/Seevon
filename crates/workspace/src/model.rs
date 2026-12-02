@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// 附在待办等工作项上的任意文件或图片；二进制内容存放在 `assets` 表中并随同步文件夹流转。
+/// 附在待办、笔记与知识库文档等工作项上的任意文件或图片；二进制内容存放在 `assets` 表中并随同步文件夹流转。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileAttachment {
@@ -112,7 +112,7 @@ pub struct DueAlert {
     pub title: String,
 }
 
-/// 文档：笔记（`note`）、日记（`daily`）、知识库页面（`page`）、模板（`jira-template`）。
+/// 文档：笔记（`note`）、知识库页面（`page`）、模板（`jira-template`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Doc {
@@ -127,7 +127,6 @@ pub struct Doc {
     pub sort: f64,
     #[serde(default)]
     pub tags: Vec<String>,
-    pub day: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     pub source_system: Option<String>,
@@ -135,6 +134,8 @@ pub struct Doc {
     pub source_url: Option<String>,
     #[serde(default)]
     pub published_url: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<FileAttachment>,
     pub created_at: i64,
     pub updated_at: i64,
     pub updated_by: String,
@@ -154,11 +155,12 @@ pub struct DocSummary {
     pub parent_id: Option<String>,
     pub sort: f64,
     pub tags: Vec<String>,
-    pub day: Option<String>,
     pub pinned: bool,
     pub source_system: Option<String>,
     pub source_key: Option<String>,
     pub published_url: Option<String>,
+    #[serde(default)]
+    pub attachment_count: usize,
     pub updated_at: i64,
 }
 
@@ -176,6 +178,8 @@ pub struct DocInput {
     pub source_key: Option<String>,
     pub source_url: Option<String>,
     pub published_url: Option<String>,
+    #[serde(default)]
+    pub attachments: Option<Vec<FileAttachment>>,
 }
 
 /// 针对已有文档的字段级局部更新：`None` 表示保持原值不变；`parent_id` 传 `Some("")` 表示移回顶层。
@@ -187,6 +191,8 @@ pub struct DocPatch {
     pub parent_id: Option<String>,
     pub tags: Option<Vec<String>>,
     pub pinned: Option<bool>,
+    #[serde(default)]
+    pub attachments: Option<Vec<FileAttachment>>,
 }
 
 /// 反向链接（包含待办、文档以及自主任务）。
@@ -229,6 +235,19 @@ pub struct SyncReport {
     pub conflicts: usize,
     pub devices: usize,
     pub finished_at: i64,
+}
+
+/// 工作空间数据库在线备份或恢复后的元信息与统计摘要（PRD §16）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceBackupInfo {
+    pub path: String,
+    pub size_bytes: u64,
+    pub created_at: i64,
+    pub schema_version: u32,
+    pub todo_count: usize,
+    pub doc_count: usize,
+    pub task_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

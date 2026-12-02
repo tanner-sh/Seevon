@@ -7,7 +7,7 @@ use seevon_core::{Error, Result};
 use seevon_workspace::{AssetMeta, AssignedIssue, JiraTodoSync, SyncReport, Todo};
 use serde::{Deserialize, Serialize};
 
-use crate::context::{AppContext, WORKSPACE_SYNCED_EVENT};
+use crate::context::{ATTENTION_EVENT, AppContext, TASKS_EVENT, WORKSPACE_SYNCED_EVENT};
 
 /// 判断该待办是否为关联到 Confluence 页面的内联任务（完成状态变更会同步写入远端页面）。
 pub fn is_wiki_inline_todo(todo: &Todo) -> bool {
@@ -40,6 +40,7 @@ pub async fn set_todo_done_with_loaded(
     let id_owned = id.to_string();
     let updated = ctx.run_ws(move |ws| ws.set_todo_done(&id_owned, done)).await?;
     ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+    ctx.emit_empty(ATTENTION_EVENT);
     Ok(updated)
 }
 
@@ -75,6 +76,7 @@ pub async fn refresh_jira_todos(ctx: &AppContext) -> Result<Option<JiraTodoSync>
         .collect();
     let synced = ctx.run_ws(move |ws| ws.sync_jira_todos(&issues)).await?;
     ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+    ctx.emit_empty(ATTENTION_EVENT);
     Ok(Some(synced))
 }
 
@@ -182,4 +184,22 @@ pub async fn sync_now(ctx: &AppContext) -> Result<Option<SyncReport>> {
         ctx.emit(WORKSPACE_SYNCED_EVENT, &report);
     }
     Ok(Some(report))
+}
+
+pub async fn backup_workspace(
+    ctx: &AppContext,
+    dest: PathBuf,
+) -> Result<seevon_workspace::WorkspaceBackupInfo> {
+    ctx.run_ws(move |ws| ws.backup_to(&dest)).await
+}
+
+pub async fn restore_workspace(
+    ctx: &AppContext,
+    src: PathBuf,
+) -> Result<seevon_workspace::WorkspaceBackupInfo> {
+    let info = ctx.run_ws(move |ws| ws.restore_from(&src)).await?;
+    ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+    ctx.emit_empty(ATTENTION_EVENT);
+    ctx.emit_empty(TASKS_EVENT);
+    Ok(info)
 }

@@ -18,9 +18,12 @@ pub mod worklog;
 pub mod workspace_ops;
 
 pub use context::{
-    ATTENTION_EVENT, AppContext, EventSink, JIRA_INDEX_EVENT, NoopEventSink, SESSION_EVENT,
-    TASKS_EVENT, TRANSFER_PROGRESS_EVENT, WIKI_INDEX_EVENT, WIKI_PAGE_CHANGED_EVENT,
-    WORKSPACE_SYNCED_EVENT,
+    ACTIVITY_CHANGED_EVENT, ATTENTION_EVENT, AppContext, EventSink, JIRA_INDEX_EVENT,
+    JIRA_ISSUE_CHANGED_EVENT, NoopEventSink, SESSION_EVENT, SETTINGS_CHANGED_EVENT, TASKS_EVENT,
+    TRANSFER_PROGRESS_EVENT, WIKI_INDEX_EVENT, WIKI_PAGE_CHANGED_EVENT, WORKSPACE_SYNCED_EVENT,
 };
-pub use ipc::{ExecutionMode, HybridBackend, IpcServerHandle, probe_desktop_ipc, start_ipc_server};
-pub use policy::{CallerInfo, Channel, RiskLevel};
+pub use ipc::{
+    ExecutionMode, HybridBackend, IpcServerHandle, probe_desktop_ipc, probe_ipc_alive,
+    start_ipc_server,
+};
+pub use policy::{CallerInfo, Channel, RiskLevel, record_denied_audit};

@@ -1,4 +1,4 @@
-//! 周报中心：读取、创建小节、冲突安全保存与跨 6 数据源自动生成周报草稿。
+//! 周报中心：读取、创建小节、冲突安全保存与跨 5 数据源（Jira、工作日志、GitLab、Wiki、待办）自动生成周报草稿。
 
 use std::collections::BTreeSet;
 
@@ -202,11 +202,11 @@ pub async fn weekly_draft(ctx: &AppContext, section: Option<String>) -> Result<D
         }
     }
 
-    let (todo_done, daily) = match workspace_work(ctx, from, to).await {
+    let todo_done = match workspace_work(ctx, from, to).await {
         Ok(found) => found,
         Err(e) => {
             notes.push(format!("工作空间：{e}"));
-            (Vec::new(), Vec::new())
+            Vec::new()
         }
     };
     let mut todos: Vec<String> = Vec::new();
@@ -247,13 +247,6 @@ pub async fn weekly_draft(ctx: &AppContext, section: Option<String>) -> Result<D
             title: "完成的待办".into(),
             source: "todo".into(),
             items: todos.into_iter().map(DraftItem::plain).collect(),
-        });
-    }
-    if !daily.is_empty() {
-        groups.push(DraftGroup {
-            title: "日记".into(),
-            source: "daily".into(),
-            items: daily.into_iter().map(DraftItem::plain).collect(),
         });
     }
 
@@ -531,9 +524,7 @@ async fn wiki_draft(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<
     })
 }
 
-type DoneTodo = (String, Option<String>);
-
-async fn workspace_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<(Vec<DoneTodo>, Vec<String>)> {
+async fn workspace_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<Vec<(String, Option<String>)>> {
     let start = local_start(from)?.timestamp_millis();
     let end = local_start(to + Duration::days(1))?.timestamp_millis();
     ctx.run_ws(move |ws| {
@@ -545,23 +536,7 @@ async fn workspace_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Res
             .filter(|t| !t.title.trim().is_empty())
             .map(|t| (t.title, t.ref_key.filter(|_| t.ref_system.as_deref() == Some("jira"))))
             .collect();
-        let mut lines: Vec<String> = Vec::new();
-        let mut day = from;
-        while day <= to {
-            let doc = ws.daily(&day.to_string())?;
-            for line in seevon_workspace::plain_text(&doc.content).lines() {
-                let text = line
-                    .trim_start_matches(['-', '*', '+', ' '])
-                    .trim_start_matches("[ ]")
-                    .trim_start_matches("[x]")
-                    .trim();
-                if !text.is_empty() && !lines.iter().any(|l| l == text) {
-                    lines.push(text.to_string());
-                }
-            }
-            day += Duration::days(1);
-        }
-        Ok((todos, lines))
+        Ok(todos)
     })
     .await
 }

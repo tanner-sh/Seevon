@@ -1,25 +1,39 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Clock3, ExternalLink, PackageCheck } from "lucide-react";
-import { api, errorMessage, type Artifact } from "../../api";
+import { api, errorMessage, TASKS_EVENT, type Artifact } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
 import { formatTime } from "../../lib/format";
+import { openLink } from "../../lib/links";
 import { useNav } from "../../state/nav";
+import { useSettings } from "../../state/settings";
 
 /** 交付物归档页（PRD §4.2 / §12：MR、补丁、文档、测试报告与独立验收证据）。 */
 export function ArtifactsPage() {
   const { navigate } = useNav();
+  const { baseUrl } = useSettings();
   const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-    setError(null);
-    api.artifactList().then(
-      (artifacts) => { if (active) setArtifacts(artifacts); },
-      (e) => { if (active) setError(errorMessage(e)); },
-    );
-    return () => { active = false; };
+    const load = () => {
+      setError(null);
+      api.artifactList().then(
+        (list) => {
+          if (active) setArtifacts(list);
+        },
+        (e) => {
+          if (active) setError(errorMessage(e));
+        },
+      );
+    };
+    load();
+    const unsubscribe = api.subscribe(TASKS_EVENT, load);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [attempt]);
 
   return (
@@ -60,9 +74,15 @@ export function ArtifactsPage() {
                   查看任务
                 </button>
                 {a.externalUrl && (
-                  <a className="btn subtle icon" href={a.externalUrl} target="_blank" rel="noreferrer" title="打开外部链接">
+                  <button
+                    type="button"
+                    className="btn subtle icon"
+                    title="打开关联链接"
+                    aria-label="打开关联链接"
+                    onClick={() => void openLink(a.externalUrl!, baseUrl, navigate)}
+                  >
                     <ExternalLink size={14} />
-                  </a>
+                  </button>
                 )}
               </li>
             ))}

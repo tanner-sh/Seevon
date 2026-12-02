@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  ArrowLeft, Check, CheckCircle2, CircleAlert, CircleDot, Copy, ExternalLink, FileDiff as FileDiffIcon, GitCommitHorizontal, GitMerge,
-  GitPullRequestClosed, LoaderCircle, MessageSquare, MoreHorizontal, Pencil, RefreshCw, Reply, ThumbsUp, Trash2, Undo2,
+  ArrowLeft, Check, CheckCircle2, CheckSquare, ChevronDown, ChevronRight, CircleAlert, CircleDot, Copy, ExternalLink, FileDiff as FileDiffIcon, GitCommitHorizontal, GitMerge,
+  GitPullRequestClosed, LoaderCircle, MessageSquare, MoreHorizontal, NotepadText, Pencil, RefreshCw, Reply, Sparkles, ThumbsUp, Trash2, Undo2,
 } from "lucide-react";
 import { api, errorMessage, type Approvals, type Branch, type Commit, type Discussion, type FileDiff, type GlProjectRef, type GlUser, type MergeRequest, type MrNote } from "../../api";
 import { Avatar, ErrorBox, Modal, Skeleton, Spinner } from "../../components/common";
@@ -10,15 +11,17 @@ import { CommentBox } from "../../components/CommentBox";
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { contributeMenu } from "../../components/MenuHost";
 import { RichHtml } from "../../components/RichHtml";
-import { toast } from "../../components/Toast";
+import { guarded, toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
 import { formatTime } from "../../lib/format";
 import { gitlabMarkdown } from "../../lib/gitlabMarkdown";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
+import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { Backlinks } from "../workspace/Backlinks";
 import { DiffList, lineKeyOf, type DiffAnnotations } from "./DiffView";
-import { mrMenu } from "./gitlabMenu";
-import { CommitDetailView, CommitList } from "./ProjectView";
+import { addMrTodo, buildMrDelegateSeed, createMrNote, mrMenu } from "./gitlabMenu";
+import { CommitDetailView, CommitList, PipelineJobsPanel } from "./ProjectView";
 import { useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
 import { PIPELINE_LABELS, STATE_LABELS } from "./labels";
 import { RelatedIssues } from "./RelatedIssues";
@@ -40,9 +43,19 @@ export function glMe(): Promise<GlUser> {
   return mePromise;
 }
 
-/** 合并请求的项目路径（从完整引用 group/project!12 中取）。 */
+/** 合并请求的项目路径（从完整引用 group/project!12 或网页地址中取）。 */
 export function mrProjectPath(mr: MergeRequest): string {
-  return mr.reference.split("!")[0];
+  const fromRef = mr.reference.split("!")[0]?.trim().replace(/^\/+|\/+$/g, "") ?? "";
+  if (fromRef) return fromRef;
+  const m = mr.webUrl.match(/^https?:\/\/[^/]+\/(.+?)(?:\/-)?\/merge_requests\/\d+/);
+  return m?.[1] ?? "";
+}
+
+/** 合并请求在工作空间关联中的唯一引用键（如 `group/project!12`）。 */
+export function mrRefKeyOf(mr: MergeRequest): string {
+  const projectPath = mrProjectPath(mr);
+  if (mr.reference && !mr.reference.startsWith("!")) return mr.reference;
+  return projectPath ? `${projectPath}!${mr.iid}` : mr.reference || `!${mr.iid}`;
 }
 
 /** 项目网页地址：去掉合并请求地址的 /-/merge_requests/12 部分。 */
@@ -99,6 +112,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
   const [subError, setSubError] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [delegating, setDelegating] = useState(false);
   const [busy, setBusy] = useState(false);
   const moreMenu = useContextMenu();
 
@@ -153,7 +167,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
       replaceDiscussion({ ...d, notes: d.notes.map((n) => (n.id === note.id ? next : n)) });
     },
     remove: async (d, note) => {
-      if (!window.confirm("确定删除这条评论吗？")) return;
+      if (!(await confirmDialog("确定删除这条评论吗？", { title: "删除评论", kind: "warning", okLabel: "删除", cancelLabel: "取消" }))) return;
       await api.glMrDeleteNote(project, iid, note.id);
       const notes = d.notes.filter((n) => n.id !== note.id);
       setDiscussions((list) => (notes.length === 0 ? (list ?? []).filter((x) => x.id !== d.id) : (list ?? []).map((x) => (x.id === d.id ? { ...d, notes } : x))));
@@ -205,6 +219,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
     );
 
   const projectPath = mrProjectPath(mr);
+  const mrRefKey = mr.reference && !mr.reference.startsWith("!") ? mr.reference : `${projectPath}!${mr.iid}`;
   const unresolved = (discussions ?? []).filter((d) => d.notes.some((n) => n.resolvable && !n.resolved)).length;
   const copy = (text: string, label = "已复制") => () =>
     copyText(text).then(
@@ -232,7 +247,17 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
 
   const setState = (event: "close" | "reopen") =>
     run(async () => {
-      if (event === "close" && !window.confirm(`确定关闭合并请求 !${mr.iid} 吗？`)) return;
+      if (
+        event === "close" &&
+        !(await confirmDialog(`确定关闭合并请求 !${mr.iid} 吗？`, {
+          title: "关闭合并请求",
+          kind: "warning",
+          okLabel: "关闭",
+          cancelLabel: "取消",
+        }))
+      ) {
+        return;
+      }
       updated(await api.glMrUpdate(project, iid, { stateEvent: event }));
       toast(event === "close" ? "已关闭" : "已重新打开");
     });
@@ -255,7 +280,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
     mr.state === "opened" && { label: mr.draft ? "标记为就绪" : "标记为草稿", onSelect: toggleDraft },
     { label: "刷新", icon: <RefreshCw size={14} />, onSelect: refresh },
     "separator",
-    ...mrMenu(mr, navigate, { jira: isReady("jira"), standalone }),
+    ...mrMenu(mr, navigate, { jira: isReady("jira"), standalone, onDelegate: () => setDelegating(true) }),
     mr.state === "opened" && "separator",
     mr.state === "opened" && { label: "关闭合并请求", icon: <GitPullRequestClosed size={14} />, danger: true, onSelect: () => setState("close") },
   ];
@@ -312,6 +337,30 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
             ))}
           </div>
           <span className="spacer" />
+          <button
+            className="btn"
+            onClick={guarded(async () => {
+              await addMrTodo(mr);
+              toast("已添加待办");
+            })}
+          >
+            <CheckSquare size={14} />
+            添加待办
+          </button>
+          <button
+            className="btn"
+            onClick={guarded(async () => {
+              const doc = await createMrNote(mr);
+              navigate({ page: "notes", docId: doc.id });
+            })}
+          >
+            <NotepadText size={14} />
+            写笔记
+          </button>
+          <button className="btn" onClick={() => setDelegating(true)}>
+            <Sparkles size={14} />
+            交给 Seevon 执行
+          </button>
           {mr.state === "opened" && approvals?.userCanApprove && !approvals.userHasApproved && (
             <button className="btn" disabled={busy} onClick={() => approve(true)}>
               <ThumbsUp size={14} />
@@ -408,6 +457,8 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
         </section>
       )}
 
+      <Backlinks system="gitlab" itemKey={mrRefKey} title="关联工作对象" hideEmpty />
+
       {merging && (
         <MergeDialog
           mr={mr}
@@ -435,6 +486,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
           }}
         />
       )}
+      {delegating && <DelegateTaskDialog seed={buildMrDelegateSeed(mr)} onClose={() => setDelegating(false)} />}
       {moreMenu.menu}
     </div>
   );
@@ -461,6 +513,11 @@ function mergeBlocker(mr: MergeRequest): string {
 }
 
 function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approvals: Approvals | null; unresolved: number }) {
+  const [pipelineExpanded, setPipelineExpanded] = useState(false);
+  useEffect(() => {
+    setPipelineExpanded(false);
+  }, [mr.headPipeline?.id]);
+
   const rows: { ok: boolean | null; text: string }[] = [];
   if (mr.state === "merged") {
     rows.push({ ok: true, text: `${mr.mergedBy?.name ?? ""} 于 ${formatTime(mr.mergedAt)} 合并到 ${mr.targetBranch}` });
@@ -473,10 +530,6 @@ function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approval
     else rows.push({ ok: null, text: "GitLab 尚未检查是否有冲突，合并时会再检查" });
     if (mr.mergeError) rows.push({ ok: false, text: `上次合并失败：${mr.mergeError}` });
   }
-  if (mr.headPipeline) {
-    const s = mr.headPipeline.status;
-    rows.push({ ok: s === "success" ? true : s === "failed" ? false : null, text: PIPELINE_LABELS[s] ?? `流水线：${s}` });
-  }
   if (approvals) {
     rows.push(
       approvals.approvedBy.length > 0
@@ -485,6 +538,9 @@ function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approval
     );
   }
   if (unresolved > 0) rows.push({ ok: false, text: `${unresolved} 个讨论未解决` });
+  const headPipeline = mr.headPipeline;
+  const pipeOk = headPipeline ? (headPipeline.status === "success" ? true : headPipeline.status === "failed" ? false : null) : null;
+
   return (
     <ul className="mr-status">
       {rows.map((r, i) => (
@@ -493,6 +549,56 @@ function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approval
           {r.text}
         </li>
       ))}
+      {headPipeline && (
+        <li
+          className={pipeOk === true ? "ok" : pipeOk === false ? "bad" : ""}
+          style={{ cursor: "pointer" }}
+          role="button"
+          tabIndex={0}
+          onClick={() => setPipelineExpanded((v) => !v)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setPipelineExpanded((v) => !v);
+            }
+          }}
+          title={pipelineExpanded ? "点击收起流水线 Job 明细" : "点击展开流水线 Job 明细"}
+        >
+          {pipeOk === true ? (
+            <CheckCircle2 size={15} />
+          ) : pipeOk === false ? (
+            <CircleAlert size={15} />
+          ) : (
+            <LoaderCircle size={15} className={headPipeline.status === "running" ? "spin" : undefined} />
+          )}
+          <span>
+            {PIPELINE_LABELS[headPipeline.status] ?? `流水线：${headPipeline.status}`}（#{headPipeline.id}）
+          </span>
+          <span className="muted small" style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+            {pipelineExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            {pipelineExpanded ? "收起 Job 明细" : "查看 Job 明细"}
+          </span>
+          <span className="spacer" />
+          {headPipeline.webUrl && (
+            <button
+              type="button"
+              className="btn subtle icon small-icon"
+              title="在浏览器中打开流水线"
+              onClick={(e) => {
+                e.stopPropagation();
+                void openUrl(headPipeline.webUrl!);
+              }}
+            >
+              <ExternalLink size={13} />
+            </button>
+          )}
+        </li>
+      )}
+      {headPipeline && pipelineExpanded && (
+        <li style={{ display: "block", paddingTop: 2 }}>
+          <PipelineJobsPanel projectId={mr.projectId} pipelineId={headPipeline.id} />
+        </li>
+      )}
     </ul>
   );
 }

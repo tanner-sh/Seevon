@@ -65,12 +65,25 @@ export function useViewerKeys(onClose: () => void, onMove?: (step: number) => vo
   return dialog;
 }
 
-export function ImageViewer({ images, index: initial, onClose }: { images: ViewerImage[]; index: number; onClose: () => void }) {
+export function ImageViewer({
+  images,
+  index: initial,
+  onClose,
+  onIndexChange,
+}: {
+  images: ViewerImage[];
+  index: number;
+  onClose: () => void;
+  onIndexChange?: (index: number) => void;
+}) {
   const [index, setIndex] = useState(initial);
   const image = images[index];
   const count = images.length;
   const move = (step: number) => setIndex((i) => (i + step + count) % count);
   const dialog = useViewerKeys(onClose, count > 1 ? move : undefined);
+  useEffect(() => {
+    onIndexChange?.(index);
+  }, [index, onIndexChange]);
   if (!image) return null;
 
   return (

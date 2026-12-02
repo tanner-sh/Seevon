@@ -4,13 +4,17 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use seevon_core::{Error, Result};
+use seevon_document::markdown::extract_references;
 use seevon_domain::{
-    AgentProfile, Approval, ApprovalStatus, Artifact, ArtifactKind, LinkRelation, ObjectLink,
-    ProviderType, Task, TaskSourceKind, TaskSpec, TaskStatus,
+    AgentProfile, Approval, ApprovalStatus, Artifact, ArtifactKind, LinkRelation, ObjectKind,
+    ObjectLink, ProviderType, Task, TaskSourceKind, TaskSpec, TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{AuditLogEntry, AuditLogInput, Db, Workspace, new_id, now_ms};
+
+/// 自主任务持久化记录别名（与 `seevon_domain::Task` 同构，供全局搜索等调用方统一引用）。
+pub type TaskRecord = Task;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +61,58 @@ impl Workspace {
         task_by_id(&conn, id)
     }
 
-    /// 创建自主任务并自动建立来源对象（待办 / 文档 / Jira）到任务的 `delegated_to` 关联。
+    /// 按标题和 `objective` 不区分大小写匹配未删除任务（按 `updated_at DESC` 排序并截断 `limit`）。
+    pub fn search_tasks(&self, query: &str, limit: usize) -> Result<Vec<TaskRecord>> {
+        let query = query.trim();
+        if query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let q_lower = query.to_lowercase();
+        if query.chars().all(|c| c.is_ascii() || (!c.is_uppercase() && !c.is_lowercase())) {
+            let escaped = q_lower
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, objective, status, revision, spec_json, plan_json, created_at, updated_at
+                       FROM tasks
+                      WHERE lower(title) LIKE ?1 ESCAPE '\\' OR lower(objective) LIKE ?1 ESCAPE '\\'
+                      ORDER BY updated_at DESC
+                      LIMIT ?2",
+                )
+                .db()?;
+            stmt.query_map(params![pattern, limit as i64], task_from_row)
+                .db()?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .db()
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, objective, status, revision, spec_json, plan_json, created_at, updated_at
+                       FROM tasks
+                      ORDER BY updated_at DESC",
+                )
+                .db()?;
+            let mut out = Vec::new();
+            for row in stmt.query_map([], task_from_row).db()? {
+                let task = row.db()?;
+                if task.title.to_lowercase().contains(&q_lower)
+                    || task.objective.to_lowercase().contains(&q_lower)
+                {
+                    out.push(task);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    /// 创建自主任务并自动建立来源对象（`delegated_to`）与上下文引用（`context_for`）关联。
     pub fn create_task(&self, mut input: CreateTaskInput) -> Result<Task> {
         let title = normalize_task_text(input.title, &mut input.spec)?;
         let status = if input.submit { TaskStatus::Queued } else { TaskStatus::Draft };
@@ -110,6 +165,8 @@ impl Workspace {
                 .db()?;
             }
         }
+
+        write_context_links(&tx, &task.id, &task.spec.context_refs, now)?;
         tx.commit().db()?;
         Ok(task)
     }
@@ -117,8 +174,9 @@ impl Workspace {
     /// 修改已有草稿。保持任务 ID 与原有委托来源，可在同一次保存中加入队列。
     pub fn update_task_draft(&self, id: &str, mut input: CreateTaskInput, expected_revision: u32) -> Result<Task> {
         let title = normalize_task_text(input.title, &mut input.spec)?;
-        let conn = self.conn.lock().unwrap();
-        let mut task = task_for_update(&conn, id, Some(expected_revision))?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().db()?;
+        let mut task = task_for_update(&tx, id, Some(expected_revision))?;
         if task.status != TaskStatus::Draft {
             return Err(Error::Other("只有草稿可以编辑".into()));
         }
@@ -131,7 +189,7 @@ impl Workspace {
         }
         task.revision += 1;
         task.updated_at = now_ms();
-        let affected = conn
+        let affected = tx
             .execute(
                 "UPDATE tasks SET title = ?1, objective = ?2, spec_json = ?3, status = ?4, revision = ?5, updated_at = ?6 WHERE id = ?7 AND revision = ?8",
                 params![
@@ -152,6 +210,13 @@ impl Workspace {
                 task.id
             )));
         }
+        tx.execute(
+            "DELETE FROM object_links WHERE target_type = 'task' AND target_id = ?1 AND relation = ?2",
+            params![task.id, LinkRelation::ContextFor.as_str()],
+        )
+        .db()?;
+        write_context_links(&tx, &task.id, &task.spec.context_refs, task.updated_at)?;
+        tx.commit().db()?;
         Ok(task)
     }
 
@@ -405,6 +470,73 @@ fn task_by_id(conn: &Connection, id: &str) -> Result<Option<Task>> {
     )
     .optional()
     .db()
+}
+
+fn write_context_links(conn: &Connection, task_id: &str, context_refs: &[String], at: i64) -> Result<()> {
+    for raw in context_refs {
+        let Some((source_type, source_id)) = parse_context_ref(raw) else {
+            continue;
+        };
+        conn.execute(
+            "INSERT OR IGNORE INTO object_links (source_type, source_id, target_type, target_id, relation, created_at)
+             VALUES (?1, ?2, 'task', ?3, ?4, ?5)",
+            params![source_type, source_id, task_id, LinkRelation::ContextFor.as_str(), at],
+        )
+        .db()?;
+    }
+    Ok(())
+}
+
+/// 解析 `TaskSpec.context_refs` 条目为规范化的 `(source_type, source_id)`：
+/// 支持 `ws://<kind>/<id>`、`<kind>:<id>`、`<kind>/<id>`、JSON `{"kind":...,"id":...}` 以及 Markdown 引用抽取（Jira 键 / Wiki URL / GitLab MR）。
+fn parse_context_ref(raw: &str) -> Option<(String, String)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix("ws://") {
+        let (kind_raw, id_raw) = rest.split_once('/')?;
+        let id = id_raw.trim();
+        let kind = ObjectKind::parse(kind_raw)?;
+        if id.is_empty() || (kind == ObjectKind::Doc && id.starts_with("daily-")) {
+            return None;
+        }
+        return Some((kind.as_str().to_string(), id.to_string()));
+    }
+    if s.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(s)
+    {
+        let kind_str = val
+            .get("kind")
+            .or_else(|| val.get("type"))
+            .and_then(|v| v.as_str())?;
+        let id_str = val.get("id").and_then(|v| v.as_str())?.trim();
+        let kind = ObjectKind::parse(kind_str)?;
+        if id_str.is_empty() || (kind == ObjectKind::Doc && id_str.starts_with("daily-")) {
+            return None;
+        }
+        return Some((kind.as_str().to_string(), id_str.to_string()));
+    }
+    if !s.starts_with("http://") && !s.starts_with("https://") {
+        if let Some((kind_raw, id_raw)) = s.split_once(':')
+            && let Some(kind) = ObjectKind::parse(kind_raw)
+        {
+            let id = id_raw.trim();
+            if !id.is_empty() && !(kind == ObjectKind::Doc && id.starts_with("daily-")) {
+                return Some((kind.as_str().to_string(), id.to_string()));
+            }
+        }
+        if let Some((kind_raw, id_raw)) = s.split_once('/')
+            && !id_raw.contains('!')
+            && let Some(kind) = ObjectKind::parse(kind_raw)
+        {
+            let id = id_raw.trim();
+            if !id.is_empty() && !(kind == ObjectKind::Doc && id.starts_with("daily-")) {
+                return Some((kind.as_str().to_string(), id.to_string()));
+            }
+        }
+    }
+    extract_references(s).into_iter().next()
 }
 
 fn task_for_update(conn: &Connection, id: &str, expected_revision: Option<u32>) -> Result<Task> {

@@ -1,7 +1,7 @@
 // Jira 问题的右键菜单：问题列表、首页“我的问题”等共用。
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowRightLeft, BookOpen, CheckSquare, CircleDot, Copy, ExternalLink, Flag, Link, NotepadText, UserRound, Zap } from "lucide-react";
+import { ArrowRightLeft, BookOpen, CheckSquare, CircleDot, Copy, ExternalLink, Flag, Link, NotepadText, Sparkles, UserRound, Zap } from "lucide-react";
 import { detailWindowMenuItem } from "../../components/DetailWindowActions";
 import { api, errorMessage, type IssueDetail, type IssueSummary, type Transition, type UserRef } from "../../api";
 import { ErrorBox, Modal, SysImg } from "../../components/common";
@@ -11,11 +11,27 @@ import { copyText } from "../../lib/clipboard";
 import { useTemplates, type JiraTemplate } from "../../lib/templates";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
+import { DelegateTaskDialog, type DelegateSeed } from "../intelligence/DelegateTaskDialog";
+import { htmlToMarkdown } from "../workspace/editor/convert";
 import { addIssueTodo, createIssueNote } from "../workspace/issueActions";
 import { issueToPage } from "../workspace/kbImport";
 import { AssigneePicker } from "./fieldForm";
 import { projectKeyOf } from "./jql";
 import { TransitionDialog } from "./TransitionDialog";
+
+/** 由 Jira 问题构造“交给 Seevon 执行”委托预填信息（PRD §5.1）。 */
+export function buildIssueDelegateSeed(
+  issue: { key: string; summary: string; descriptionHtml?: string | null },
+  jiraBase: string,
+): DelegateSeed {
+  const desc = issue.descriptionHtml ? htmlToMarkdown(issue.descriptionHtml, jiraBase).trim() : "";
+  return {
+    title: `${issue.key} ${issue.summary}`,
+    objective: desc ? `${issue.key}: ${issue.summary}\n\n${desc}` : `${issue.key}: ${issue.summary}`,
+    source: { kind: "jira", refId: issue.key, refTitle: issue.summary },
+    contextRefs: [`jira:${issue.key}`],
+  };
+}
 
 /** 菜单针对的问题：完整的列表项，或只知道问题键（和概要）时按需查询其余字段。 */
 export type IssueTarget = IssueSummary | { key: string; summary?: string };
@@ -49,6 +65,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
   const [transition, setTransition] = useState<{ issue: IssueSummary; transition: Transition; template?: JiraTemplate; done: Done } | null>(null);
   const templates = useTemplates();
   const [assigning, setAssigning] = useState<{ issue: IssueSummary; done: Done } | null>(null);
+  const [delegating, setDelegating] = useState<DelegateSeed | null>(null);
   const jiraBase = baseUrl("jira");
 
   const updated = (done: Done, detail: IssueDetail, message: string) => {
@@ -137,6 +154,18 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
       },
       { label: "写笔记", icon: <NotepadText size={14} />, onSelect: guarded(async () => navigate({ page: "notes", docId: (await createIssueNote({ key, summary: await summary() })).id })) },
       { label: "沉淀到知识库", icon: <BookOpen size={14} />, onSelect: guarded(async () => navigate({ page: "kb", docId: (await issueToPage(key, jiraBase)).id })) },
+      {
+        label: "交给 Seevon 执行",
+        icon: <Sparkles size={14} />,
+        onSelect: guarded(async () => {
+          const detail = await api.jiraIssue(key).catch(async () => ({
+            key,
+            summary: await summary(),
+            descriptionHtml: null,
+          }));
+          setDelegating(buildIssueDelegateSeed(detail, jiraBase));
+        }),
+      },
       "separator",
       { label: "在浏览器中打开", icon: <ExternalLink size={14} />, onSelect: guarded(() => openUrl(url)) },
     ];
@@ -168,6 +197,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
           }}
         />
       )}
+      {delegating && <DelegateTaskDialog seed={delegating} onClose={() => setDelegating(null)} />}
     </>
   );
 

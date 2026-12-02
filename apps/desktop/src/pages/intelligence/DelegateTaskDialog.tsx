@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowRight, ChevronDown, Link2, Loader2, SlidersHorizontal, Sparkles } from "lucide-react";
 import {
   api,
@@ -264,10 +264,33 @@ export function DelegateTaskDialog({
           </button>
 
           <div id={`${id}-advanced`} className="delegate-advanced" hidden={!showAdvanced}>
-            <label className="form-field">
-              <span>授权工作区 <small className="muted">本地目录</small></span>
-              <input value={workspacePath} placeholder="/path/to/repo" onChange={(e) => setWorkspacePath(e.target.value)} />
-            </label>
+            <div className="form-field">
+              <label htmlFor={`${id}-workspace`}>授权工作区 <small className="muted">本地目录</small></label>
+              <div className="row-actions">
+                <input
+                  id={`${id}-workspace`}
+                  className="grow"
+                  value={workspacePath}
+                  placeholder="/path/to/repo"
+                  onChange={(e) => setWorkspacePath(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={Boolean(submitting)}
+                  onClick={async () => {
+                    try {
+                      const dir = await openDialog({ directory: true, multiple: false, title: "选择授权工作区目录" });
+                      if (typeof dir === "string" && dir) setWorkspacePath(dir);
+                    } catch (e) {
+                      setError(errorMessage(e));
+                    }
+                  }}
+                >
+                  选择目录…
+                </button>
+              </div>
+            </div>
             <label className="form-field">
               <span>验收标准 <small className="muted">每行一条</small></span>
               <textarea rows={3} value={criteriaText} placeholder="例如：所有单元测试通过" onChange={(e) => setCriteriaText(e.target.value)} />

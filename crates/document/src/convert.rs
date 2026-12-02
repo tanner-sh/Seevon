@@ -2,13 +2,26 @@
 //! - `html_to_markdown`：将 Jira / Wiki 渲染出的 HTML 清洗并转换为 GFM Markdown（供知识库剪藏与 MCP 上下文提纯）；
 //! - `markdown_to_storage`：将 GFM Markdown 转换为 Confluence XHTML Storage 格式（含代码块宏与 `ws://asset/` 本地图片占位）。
 
+use std::sync::LazyLock;
+
 use dom_query::{Document, NodeRef};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use regex::Regex;
 
 /// 正文中引用的本地图片前缀：`ws://asset/<id>`
 pub const ASSET_PREFIX: &str = "ws://asset/";
 /// 正文中链接到其他文档的前缀：`ws://doc/<id>`
 pub const DOC_PREFIX: &str = "ws://doc/";
+
+static WS_ASSET_PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"<ac:image\b[^>]*>\s*<ri:attachment\b[^>]*\bri:filename="ws-asset:[^"]*"\s*(?:/>|>\s*</ri:attachment>)\s*</ac:image>"#,
+    )
+    .unwrap()
+});
+
+static WS_ASSET_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?:ws-asset:|ws://asset/)([^"\s<>)\]]+)"#).unwrap());
 
 fn resolve_relative(url: &str, base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
@@ -629,6 +642,29 @@ pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
     (out, assets)
 }
 
+/// 清理 Confluence Storage 中尚未上传替换的 `<ac:image><ri:attachment ri:filename="ws-asset:..." /></ac:image>`
+/// 本地占位标签，并返回 `(清理后的 Storage, 移除数量)`。
+pub fn strip_ws_asset_placeholders(storage: &str) -> (String, usize) {
+    let mut removed = 0usize;
+    let cleaned = WS_ASSET_PLACEHOLDER_RE.replace_all(storage, |_: &regex::Captures<'_>| {
+        removed += 1;
+        ""
+    });
+    (cleaned.into_owned(), removed)
+}
+
+/// 提取 Confluence Storage（`ws-asset:<id>`）或 Markdown（`ws://asset/<id>`）中引用的本地资源 ID 列表（按出现顺序去重）。
+pub fn extract_ws_asset_ids(storage: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for caps in WS_ASSET_REF_RE.captures_iter(storage) {
+        let id = caps[1].to_string();
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn heading_tag(level: HeadingLevel) -> &'static str {
     match level {
         HeadingLevel::H1 => "h1",
@@ -678,5 +714,21 @@ mod tests {
         assert!(storage.contains("☐ 待验证"));
         assert!(storage.contains(r#"<ac:image><ri:attachment ri:filename="ws-asset:img-42" /></ac:image>"#));
         assert!(storage.contains(r#"<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">sql</ac:parameter><ac:plain-text-body><![CDATA[SELECT * FROM users WHERE a > 1;]]></ac:plain-text-body></ac:structured-macro>"#));
+    }
+
+    #[test]
+    fn extracts_and_strips_ws_asset_placeholders() {
+        let md = "![一](ws://asset/a-1)\n\n![二](ws://asset/b-2)\n\n![重复](ws://asset/a-1)\n\n![外链](https://example.com/c.png)";
+        assert_eq!(extract_ws_asset_ids(md), vec!["a-1", "b-2"]);
+
+        let (storage, assets) = markdown_to_storage(md);
+        assert_eq!(assets, vec!["a-1", "b-2"]);
+        assert_eq!(extract_ws_asset_ids(&storage), vec!["a-1", "b-2"]);
+
+        let (stripped, count) = strip_ws_asset_placeholders(&storage);
+        assert_eq!(count, 3);
+        assert!(!stripped.contains("ws-asset:"));
+        assert!(stripped.contains(r#"<ac:image><ri:url ri:value="https://example.com/c.png" /></ac:image>"#));
+        assert!(extract_ws_asset_ids(&stripped).is_empty());
     }
 }

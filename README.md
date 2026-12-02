@@ -13,7 +13,7 @@ Seevon 是面向个人与企业的智能工作空间及自主交付平台，基�
 - `crates/core`：跨平台路径解析、配置、同源安全 HTTP、钥匙串/开发凭据链、响应缓存与错误类型
 - `crates/domain`：零外部框架依赖的领域模型（自主任务生命周期、DAG 校验、Provider 合规策略、类型化关联）
 - `crates/document`：Markdown、HTML 双向转换、Confluence XHTML 无损占位编辑、段落 Diff 与 Jira Wiki 标记转换
-- `crates/workspace`：本地优先的 SQLite 工作空间，支持待办、笔记、知识库、历史日记兼容、类型化关联、智能工作基线表、操作审计日志与 `Seevon/v1/` 多设备同步
+- `crates/workspace`：本地优先的 SQLite 工作空间，支持待办、笔记、知识库、通用附件、类型化关联、智能工作基线表、操作审计日志、在线一致性备份恢复与 `Seevon/v1/` 多设备同步
 - `crates/jira` / `crates/confluence` / `crates/gitlab`：企业连接器与本地全文索引库
 - `crates/preview` / `crates/desktop-os`：多格式内存预览与桌面原生能力
 - `crates/application`：无框架耦合的统一应用服务层、三级安全门禁审计与智能双模 IPC（本地 `0600` Socket 协同 + 独立直连回退）

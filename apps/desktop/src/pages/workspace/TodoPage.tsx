@@ -1,10 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bell, BookText, Check, CircleDot, Flag, ListChecks, Paperclip, Plus, Repeat as RepeatIcon, Sparkles, Trash2, X } from "lucide-react";
-import { api, errorMessage, type ChecklistItem, type FileAttachment, type IssueChoice, type Repeat, type Todo } from "../../api";
+import {
+  Bell,
+  BookText,
+  Check,
+  CircleDot,
+  Flag,
+  GitPullRequest,
+  ListChecks,
+  Paperclip,
+  Plus,
+  Repeat as RepeatIcon,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api, errorMessage, type ChecklistItem, type IssueChoice, type Repeat, type Todo } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
 import { useContextMenu } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
-import { addDays, formatDay, formatMoment, fromLocalInput, momentPresets, nextMonday, REPEAT_LABELS, toLocalInput, today, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
+import { toast } from "../../components/Toast";
+import { refreshAttention } from "../../lib/attention";
+import { formatTime } from "../../lib/format";
+import {
+  addDays,
+  formatDay,
+  formatMoment,
+  fromLocalInput,
+  momentPresets,
+  nextMonday,
+  REPEAT_LABELS,
+  toLocalInput,
+  today,
+  useWorkspaceRefresh,
+  workspaceChanged,
+} from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
@@ -12,7 +42,8 @@ import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
 import { Picker } from "../jira/fieldForm";
 import { Backlinks } from "./Backlinks";
 import { NoteEditor } from "./editor/NoteEditor";
-import { fromJiraSync, PRIORITIES, todoInput, todoMenu } from "./todoMenu";
+import { fromJiraSync, gitlabRefTarget, PRIORITIES, todoInput, todoMenu } from "./todoMenu";
+import { uploadWorkspaceFiles, WorkspaceAttachments } from "./WorkspaceAttachments";
 
 type View = "today" | "unscheduled" | "upcoming" | "all" | "done";
 
@@ -56,7 +87,10 @@ export function TodoPage() {
   const { isReady } = useSettings();
   const contextMenu = useContextMenu();
   const [promoting, setPromoting] = useState<Todo | null>(null);
+  const [delegating, setDelegating] = useState<Todo | null>(null);
   const [todos, setTodos] = useState<Todo[] | null>(null);
+  const [deletedTodos, setDeletedTodos] = useState<Todo[]>([]);
+  const [showTrash, setShowTrash] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<View>("today");
   const [selected, setSelected] = useState<string | null>(current.todoId ?? null);
@@ -65,7 +99,9 @@ export function TodoPage() {
 
   const load = useCallback(async () => {
     try {
-      setTodos(await api.wsTodos());
+      const [list, trash] = await Promise.all([api.wsTodos(), api.wsDeletedTodos(30)]);
+      setTodos(list);
+      setDeletedTodos(trash);
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -88,7 +124,10 @@ export function TodoPage() {
   useWorkspaceRefresh(load);
 
   useEffect(() => {
-    if (current.page === "todos" && current.todoId) setSelected(current.todoId);
+    if (current.page === "todos" && current.todoId) {
+      setShowTrash(false);
+      setSelected(current.todoId);
+    }
   }, [current]);
 
   const counts = useMemo(() => {
@@ -98,7 +137,7 @@ export function TodoPage() {
   }, [todos, day]);
 
   const visible = useMemo(() => (todos ?? []).filter((t) => inView(t, view, day)).sort(compare(view)), [todos, view, day]);
-  const selectedTodo = todos?.find((t) => t.id === selected) ?? null;
+  const selectedTodo = !showTrash ? (todos?.find((t) => t.id === selected) ?? null) : null;
 
   const replace = (todo: Todo) => {
     setTodos((list) => (list?.some((t) => t.id === todo.id) ? list.map((t) => (t.id === todo.id ? todo : t)) : [todo, ...(list ?? [])]));
@@ -108,11 +147,27 @@ export function TodoPage() {
   const removeLocal = (todo: Todo) => {
     setTodos((list) => list?.filter((t) => t.id !== todo.id) ?? list);
     setSelected((id) => (id === todo.id ? null : id));
+    void load();
+  };
+
+  const restoreTodo = async (id: string) => {
+    try {
+      const restored = await api.wsRestoreTodo(id);
+      workspaceChanged();
+      void refreshAttention().catch(() => {});
+      setShowTrash(false);
+      setSelected(restored.id);
+      await load();
+      toast("已恢复待办");
+    } catch (e) {
+      setError(errorMessage(e));
+    }
   };
 
   const toggle = async (todo: Todo) => {
     try {
       replace(await api.wsSetTodoDone(todo.id, !todo.done));
+      void refreshAttention().catch(() => {});
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -130,21 +185,40 @@ export function TodoPage() {
   return (
     <ResizableSplit paneKey="todos" label="待办列表" className="todo-page" listClassName="todo-list-pane" list={<>
         <div className="list-toolbar">
-          <div className="segmented todo-views">
-            {VIEWS.map((v) => (
-              <button key={v.id} className={view === v.id ? "active" : ""} onClick={() => setView(v.id)}>
-                {v.label}
-                {v.id !== "done" && counts[v.id] > 0 && <span className="seg-count">{counts[v.id]}</span>}
-              </button>
-            ))}
+          <div className="list-meta">
+            <div className="segmented todo-views grow">
+              {VIEWS.map((v) => (
+                <button
+                  key={v.id}
+                  className={!showTrash && view === v.id ? "active" : ""}
+                  onClick={() => {
+                    setShowTrash(false);
+                    setView(v.id);
+                  }}
+                >
+                  {v.label}
+                  {v.id !== "done" && counts[v.id] > 0 && <span className="seg-count">{counts[v.id]}</span>}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`btn subtle small-btn${showTrash ? " active" : ""}`}
+              title="最近 30 天删除的待办"
+              onClick={() => setShowTrash((v) => !v)}
+            >
+              <Trash2 size={13} /> 最近删除{deletedTodos.length > 0 ? ` (${deletedTodos.length})` : ""}
+            </button>
           </div>
-          <QuickAdd
-            view={view}
-            onAdded={(todo) => {
-              replace(todo);
-              setSelected(todo.id);
-            }}
-          />
+          {!showTrash && (
+            <QuickAdd
+              view={view}
+              onAdded={(todo) => {
+                replace(todo);
+                setSelected(todo.id);
+              }}
+            />
+          )}
           {syncNote && (
             <div className="notice ok small">
               <span className="grow">{syncNote}</span>
@@ -160,44 +234,62 @@ export function TodoPage() {
             <Skeleton lines={6} height={18} />
           </div>
         )}
-        <ul className="todo-list">
-          {visible.map((todo) => (
-            <TodoRow
-              key={todo.id}
-              todo={todo}
-              day={day}
-              selected={todo.id === selected}
-              menuOpen={contextMenu.target === todo.id}
-              onSelect={() => setSelected(todo.id)}
-              onToggle={() => toggle(todo)}
-              onPlan={view === "unscheduled" ? (due) => plan(todo, due) : undefined}
-              onContextMenu={(e) =>
-                contextMenu.open(
-                  e,
-                  todoMenu(todo, {
-                    onSaved: replace,
-                    onDeleted: removeLocal,
-                    navigate,
-                    onPromote: isReady("jira") ? setPromoting : undefined,
-                  }),
-                  todo.id,
-                )
-              }
-            />
-          ))}
-          {todos && visible.length === 0 && (
-            <li className="muted list-empty">
-              {EMPTY[view]}
-              {view === "today" && counts.unscheduled > 0 && (
-                <div>
-                  <button className="link small" onClick={() => setView("unscheduled")}>
-                    从 {counts.unscheduled} 个未安排的待办中挑几个
-                  </button>
+        {showTrash ? (
+          <ul className="doc-list">
+            {deletedTodos.map((t) => (
+              <li key={t.id} className="doc-item" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <div className="grow ellipsis">
+                  <div className="doc-item-title">{t.title || "无标题"}</div>
+                  <div className="muted small">删除于 {formatTime(new Date(t.updatedAt).toISOString())}</div>
                 </div>
-              )}
-            </li>
-          )}
-        </ul>
+                <button type="button" className="btn small-btn" onClick={() => void restoreTodo(t.id)}>
+                  <RotateCcw size={12} /> 恢复
+                </button>
+              </li>
+            ))}
+            {deletedTodos.length === 0 && <li className="muted list-empty">最近 30 天内没有已删除的待办</li>}
+          </ul>
+        ) : (
+          <ul className="todo-list">
+            {visible.map((todo) => (
+              <TodoRow
+                key={todo.id}
+                todo={todo}
+                day={day}
+                selected={todo.id === selected}
+                menuOpen={contextMenu.target === todo.id}
+                onSelect={() => setSelected(todo.id)}
+                onToggle={() => toggle(todo)}
+                onPlan={view === "unscheduled" ? (due) => plan(todo, due) : undefined}
+                onContextMenu={(e) =>
+                  contextMenu.open(
+                    e,
+                    todoMenu(todo, {
+                      onSaved: replace,
+                      onDeleted: removeLocal,
+                      navigate,
+                      onDelegate: setDelegating,
+                      onPromote: isReady("jira") ? setPromoting : undefined,
+                    }),
+                    todo.id,
+                  )
+                }
+              />
+            ))}
+            {todos && visible.length === 0 && (
+              <li className="muted list-empty">
+                {EMPTY[view]}
+                {view === "today" && counts.unscheduled > 0 && (
+                  <div>
+                    <button className="link small" onClick={() => setView("unscheduled")}>
+                      从 {counts.unscheduled} 个未安排的待办中挑几个
+                    </button>
+                  </div>
+                )}
+              </li>
+            )}
+          </ul>
+        )}
       </>}>
       <section className="detail-pane">
         {selectedTodo ? (
@@ -212,12 +304,22 @@ export function TodoPage() {
           />
         ) : (
           <div className="empty-center">
-            <div className="muted">选择左侧的待办查看详情</div>
+            <div className="muted">{showTrash ? "可从左侧列表一键恢复最近 30 天删除的待办" : "选择左侧的待办查看详情"}</div>
             <div className="muted small">随时按 ⌘⇧N 快速记一条待办</div>
           </div>
         )}
       </section>
       {contextMenu.menu}
+      {delegating && (
+        <DelegateTaskDialog
+          seed={{
+            title: delegating.title,
+            objective: [delegating.title, delegating.notes].filter(Boolean).join("\n\n"),
+            source: { kind: "todo_delegation", refId: delegating.id, refTitle: delegating.title },
+          }}
+          onClose={() => setDelegating(null)}
+        />
+      )}
       {promoting && (
         <CreateIssueDialog
           initial={{ summary: promoting.title, description: promoting.notes }}
@@ -308,7 +410,7 @@ function TodoRow(props: {
       </button>
       <div className="todo-main">
         <div className="todo-title">{todo.title || <span className="muted">无标题</span>}</div>
-        {(todo.due || todo.refKey || todo.notes || todo.priority > 0 || todo.remindAt || todo.repeat || todo.checklist.length > 0) && (
+        {(todo.due || todo.refKey || todo.notes || todo.priority > 0 || todo.remindAt || todo.repeat || todo.checklist.length > 0 || todo.attachments.length > 0) && (
           <div className="todo-meta">
             {todo.due && <span className={`due-chip${overdue ? " overdue" : todo.due === day ? " today" : ""}`}>{formatDay(todo.due)}</span>}
             {todo.remindAt && !todo.done && (
@@ -329,6 +431,12 @@ function TodoRow(props: {
                 {todo.checklist.filter((c) => c.done).length}/{todo.checklist.length}
               </span>
             )}
+            {todo.attachments.length > 0 && (
+              <span className="meta-chip" title="附件">
+                <Paperclip size={11} />
+                {todo.attachments.length}
+              </span>
+            )}
             {todo.priority > 0 && (
               <span className={`prio-flag prio-${todo.priority}`}>
                 <Flag size={11} />
@@ -339,6 +447,11 @@ function TodoRow(props: {
               <span className="ref-chip" title={todo.refTitle ?? ""}>
                 <BookText size={11} />
                 <span className="ellipsis">{todo.refTitle ?? "Wiki 页面"}</span>
+              </span>
+            ) : todo.refKey && todo.refSystem === "gitlab" ? (
+              <span className="ref-chip" title={todo.refTitle ?? todo.refKey}>
+                <GitPullRequest size={11} />
+                <span className="ellipsis">{todo.refKey}</span>
               </span>
             ) : (
               todo.refKey && (
@@ -374,7 +487,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [delegating, setDelegating] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [delegatingSelection, setDelegatingSelection] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
   const latest = useRef(draft);
   latest.current = draft;
@@ -400,6 +513,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
   const update = (patch: Partial<Todo>, debounce = false) => {
     const next = { ...latest.current, ...patch };
     setDraft(next);
+    latest.current = next;
     if (timer.current) window.clearTimeout(timer.current);
     if (debounce) {
       timer.current = window.setTimeout(() => {
@@ -409,6 +523,25 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
     } else {
       timer.current = null;
       void save(next);
+    }
+  };
+
+  /** 顶部完成状态切换：走 `wsSetTodoDone` 同步 Wiki 内联任务、工作空间与关注项。 */
+  const toggleDone = async () => {
+    try {
+      if (timer.current) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+        await api.wsSaveTodo(todoInput(latest.current));
+      }
+      const updated = await api.wsSetTodoDone(todo.id, !draft.done);
+      setDraft(updated);
+      latest.current = updated;
+      onSaved(updated);
+      void refreshAttention().catch(() => {});
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
     }
   };
 
@@ -426,6 +559,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
   const remove = async () => {
     try {
       await api.wsDeleteTodo(todo.id);
+      void refreshAttention().catch(() => {});
       onDeleted();
     } catch (e) {
       setError(errorMessage(e));
@@ -437,7 +571,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
   return (
     <div className="detail-body todo-detail">
       <div className="todo-detail-head">
-        <button className={`check large prio-${draft.priority}${draft.done ? " checked" : ""}`} onClick={() => update({ done: !draft.done })} aria-label="切换完成状态">
+        <button className={`check large prio-${draft.priority}${draft.done ? " checked" : ""}`} onClick={() => void toggleDone()} aria-label="切换完成状态">
           {draft.done && <Check size={14} strokeWidth={3} />}
         </button>
         <input className="todo-title-input" value={draft.title} placeholder="待办标题" onChange={(e) => update({ title: e.target.value }, true)} />
@@ -522,7 +656,24 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
             </div>
           </div>
         )}
-        <div className="prop-row" hidden={draft.refSystem === "wiki"}>
+        {draft.refSystem === "gitlab" && draft.refKey && (
+          <div className="prop-row">
+            <span className="field-name">合并请求</span>
+            <div className="prop-value grow">
+              <span className="linked-issue">
+                <GitPullRequest size={14} className="muted" />
+                <button className="link ellipsis" onClick={() => navigate(gitlabRefTarget(draft.refKey!))}>
+                  {draft.refKey}
+                  {draft.refTitle ? ` · ${draft.refTitle}` : ""}
+                </button>
+                <button className="btn subtle icon" title="取消关联" onClick={() => update({ refSystem: null, refKey: null, refTitle: null })}>
+                  <X size={14} />
+                </button>
+              </span>
+            </div>
+          </div>
+        )}
+        <div className="prop-row" hidden={draft.refSystem === "wiki" || draft.refSystem === "gitlab"}>
           <span className="field-name">关联问题</span>
           <div className="prop-value grow">
             {linked ? (
@@ -575,74 +726,38 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
             value={draft.notes}
             onChange={(notes) => update({ notes, markdownNotes: true }, true)}
             placeholder="支持 Markdown、截图粘贴、[[ 链接文档与 Jira 问题键…"
-            onOpenDoc={(id) => navigate({ page: "notes", docId: id })}
+            onOpenDoc={(id) => {
+              api.wsDoc(id).then(
+                (target) => {
+                  if (target) navigate({ page: target.kind === "page" ? "kb" : "notes", docId: target.id });
+                },
+                () => {},
+              );
+            }}
             onOpenIssue={(key) => navigate({ page: "jira", issueKey: key })}
+            onAttachFiles={async (files) => {
+              try {
+                const added = await uploadWorkspaceFiles(files);
+                if (added.length > 0) {
+                  update({ attachments: [...latest.current.attachments, ...added] });
+                }
+              } catch (err) {
+                setError(errorMessage(err));
+              }
+            }}
+            onDelegateSelection={(text) => setDelegatingSelection(text)}
           />
         ) : (
           <textarea className="todo-notes" rows={8} value={draft.notes} placeholder="补充说明、链接、检查项…" onChange={(e) => update({ notes: e.target.value }, true)} />
         )}
       </div>
 
-      <div className="form-field">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <span>附件 {draft.attachments.length > 0 && <span className="muted small">{draft.attachments.length}</span>}</span>
-          <button type="button" className="btn subtle small-btn" onClick={() => fileInputRef.current?.click()}>
-            <Paperclip size={13} /> 添加附件
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            onChange={async (e) => {
-              const files = Array.from(e.target.files ?? []);
-              e.target.value = "";
-              if (files.length === 0) return;
-              try {
-                const added: FileAttachment[] = [];
-                for (const file of files) {
-                  const buf = await file.arrayBuffer();
-                  const bytes = new Uint8Array(buf);
-                  let bin = "";
-                  for (let i = 0; i < bytes.length; i += 0x8000) {
-                    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-                  }
-                  const meta = await api.wsSaveAsset(btoa(bin), file.type || "application/octet-stream");
-                  added.push({
-                    id: meta.id,
-                    name: file.name,
-                    mime: meta.mime,
-                    size: file.size,
-                    createdAt: meta.createdAt,
-                  });
-                }
-                update({ attachments: [...draft.attachments, ...added] });
-              } catch (err) {
-                setError(errorMessage(err));
-              }
-            }}
-          />
-        </div>
-        {draft.attachments.length > 0 && (
-          <ul className="links">
-            {draft.attachments.map((att) => (
-              <li key={att.id}>
-                <Paperclip size={13} className="muted" />
-                <span className="ellipsis grow">{att.name}</span>
-                <span className="muted small nowrap">{Math.max(1, Math.round(att.size / 1024))} KB</span>
-                <button
-                  type="button"
-                  className="btn subtle icon"
-                  title="移除附件"
-                  onClick={() => update({ attachments: draft.attachments.filter((a) => a.id !== att.id) })}
-                >
-                  <X size={13} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      <WorkspaceAttachments
+        attachments={draft.attachments}
+        onAdd={(added) => update({ attachments: [...latest.current.attachments, ...added] })}
+        onRemove={(id) => update({ attachments: latest.current.attachments.filter((a) => a.id !== id) })}
+        onError={setError}
+      />
 
       {error && <ErrorBox message={error} />}
 
@@ -653,7 +768,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
           <Sparkles size={14} />
           交给 Seevon 执行
         </button>
-        {!linked && isReady("jira") && (
+        {!linked && !draft.refKey && isReady("jira") && (
           <button className="btn" onClick={() => setPromoting(true)}>
             <CircleDot size={14} />
             创建为 Jira 问题
@@ -674,7 +789,7 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
         ) : (
           <button className="btn subtle" onClick={() => setConfirmDelete(true)}>
             <Trash2 size={14} />
-            {linked ? "删除待办" : "删除"}
+            {linked || draft.refSystem === "gitlab" ? "删除待办" : "删除"}
           </button>
         )}
       </div>
@@ -687,6 +802,16 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
             source: { kind: "todo_delegation", refId: todo.id, refTitle: draft.title },
           }}
           onClose={() => setDelegating(false)}
+        />
+      )}
+      {delegatingSelection !== null && (
+        <DelegateTaskDialog
+          seed={{
+            title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || draft.title,
+            objective: delegatingSelection,
+            source: { kind: "todo_delegation", refId: todo.id, refTitle: draft.title },
+          }}
+          onClose={() => setDelegatingSelection(null)}
         />
       )}
       {promoting && (

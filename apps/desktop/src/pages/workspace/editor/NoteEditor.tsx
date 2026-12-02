@@ -25,19 +25,22 @@ import {
   Minus,
   Quote,
   Redo2,
+  Sparkles,
   SquareCode,
   Strikethrough,
   Table,
   Undo2,
 } from "lucide-react";
 import { api, errorMessage } from "../../../api";
-import { assetUrl, systemPath } from "../../../lib/asset";
+import { FILE_DROP_EVENT } from "../../../components/FileDropLayer";
+import { DELEGATE_SELECTION_EVENT } from "../../../components/menuTargets";
+import { assetUrl, systemPath, wsAssetUrl } from "../../../lib/asset";
 import { useSettings } from "../../../state/settings";
 import { ASSET_PREFIX, DOC_PREFIX } from "./convert";
 import { DocLinks } from "./docLinks";
 import { IssueRefs, setIssueLookupEnabled } from "./issueRefs";
 
-const PREFIX = navigator.userAgent.includes("Windows") ? "http://seevon.localhost/" : "seevon://localhost/";
+const IMAGE_PATH_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 interface Props {
   /** 当前文档 id，[[ 链接列表中排除自己 */
@@ -50,6 +53,10 @@ interface Props {
   onCreateTodos?: (lines: string[]) => void;
   /** 选中文字后“创建 Jira 问题” */
   onCreateIssue?: (text: string, insertKey: (key: string) => void) => void;
+  /** 选中文字后“交给 Seevon 执行” */
+  onDelegateSelection?: (text: string) => void;
+  /** 拖入非图片文件时追加到通用附件 */
+  onAttachFiles?: (files: File[]) => void;
   /** ⌘+点击内部链接、问题键时打开 */
   onOpenDoc: (id: string) => void;
   onOpenIssue: (key: string) => void;
@@ -62,6 +69,7 @@ export function NoteEditor(props: Props) {
   const [error, setError] = useState<string | null>(null);
   /** 正在编辑的链接地址（工具栏中的输入框） */
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const emitted = useRef(props.value);
   const timer = useRef<number | null>(null);
   const propsRef = useRef(props);
@@ -70,7 +78,7 @@ export function NoteEditor(props: Props) {
 
   /** 图片显示地址：本地图片和需要认证的系统图片都经由代理。 */
   const displaySrc = (src: string): string => {
-    if (src.startsWith(ASSET_PREFIX)) return `${PREFIX}ws/${encodeURIComponent(src.slice(ASSET_PREFIX.length))}`;
+    if (src.startsWith(ASSET_PREFIX)) return wsAssetUrl(src.slice(ASSET_PREFIX.length));
     for (const service of ["jira", "confluence", "gitlab"] as const) {
       const path = systemPath(src, baseUrl(service));
       if (path && baseUrl(service)) return assetUrl(service, path, sessionVersion);
@@ -116,17 +124,25 @@ export function NoteEditor(props: Props) {
     },
     editorProps: {
       handlePaste: (_view, event) => {
-        const images = Array.from(event.clipboardData?.files ?? []).filter((f) => f.type.startsWith("image/"));
-        if (images.length === 0) return false;
+        const files = Array.from(event.clipboardData?.files ?? []);
+        if (files.length === 0) return false;
+        const images = files.filter((f) => f.type.startsWith("image/"));
+        const others = files.filter((f) => !f.type.startsWith("image/"));
+        if (images.length === 0 && (others.length === 0 || !propsRef.current.onAttachFiles)) return false;
         event.preventDefault();
-        void pasteImages(images);
+        if (images.length > 0) void pasteImages(images);
+        if (others.length > 0) propsRef.current.onAttachFiles?.(others);
         return true;
       },
       handleDrop: (_view, event) => {
-        const images = Array.from((event as DragEvent).dataTransfer?.files ?? []).filter((f) => f.type.startsWith("image/"));
-        if (images.length === 0) return false;
+        const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
+        if (files.length === 0) return false;
+        const images = files.filter((f) => f.type.startsWith("image/"));
+        const others = files.filter((f) => !f.type.startsWith("image/"));
+        if (images.length === 0 && (others.length === 0 || !propsRef.current.onAttachFiles)) return false;
         event.preventDefault();
-        void pasteImages(images);
+        if (images.length > 0) void pasteImages(images);
+        if (others.length > 0) propsRef.current.onAttachFiles?.(others);
         return true;
       },
       handleDOMEvents: {
@@ -198,6 +214,59 @@ export function NoteEditor(props: Props) {
     }
   };
 
+  const dropPaths = async (paths: string[]) => {
+    let nonImageCount = 0;
+    for (const path of paths) {
+      if (!IMAGE_PATH_EXT.test(path)) {
+        nonImageCount++;
+        continue;
+      }
+      try {
+        const dataUrl = await api.localImagePreview(path);
+        const match = dataUrl?.match(/^data:([^;]+);base64,(.+)$/);
+        if (!match) {
+          setError(`无法读取图片（可能超过 10 MB）：${path.split(/[\\/]/).pop() ?? path}`);
+          continue;
+        }
+        const asset = await api.wsSaveAsset(match[2], match[1]);
+        editor?.chain().focus().setImage({ src: `${ASSET_PREFIX}${asset.id}` }).run();
+      } catch (e) {
+        setError(`图片保存失败：${errorMessage(e)}`);
+      }
+    }
+    if (nonImageCount > 0) {
+      setError("非图片文件请点击下方附件区的「添加附件」选择上传");
+    }
+  };
+  const dropPathsRef = useRef(dropPaths);
+  dropPathsRef.current = dropPaths;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onFileDrop = (event: Event) => {
+      const paths = (event as CustomEvent<string[]>).detail;
+      if (Array.isArray(paths) && paths.length > 0) {
+        void dropPathsRef.current(paths);
+      }
+    };
+    const onDelegate = (event: Event) => {
+      const handler = propsRef.current.onDelegateSelection;
+      if (!handler) return;
+      const text = (event as CustomEvent<string>).detail?.trim();
+      if (text) {
+        event.preventDefault();
+        handler(text);
+      }
+    };
+    el.addEventListener(FILE_DROP_EVENT, onFileDrop);
+    el.addEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
+    return () => {
+      el.removeEventListener(FILE_DROP_EVENT, onFileDrop);
+      el.removeEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
+    };
+  }, [editor]);
+
   if (!editor) return null;
 
   const { from, to, empty } = editor.state.selection;
@@ -240,7 +309,7 @@ export function NoteEditor(props: Props) {
   ];
 
   return (
-    <div className="note-editor">
+    <div ref={containerRef} className="note-editor" data-file-drop="插入图片到正文">
       <div className="note-toolbar" onMouseDown={(e) => (e.target as HTMLElement).closest(".tool") && e.preventDefault()}>
         {tools.map((group, i) => (
           <span className="tool-group" key={i}>
@@ -293,6 +362,17 @@ export function NoteEditor(props: Props) {
           </span>
         )}
         <span className="spacer" />
+        {selectedText.trim() && props.onDelegateSelection && (
+          <button
+            type="button"
+            className="btn small-btn"
+            title="将选中内容作为自主任务委托给 Seevon"
+            onClick={() => props.onDelegateSelection!(selectedText.trim())}
+          >
+            <Sparkles size={13} />
+            交给 Seevon 执行
+          </button>
+        )}
         {selectedText.trim() && props.onCreateTodos && (
           <button type="button" className="btn small-btn" title="每行一条待办" onClick={() => props.onCreateTodos!(selectedText.split("\n").map((l) => l.trim()).filter(Boolean))}>
             <CheckSquare size={13} />
@@ -317,7 +397,7 @@ export function NoteEditor(props: Props) {
       <EditorContent editor={editor} className="note-content rich" />
       {error && <div className="wiki-note error">{error}</div>}
       <div className="note-footer muted small">
-        <span className="grow">⌘+点击打开链接和问题 · 输入 [[ 链接文档 · 可粘贴截图</span>
+        <span className="grow">⌘+点击打开链接和问题 · 输入 [[ 链接文档 · 可粘贴或拖入截图</span>
         {props.footer}
       </div>
     </div>

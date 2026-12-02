@@ -1,15 +1,14 @@
 // 工作空间数据的通用辅助：修改后延迟同步、监听数据变化、日期处理。
 import { useEffect, useRef } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { api, WORKSPACE_SYNCED_EVENT } from "../api";
 
-const CHANGED_EVENT = "seevon-workspace-changed";
+export const WORKSPACE_CHANGED_EVENT = "seevon-workspace-changed";
 const SYNC_DELAY_MS = 4000;
 let syncTimer: number | null = null;
 
-/** 本地数据有修改：通知其他界面刷新，并在稍后同步到其他设备（连续修改只同步一次）。 */
+/** 本地数据有修改：通知其他界面与 Today 关注项刷新，并在稍后同步到其他设备（连续修改只同步一次）。 */
 export function workspaceChanged() {
-  window.dispatchEvent(new Event(CHANGED_EVENT));
+  window.dispatchEvent(new Event(WORKSPACE_CHANGED_EVENT));
   if (syncTimer) window.clearTimeout(syncTimer);
   syncTimer = window.setTimeout(() => {
     syncTimer = null;
@@ -23,11 +22,11 @@ export function useWorkspaceRefresh(refresh: () => void) {
   ref.current = refresh;
   useEffect(() => {
     const onChange = () => ref.current();
-    window.addEventListener(CHANGED_EVENT, onChange);
-    const unlisten = listen(WORKSPACE_SYNCED_EVENT, onChange);
+    window.addEventListener(WORKSPACE_CHANGED_EVENT, onChange);
+    const unsubscribe = api.subscribe(WORKSPACE_SYNCED_EVENT, onChange);
     return () => {
-      window.removeEventListener(CHANGED_EVENT, onChange);
-      void unlisten.then((fn) => fn());
+      window.removeEventListener(WORKSPACE_CHANGED_EVENT, onChange);
+      unsubscribe();
     };
   }, []);
 }

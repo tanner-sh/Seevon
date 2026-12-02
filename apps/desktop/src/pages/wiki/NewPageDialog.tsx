@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api, errorMessage, type DocSummary, type WikiTemplate } from "../../api";
 import { ErrorBox, Modal } from "../../components/common";
 import { toast } from "../../components/Toast";
-import { markdownToStorage } from "../workspace/editor/convert";
 
 /** 开始编写新页面所需的信息。 */
 export interface NewPageRequest {
@@ -41,9 +40,11 @@ export function NewPageDialog({ space, parent, onClose, onStart }: { space: stri
       let storage: string | null = null;
       if (source.kind === "kb") {
         const doc = await api.wsDoc(source.id);
-        const converted = markdownToStorage(doc?.content ?? "");
-        if (converted.assets.length > 0) toast("知识库页面中的图片不会带过去，可以在网页上补充");
-        storage = converted.storage;
+        const prepared = await api.wikiPrepareKbStorage(doc?.content ?? "", null);
+        if (prepared.stripped > 0) {
+          toast(`已自动跳过 ${prepared.stripped} 张本地图片（新建保存后可在编辑页拖入补充）`);
+        }
+        storage = prepared.storage;
       }
       onStart({ space, parent, parentTitle, title: title.trim(), template: source.kind === "template" ? source.id : null, storage });
     } catch (e) {

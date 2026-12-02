@@ -946,7 +946,7 @@ html.detail-window body { background: var(--bg); }
 .source-jira { background: var(--info-soft); color: var(--info); }
 .source-gitlab { background: var(--warn-soft); color: var(--warn); }
 .source-worklog { background: var(--info-soft); color: var(--info); }
-.source-todo, .source-daily { background: var(--accent-soft); color: var(--accent); }
+.source-todo { background: var(--accent-soft); color: var(--accent); }
 .source-wiki { background: var(--ok-soft); color: var(--ok); }
 
 .outline { list-style: none; margin: 0; padding: 0; }
@@ -1257,7 +1257,6 @@ html.viewer-window body { background: #17191e; }
 .doc-pane { max-width: 900px; gap: 14px; }
 .doc-header { display: flex; align-items: center; gap: 12px; }
 .doc-title-input { flex: 1; height: auto; padding: 2px 0; border: none; background: transparent; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; box-shadow: none !important; }
-.daily-title { flex: 1; display: flex; align-items: baseline; gap: 10px; }
 .doc-actions { display: flex; align-items: center; gap: 4px; }
 .tags-input { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .tags-input input { width: 120px; height: 24px; padding: 0 4px; border: none; background: transparent; font-size: 12.5px; box-shadow: none !important; }
@@ -1843,8 +1842,8 @@ html.glass .capture { border: none; border-radius: 22px; background: transparent
 .policy-scopes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .policy-scopes li { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid var(--border); }
 .policy-scope-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 550; }
-.profile-form { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr) auto; gap: 8px; }
-@media (max-width: 860px) { .profile-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.profile-form { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.75fr) minmax(0, 0.9fr) minmax(0, 1.2fr) auto; gap: 8px; align-items: center; }
+@media (max-width: 980px) { .profile-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .profile-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px; border-radius: var(--radius); }
 .profile-row:hover { background: var(--hover); }
 

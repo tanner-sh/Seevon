@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, errorMessage, type Branch, type Commit, type CommitDetail, type Comparison, type FileContent, type Project, type TreeEntry } from "../../api";
-import { ArrowLeft, ChevronRight, CornerLeftUp, ExternalLink, FileCode2, Folder, GitBranch, GitCommitHorizontal, GitCompare, GitPullRequest, GitPullRequestCreate, Code2, Package, Search } from "lucide-react";
+import { api, errorMessage, type Branch, type Commit, type CommitDetail, type Comparison, type Pipeline, type PipelineJob, type Project } from "../../api";
+import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, CircleDot, Code2, ExternalLink, GitBranch, GitCommitHorizontal, GitCompare, GitPullRequest, GitPullRequestCreate, LoaderCircle, RefreshCw, Search, Workflow } from "lucide-react";
 import { Avatar, ErrorBox, Skeleton, Spinner } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
-import { useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
-import { formatSize, formatTime } from "../../lib/format";
-import { CodeView } from "./CodeView";
-import { branchMenu, commitMenu, treeEntryMenu } from "./gitlabMenu";
+import { DetailWindowContext, useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
+import { formatTime } from "../../lib/format";
+import { useNav } from "../../state/nav";
+import { CodeBrowser, type CodeLocation } from "./CodeView";
+import { branchMenu, commitMenu } from "./gitlabMenu";
 import { DiffList } from "./DiffView";
+import { formatJobDuration, JOB_FAILURE_LABELS, JOB_STATUS_LABELS, PIPELINE_LABELS } from "./labels";
 import { MergeRequestView } from "./MergeRequestView";
 import { MR_STATES, MrListBody, useMrList } from "./MrList";
 import { NewMergeRequestDialog } from "./NewMergeRequestDialog";
@@ -16,31 +18,73 @@ import { RelatedIssues } from "./RelatedIssues";
 import { toast } from "../../components/Toast";
 import type { MrState } from "../../api";
 
-type Tab = "code" | "mrs" | "commits" | "branches" | "compare";
-
-/** 代码浏览的当前位置。 */
-interface Location {
-  path: string;
-  isFile: boolean;
-}
+type Tab = "code" | "mrs" | "commits" | "pipelines" | "branches" | "compare";
 
 /**
- * `initialRef`：打开时显示的分支（可以是 tree/ 之后的路径，取其中最长的已有分支名）；
+ * `initialRef`：打开时显示的分支（可以是 tree/ 或 blob/ 之后的完整路径，取其中最长的已有分支名）；
+ * `initialPath`：代码路径（可选）；
+ * `initialKind`：深链类型（`blob` | `tree` | `commits`）；
  * `initialCommit`：打开时显示的提交。
  */
-export function ProjectView({ projectId, initialMr, initialRef, initialCommit }: { projectId: number; initialMr?: number; initialRef?: string; initialCommit?: string }) {
+export function ProjectView({
+  projectId,
+  initialMr,
+  initialRef,
+  initialPath,
+  initialKind,
+  gitPath,
+  gitKind,
+  initialCommit,
+}: {
+  projectId: number;
+  initialMr?: number;
+  initialRef?: string;
+  initialPath?: string;
+  initialKind?: "blob" | "tree" | "commits";
+  gitPath?: string;
+  gitKind?: "blob" | "tree" | "commits";
+  initialCommit?: string;
+}) {
+  const detailCtx = useContext(DetailWindowContext);
+  const { current: navCurrent } = useNav();
+  const effectivePath =
+    initialPath ??
+    gitPath ??
+    (detailCtx?.kind === "gitlab-project" && detailCtx.projectId === projectId
+      ? detailCtx.gitPath
+      : navCurrent.page === "gitlab" && navCurrent.projectId === projectId
+        ? navCurrent.gitPath
+        : undefined);
+  const effectiveKind =
+    initialKind ??
+    gitKind ??
+    (detailCtx?.kind === "gitlab-project" && detailCtx.projectId === projectId
+      ? detailCtx.gitKind
+      : navCurrent.page === "gitlab" && navCurrent.projectId === projectId
+        ? navCurrent.gitKind
+        : undefined);
+
   const [project, setProject] = useState<Project | null>(null);
   const windowTarget = { kind: "gitlab-project", projectId } as const;
   useDetailWindowTitle(windowTarget, project ? `${project.pathWithNamespace} · GitLab` : undefined);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [gitRef, setGitRef] = useState<string>("");
-  const [tab, setTab] = useState<Tab>(initialMr ? "mrs" : initialRef || initialCommit ? "commits" : "code");
+  const [tab, setTab] = useState<Tab>(() => {
+    if (initialMr) return "mrs";
+    if (initialCommit || effectiveKind === "commits") return "commits";
+    if (effectiveKind === "blob" || effectiveKind === "tree" || effectivePath) return "code";
+    if (initialRef) return "commits";
+    return "code";
+  });
   /** 提交标签中打开的提交 */
   const [openCommit, setOpenCommit] = useState<string | null>(initialCommit ?? null);
   const [openMr, setOpenMr] = useState<number | null>(initialMr ?? null);
   /** 新建合并请求对话框（值为预选的源分支） */
   const [creating, setCreating] = useState<string | null>(null);
-  const [location, setLocation] = useState<Location>({ path: "", isFile: false });
+  const [location, setLocation] = useState<CodeLocation>(() => ({
+    path: (effectivePath ?? "").replace(/^\/+/, ""),
+    isFile: effectiveKind === "blob",
+  }));
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -50,9 +94,34 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
         if (cancelled) return;
         setProject(p);
         setBranches(b);
-        const wanted = initialRef ? b.filter((x) => initialRef === x.name || initialRef.startsWith(`${x.name}/`)).sort((x, y) => y.name.length - x.name.length)[0] : undefined;
+        const wanted = initialRef
+          ? b
+              .filter((x) => initialRef === x.name || initialRef.startsWith(`${x.name}/`))
+              .sort((x, y) => y.name.length - x.name.length)[0]
+          : undefined;
         if (initialRef && !wanted) toast(`分支 ${initialRef} 已不存在`, true);
-        setGitRef(wanted?.name ?? p.defaultBranch ?? b[0]?.name ?? "");
+        const resolvedBranch = wanted?.name ?? p.defaultBranch ?? b[0]?.name ?? "";
+        const extractedSubPath =
+          effectivePath !== undefined
+            ? effectivePath.replace(/^\/+/, "")
+            : wanted && initialRef && initialRef.length > wanted.name.length
+              ? initialRef.slice(wanted.name.length + 1)
+              : "";
+        setGitRef(resolvedBranch);
+        if (initialMr) {
+          setTab("mrs");
+        } else if (initialCommit) {
+          setTab("commits");
+        } else if (effectiveKind === "commits") {
+          setTab("commits");
+        } else if (effectiveKind === "blob" || effectiveKind === "tree" || extractedSubPath.length > 0) {
+          setLocation({ path: extractedSubPath, isFile: effectiveKind === "blob" });
+          setTab("code");
+        } else if (initialRef) {
+          setTab("commits");
+        } else {
+          setTab("code");
+        }
       })
       .catch((e) => !cancelled && setError(errorMessage(e)));
     return () => {
@@ -77,6 +146,12 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
     setTab("code");
   };
 
+  const switchBranchInTab = (name: string) => {
+    setGitRef(name);
+    setLocation({ path: "", isFile: false });
+    if (tab === "commits") setOpenCommit(null);
+  };
+
   return (
     <div className="detail-body">
       <header className="issue-header">
@@ -95,6 +170,7 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
                 ["code", "代码", Code2],
                 ["mrs", "合并请求", GitPullRequest],
                 ["commits", "提交", GitCommitHorizontal],
+                ["pipelines", "流水线", Workflow],
                 ["branches", `分支 ${branches.length}`, GitBranch],
                 ["compare", "对比", GitCompare],
               ] as const
@@ -120,10 +196,10 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
               新建合并请求
             </button>
           )}
-          {(tab === "code" || tab === "commits") && (
+          {(tab === "code" || tab === "commits" || tab === "pipelines") && (
             <label className="ref-select">
               <GitBranch size={14} />
-              <select value={gitRef} onChange={(e) => openBranch(e.target.value)}>
+              <select value={gitRef} onChange={(e) => switchBranchInTab(e.target.value)}>
                 {branches.map((b) => (
                   <option key={b.name} value={b.name}>
                     {b.name}
@@ -136,7 +212,16 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
       </header>
 
       {!gitRef && <p className="muted">这是一个空仓库。</p>}
-      {tab === "code" && gitRef && <CodeTab projectId={projectId} projectUrl={project.webUrl} gitRef={gitRef} location={location} onLocation={setLocation} />}
+      {tab === "code" && gitRef && (
+        <CodeBrowser
+          projectId={projectId}
+          projectUrl={project.webUrl}
+          gitRef={gitRef}
+          initialLocation={location}
+          location={location}
+          onLocation={setLocation}
+        />
+      )}
       {tab === "mrs" && (openMr ? <MergeRequestView key={openMr} mrRef={{ project: projectId, iid: openMr }} onBack={() => setOpenMr(null)} /> : <ProjectMrsTab projectId={projectId} onOpen={setOpenMr} />)}
       {tab === "commits" &&
         (openCommit ? (
@@ -147,6 +232,7 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
             <CommitsTab projectId={projectId} gitRef={gitRef} onOpen={setOpenCommit} />
           </>
         ))}
+      {tab === "pipelines" && gitRef && <PipelinesTab projectId={projectId} branch={gitRef} />}
       {tab === "branches" && <BranchesTab branches={branches} projectUrl={project.webUrl} onOpen={openBranch} onCreateMr={(name) => setCreating(name)} />}
       {tab === "compare" && <CompareTab projectId={projectId} branches={branches} defaultBranch={project.defaultBranch ?? ""} />}
       {creating !== null && (
@@ -166,86 +252,202 @@ export function ProjectView({ projectId, initialMr, initialRef, initialCommit }:
   );
 }
 
-function Breadcrumb({ path, onPath, root }: { path: string; onPath: (p: string) => void; root: string }) {
-  const parts = path ? path.split("/") : [];
+function pipelineStatusIcon(status: string, size = 15) {
+  if (status === "success") return <CheckCircle2 size={size} style={{ color: "var(--ok)", flexShrink: 0 }} />;
+  if (status === "failed") return <CircleAlert size={size} style={{ color: "var(--error)", flexShrink: 0 }} />;
+  if (status === "running" || status === "pending" || status === "preparing" || status === "waiting_for_resource") {
+    return <LoaderCircle size={size} className={status === "running" ? "spin" : undefined} style={{ color: "var(--info)", flexShrink: 0 }} />;
+  }
+  return <CircleDot size={size} className="muted" style={{ flexShrink: 0 }} />;
+}
+
+/** 展开查看某条流水线的各 Stage / Job 状态、耗时、失败原因与外部打开按钮（项目页与 MR 页共用）。 */
+export function PipelineJobsPanel({ projectId, pipelineId }: { projectId: number; pipelineId: number }) {
+  const [jobs, setJobs] = useState<PipelineJob[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setJobs(await api.glPipelineJobs(projectId, pipelineId));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId, pipelineId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const stages = useMemo(() => {
+    const groups: { stage: string; items: PipelineJob[] }[] = [];
+    const byStage = new Map<string, PipelineJob[]>();
+    for (const job of jobs ?? []) {
+      const stageName = job.stage || "default";
+      let bucket = byStage.get(stageName);
+      if (!bucket) {
+        bucket = [];
+        byStage.set(stageName, bucket);
+        groups.push({ stage: stageName, items: bucket });
+      }
+      bucket.push(job);
+    }
+    return groups;
+  }, [jobs]);
+
+  if (error) return <ErrorBox message={error} onRetry={() => void load()} />;
+  if (!jobs && loading) return <Spinner />;
+  if (jobs && jobs.length === 0) return <p className="muted small" style={{ padding: "4px 8px" }}>该流水线暂无 Job 明细。</p>;
+
   return (
-    <nav className="breadcrumb">
-      <button className="link" onClick={() => onPath("")}>
-        {root}
-      </button>
-      {parts.map((part, i) => (
-        <span key={i} className="breadcrumb">
-          <ChevronRight size={13} className="sep" />
-          {i === parts.length - 1 ? <strong>{part}</strong> : <button className="link" onClick={() => onPath(parts.slice(0, i + 1).join("/"))}>{part}</button>}
-        </span>
+    <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "6px 8px 4px" }}>
+      {stages.map(({ stage, items }) => (
+        <div key={stage} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <div className="muted small" style={{ fontWeight: 600 }}>
+            阶段：{stage}（{items.length}）
+          </div>
+          <ul className="links" style={{ gap: 4 }}>
+            {items.map((job) => {
+              const dur = formatJobDuration(job.duration);
+              const failReason = job.failureReason
+                ? JOB_FAILURE_LABELS[job.failureReason] ?? job.failureReason
+                : null;
+              return (
+                <li key={job.id} style={{ padding: "6px 10px" }}>
+                  {pipelineStatusIcon(job.status, 14)}
+                  <strong className="ellipsis">{job.name}</strong>
+                  <span className="muted small nowrap">{JOB_STATUS_LABELS[job.status] ?? job.status}</span>
+                  {failReason && <span className="due-chip overdue">{failReason}</span>}
+                  <span className="spacer" />
+                  {dur && <span className="muted small nowrap">{dur}</span>}
+                  {job.finishedAt && <span className="muted small nowrap">{formatTime(job.finishedAt)}</span>}
+                  {job.webUrl && (
+                    <button
+                      type="button"
+                      className="btn subtle icon small-icon"
+                      title="在浏览器中打开 Job 日志"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openUrl(job.webUrl!);
+                      }}
+                    >
+                      <ExternalLink size={13} />
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       ))}
-    </nav>
+    </div>
   );
 }
 
-/** 代码浏览：`path` 为目录时列出内容，为文件时显示文件。 */
-function CodeTab({ projectId, projectUrl, gitRef, location, onLocation }: { projectId: number; projectUrl: string; gitRef: string; location: Location; onLocation: (l: Location) => void }) {
-  const { path, isFile } = location;
-  const menus = useMenus();
-  const [entries, setEntries] = useState<TreeEntry[] | null>(null);
-  const [file, setFile] = useState<FileContent | null>(null);
+function PipelinesTab({ projectId, branch }: { projectId: number; branch: string }) {
+  const [scope, setScope] = useState<"branch" | "all">("branch");
+  const [pipelines, setPipelines] = useState<Pipeline[] | null>(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+
+  const refName = scope === "branch" ? branch : null;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await api.glPipelines(projectId, refName, 20);
+      setPipelines(list);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId, refName]);
 
   useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    setEntries(null);
-    setFile(null);
-    const request = isFile ? api.glFile(projectId, gitRef, path).then((f) => !cancelled && setFile(f)) : api.glTree(projectId, gitRef, path).then((t) => !cancelled && setEntries(t));
-    request.catch((e) => !cancelled && setError(errorMessage(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, gitRef, path, isFile]);
-
-  const go = (target: string, targetIsFile: boolean) => onLocation({ path: target, isFile: targetIsFile });
+    setPipelines(null);
+    setExpandedId(null);
+    void load();
+  }, [load]);
 
   return (
     <section className="block">
-      <Breadcrumb path={path} root={gitRef} onPath={(p) => go(p, false)} />
-      {error && <ErrorBox message={error} />}
-      {!error && !isFile && !entries && <Spinner />}
-      {entries && (
-        <ul className="tree">
-          {path && (
-            <li>
-              <button className="tree-item" onClick={() => go(path.split("/").slice(0, -1).join("/"), false)}>
-                <CornerLeftUp size={15} />..
-              </button>
-            </li>
-          )}
-          {entries.map((e) => (
-            <li key={e.path}>
-              <button
-                className={`tree-item${menus.target === e.path ? " menu-target" : ""}`}
-                onClick={() => e.kind !== "commit" && go(e.path, e.kind === "blob")}
-                onContextMenu={(ev) => menus.open(ev, treeEntryMenu(e, projectUrl, gitRef, () => go(e.path, e.kind === "blob")), e.path)}
-                disabled={e.kind === "commit"}
-              >
-                {e.kind === "tree" ? <Folder size={15} className="dir-icon" fill="currentColor" fillOpacity={0.15} /> : e.kind === "commit" ? <Package size={15} /> : <FileCode2 size={15} />}
-                <span className={e.kind === "tree" ? "dir" : ""}>{e.name}</span>
-              </button>
-            </li>
-          ))}
-          {entries.length === 0 && <li className="muted list-empty">空目录</li>}
+      <div className="compare-bar">
+        <div className="segmented small-seg">
+          <button className={scope === "branch" ? "active" : ""} onClick={() => setScope("branch")}>
+            当前分支（{branch}）
+          </button>
+          <button className={scope === "all" ? "active" : ""} onClick={() => setScope("all")}>
+            全部分支
+          </button>
+        </div>
+        <span className="spacer" />
+        <button className="btn subtle icon" onClick={() => void load()} disabled={loading} title="刷新流水线">
+          <RefreshCw size={14} className={loading ? "spin" : ""} />
+        </button>
+      </div>
+      {error && <ErrorBox message={error} onRetry={() => void load()} />}
+      {!pipelines && !error && <Spinner />}
+      {pipelines && pipelines.length === 0 && (
+        <p className="muted">{scope === "branch" ? `分支 ${branch} 暂无流水线记录` : "暂无流水线记录"}</p>
+      )}
+      {pipelines && pipelines.length > 0 && (
+        <ul className="code-refs">
+          {pipelines.map((p) => {
+            const expanded = expandedId === p.id;
+            const ref = p.ref ?? p.refName ?? "";
+            const at = p.updatedAt || p.createdAt;
+            return (
+              <li key={p.id} className="code-ref">
+                <div
+                  className="code-ref-main clickable"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setExpandedId(expanded ? null : p.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setExpandedId(expanded ? null : p.id);
+                    }
+                  }}
+                >
+                  {expanded ? <ChevronDown size={14} className="muted" /> : <ChevronRight size={14} className="muted" />}
+                  {pipelineStatusIcon(p.status, 15)}
+                  <strong>#{p.id}</strong>
+                  <span>{PIPELINE_LABELS[p.status] ?? p.status}</span>
+                  {ref && <code className="muted small">{ref}</code>}
+                  {p.sha && <code className="muted small">{p.sha.slice(0, 8)}</code>}
+                  {p.source && <span className="muted small">· {p.source}</span>}
+                  <span className="spacer" />
+                  {at && <span className="muted small nowrap">{formatTime(at)}</span>}
+                  {p.webUrl && (
+                    <button
+                      type="button"
+                      className="btn subtle icon small-icon"
+                      title="在浏览器中打开流水线"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openUrl(p.webUrl!);
+                      }}
+                    >
+                      <ExternalLink size={13} />
+                    </button>
+                  )}
+                </div>
+                {expanded && <PipelineJobsPanel projectId={projectId} pipelineId={p.id} />}
+              </li>
+            );
+          })}
         </ul>
       )}
-      {isFile && !file && !error && <Spinner />}
-      {file && <FileBody file={file} />}
     </section>
   );
-}
-
-function FileBody({ file }: { file: FileContent }) {
-  if (file.tooLarge) return <p className="muted">文件过大（{formatSize(file.size)}），请在浏览器中查看。</p>;
-  if (file.imageDataUrl) return <img className="file-image" src={file.imageDataUrl} alt={file.path} />;
-  if (file.binary || file.text === null) return <p className="muted">二进制文件（{formatSize(file.size)}），无法预览。</p>;
-  return <CodeView code={file.text} path={file.path} />;
 }
 
 function CommitsTab({ projectId, gitRef, onOpen }: { projectId: number; gitRef: string; onOpen: (sha: string) => void }) {

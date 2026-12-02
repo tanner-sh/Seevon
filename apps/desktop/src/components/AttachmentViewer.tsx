@@ -102,13 +102,30 @@ function kindOf(a: Attachment): Kind {
  * 附件预览：图片、PDF、音视频直接显示；表格、Word、文本由后端转换后显示。
  * ← → 切换附件，Esc 关闭。
  */
-export function AttachmentViewer({ attachments, index: initial, onClose, onOpenExternal, service = "jira" }: { attachments: Attachment[]; index: number; onClose: () => void; onOpenExternal: (a: Attachment) => void; service?: Service }) {
+export function AttachmentViewer({
+  attachments,
+  index: initial,
+  onClose,
+  onOpenExternal,
+  service = "jira",
+  onIndexChange,
+}: {
+  attachments: Attachment[];
+  index: number;
+  onClose: () => void;
+  onOpenExternal: (a: Attachment) => void;
+  service?: Service;
+  onIndexChange?: (index: number) => void;
+}) {
   const [index, setIndex] = useState(initial);
   const { sessionVersion } = useSettings();
   const a = attachments[index];
   const count = attachments.length;
   const go = (step: number) => setIndex((i) => (i + step + count) % count);
   const dialog = useViewerKeys(onClose, count > 1 ? go : undefined);
+  useEffect(() => {
+    onIndexChange?.(index);
+  }, [index, onIndexChange]);
   if (!a) return null;
 
   const isImage = kindOf(a) === "image";
@@ -226,6 +243,34 @@ function ConvertedPreview({ attachment: a, service, html, onOpenExternal }: { at
         </div>
       </div>
     );
+  return <AttachmentPreviewView preview={preview} html={html} onOpenExternal={onOpenExternal} />;
+}
+
+/** 渲染已解析的 `AttachmentPreview`（供远端附件预览与本地工作空间附件预览复用）。 */
+export function AttachmentPreviewView({
+  preview,
+  html = false,
+  onOpenExternal,
+}: {
+  preview: AttachmentPreview;
+  html?: boolean;
+  onOpenExternal?: () => void;
+}) {
+  if (preview.kind === "unsupported") {
+    return (
+      <div className="image-viewer-stage">
+        <div className="viewer-unsupported">
+          <p>{preview.reason}</p>
+          {onOpenExternal && (
+            <button className="btn primary" onClick={onOpenExternal}>
+              <ExternalLink size={14} />
+              用系统应用打开
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
   if (preview.kind === "text" && html) return <HtmlPreview html={preview.text} />;
   if (preview.kind === "text") return <TextPreview text={preview.text} truncated={preview.truncated} encoding={preview.encoding} />;
   if (preview.kind === "archive") return <ArchivePreview entries={preview.entries} truncated={preview.truncated} />;

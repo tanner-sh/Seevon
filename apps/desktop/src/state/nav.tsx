@@ -52,14 +52,13 @@ export interface NavTarget {
   projectPath?: string;
   mrIid?: number;
   gitRef?: string;
+  gitPath?: string;
+  gitKind?: "blob" | "tree" | "commits";
   commitSha?: string;
-  tool?: string;
-  toolTab?: string;
-  toolQuery?: string;
   searchQuery?: string;
   searchScope?: string;
   jiraTab?: "issues" | "activity" | "stats";
-  wikiTab?: "browse" | "weekly";
+  wikiTab?: "browse" | "weekly" | "activity";
 }
 
 interface NavContextValue {

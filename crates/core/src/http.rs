@@ -185,18 +185,32 @@ pub fn merge_set_cookies(header: &str, response: &Response) -> Option<String> {
     let mut cookies: Vec<(String, String)> = header
         .split(';')
         .filter_map(|pair| pair.trim().split_once('='))
-        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .filter(|(k, _)| !k.is_empty())
         .collect();
     let mut changed = false;
-    for value in response.headers().get_all(reqwest::header::SET_COOKIE) {
-        let Some((name, value)) = value
-            .to_str()
-            .ok()
-            .and_then(|v| v.split(';').next())
-            .and_then(|p| p.trim().split_once('='))
-        else {
+    for raw_header in response.headers().get_all(reqwest::header::SET_COOKIE) {
+        let Ok(raw) = raw_header.to_str() else {
             continue;
         };
+        let mut segments = raw.split(';');
+        let Some((raw_name, raw_val)) = segments.next().and_then(|p| p.trim().split_once('=')) else {
+            continue;
+        };
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let value = raw_val.trim();
+        let should_clear = is_cookie_cleared(value, segments);
+        if should_clear {
+            let before = cookies.len();
+            cookies.retain(|(k, _)| k != name);
+            if cookies.len() != before {
+                changed = true;
+            }
+            continue;
+        }
         match cookies.iter_mut().find(|(k, _)| k == name) {
             Some((_, old)) if old == value => {}
             Some((_, old)) => {
@@ -210,6 +224,41 @@ pub fn merge_set_cookies(header: &str, response: &Response) -> Option<String> {
         }
     }
     changed.then(|| cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+}
+
+fn is_cookie_cleared<'a>(value: &str, attrs: impl Iterator<Item = &'a str>) -> bool {
+    if value.is_empty() || value == "\"\"" {
+        return true;
+    }
+    for attr in attrs {
+        let Some((k, v)) = attr.trim().split_once('=') else {
+            continue;
+        };
+        let k = k.trim();
+        let v = v.trim().trim_matches('"');
+        if k.eq_ignore_ascii_case("max-age") {
+            if v.starts_with('-') || v.parse::<i64>().is_ok_and(|age| age <= 0) {
+                return true;
+            }
+        } else if k.eq_ignore_ascii_case("expires") && is_expired_cookie_date(v) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_expired_cookie_date(raw: &str) -> bool {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc2822(s).ok();
+    let parsed = parse(raw).or_else(|| {
+        let mut parts: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
+        if parts.len() >= 2 && parts[1].contains('-') {
+            parts[1] = parts[1].replace('-', " ");
+            parse(&parts.join(" "))
+        } else {
+            None
+        }
+    });
+    parsed.is_some_and(|dt| dt.with_timezone(&chrono::Utc) <= chrono::Utc::now())
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -276,5 +325,35 @@ mod tests {
         assert_eq!(merged.as_deref(), Some("JSESSIONID=new; token=a; extra=1"));
         assert_eq!(merge_set_cookies(header, &response(&["token=a; Path=/"])), None);
         assert_eq!(merge_set_cookies(header, &response(&[])), None);
+    }
+
+    #[test]
+    fn removes_cleared_or_expired_cookies() {
+        let header = "JSESSIONID=old; remember=xyz; sso=active";
+        // Max-Age=0、负数 Max-Age、空值清除均应移除键，不保留 `name=`
+        let merged = merge_set_cookies(
+            header,
+            &response(&[
+                "JSESSIONID=deleted; Path=/; Max-Age=0; HttpOnly",
+                "remember=xyz; Path=/; Max-Age=-3600",
+            ]),
+        );
+        assert_eq!(merged.as_deref(), Some("sso=active"));
+
+        let cleared_empty = merge_set_cookies(
+            header,
+            &response(&[
+                "JSESSIONID=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+                "remember=; Path=/",
+                "sso=deleted; Expires=Thu, 01-Jan-1970 00:00:01 GMT",
+            ]),
+        );
+        assert_eq!(cleared_empty.as_deref(), Some(""));
+
+        // 清除本不存在的键时不触发无意义更新
+        assert_eq!(
+            merge_set_cookies("token=a", &response(&["nonexistent=; Max-Age=0"])),
+            None
+        );
     }
 }

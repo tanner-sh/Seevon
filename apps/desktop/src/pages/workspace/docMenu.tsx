@@ -1,4 +1,4 @@
-// 文档（笔记、日记、知识库页面）右键菜单的共用部分。
+// 文档（笔记、知识库页面）右键菜单的共用部分。
 import { Copy, Pin, PinOff, Trash2 } from "lucide-react";
 import { api, type Doc, type DocInput, type DocSummary } from "../../api";
 import type { MenuEntry } from "../../components/ContextMenu";
@@ -20,6 +20,7 @@ export function docInput(doc: Doc, patch: Partial<Doc> = {}): DocInput {
     sourceSystem: next.sourceSystem,
     sourceKey: next.sourceKey,
     sourceUrl: next.sourceUrl,
+    attachments: next.attachments,
   };
 }
 

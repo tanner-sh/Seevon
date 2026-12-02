@@ -12,8 +12,8 @@ export function backlinkTarget(link: Pick<Backlink, "itemType" | "id" | "kind">)
   return { page: link.kind === "page" ? "kb" : "notes", docId: link.id };
 }
 
-const ICONS = { todo: CheckSquare, note: NotepadText, daily: NotepadText, page: BookOpen, task: Sparkles } as const;
-const KIND_LABEL = { todo: "待办", note: "笔记", daily: "笔记", page: "知识库", task: "自主任务" } as const;
+const ICONS = { todo: CheckSquare, note: NotepadText, page: BookOpen, task: Sparkles } as const;
+const KIND_LABEL = { todo: "待办", note: "笔记", page: "知识库", task: "自主任务" } as const;
 
 export function Backlinks(props: {
   system: string;

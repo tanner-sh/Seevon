@@ -6,11 +6,10 @@ publish.workspace = true
 
 [dependencies]
 chrono.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 seevon-core.workspace = true
 seevon-document.workspace = true
 seevon-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-similar.workspace = true
 uuid.workspace = true

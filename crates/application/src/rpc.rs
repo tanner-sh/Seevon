@@ -26,8 +26,11 @@ use seevon_workspace::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::context::{ATTENTION_EVENT, AppContext, TASKS_EVENT, WORKSPACE_SYNCED_EVENT};
-use crate::policy::{CallerInfo, RiskLevel, enforce_and_audit};
+use crate::context::{
+    ATTENTION_EVENT, AppContext, JIRA_ISSUE_CHANGED_EVENT, SETTINGS_CHANGED_EVENT, TASKS_EVENT,
+    WORKSPACE_SYNCED_EVENT,
+};
+use crate::policy::{CallerInfo, Channel, RiskLevel, enforce_and_audit, record_denied_audit};
 use crate::{
     activity, attention, code_refs, gitlab_ops, jira_ops, search, settings_ops, weekly, wiki_ops,
     worklog, workspace_ops,
@@ -101,6 +104,30 @@ fn opt_u64(params: &Value, key: &str) -> Option<u64> {
 
 fn opt_bool(params: &Value, key: &str, default: bool) -> bool {
     params.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn is_commit_dry_run(params: &Value) -> bool {
+    match params.get("dryRun") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => false,
+    }
+}
+
+fn target_page_id_param(params: &Value) -> Option<String> {
+    opt_str(params, "pageId")
+        .or_else(|| opt_str(params, "page"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn apply_jira_fields_markdown(mut fields: Value, markdown: bool) -> Value {
+    if markdown
+        && let Some(desc) = fields.get("description").and_then(Value::as_str).map(str::to_string)
+    {
+        fields["description"] = Value::String(seevon_document::markdown_to_jira_markup(&desc));
+    }
+    fields
 }
 
 fn parse_field<T: serde::de::DeserializeOwned>(params: &Value, key: &str) -> Result<T> {
@@ -184,6 +211,16 @@ async fn dispatch_inner(
             let limit = opt_u64(&params, "limit").unwrap_or(50) as usize;
             out(ctx.run_ws(move |ws| ws.list_audit_logs(limit)).await?)
         }
+        "audit_record_denied" => {
+            let action = req_str(&params, "action")?;
+            let resource = opt_str(&params, "resource").unwrap_or_default();
+            let risk_level = opt_str(&params, "riskLevel")
+                .unwrap_or_else(|| RiskLevel::PrivilegedAdmin.label().into());
+            let detail = opt_str(&params, "detail").unwrap_or_default();
+            let error = opt_str(&params, "error").unwrap_or_default();
+            record_denied_audit(ctx, caller, &action, &resource, &risk_level, &detail, &error);
+            out(json!({ "recorded": caller.channel != Channel::Desktop }))
+        }
 
         // ==================== 全局感知（Today / Search / Worklog / Activity） ====================
         "today_attention" => {
@@ -223,12 +260,10 @@ async fn dispatch_inner(
                 .map(serde_json::from_value)
                 .transpose()?;
             guard(RiskLevel::WorkspaceWrite, "activity", "标记动态已读")?;
-            let feed = activity::mark_activity_read(ctx, ids).await?;
-            ctx.emit_empty(ATTENTION_EVENT);
-            out(feed)
+            out(activity::mark_activity_read(ctx, ids).await?)
         }
 
-        // ==================== 工作空间（待办、笔记、日记、知识库、同步） ====================
+        // ==================== 工作空间（待办、笔记、知识库、同步、备份恢复） ====================
         "ws_todos" => {
             guard(RiskLevel::ReadOnly, "todos", "")?;
             out(ctx.run_ws(|ws| ws.todos()).await?)
@@ -275,7 +310,6 @@ async fn dispatch_inner(
                 guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), action_desc)?;
             }
             let updated = workspace_ops::set_todo_done_with_loaded(ctx, &id, existing, done).await?;
-            ctx.emit_empty(ATTENTION_EVENT);
             out(updated)
         }
         "ws_move_todo" => {
@@ -299,6 +333,7 @@ async fn dispatch_inner(
             guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), "恢复已删待办")?;
             let restored = ctx.run_ws(move |ws| ws.restore_todo(&id)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+            ctx.emit_empty(ATTENTION_EVENT);
             out(restored)
         }
         "ws_deleted_todos" => {
@@ -325,16 +360,6 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "docs", "")?;
             let id = req_str(&params, "id")?;
             out(ctx.run_ws(move |ws| ws.doc(&id).map(|d| d.filter(|d| !d.deleted))).await?)
-        }
-        "ws_daily" => {
-            guard(RiskLevel::ReadOnly, "daily", "")?;
-            let day = opt_str(&params, "day")
-                .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-            out(ctx.run_ws(move |ws| ws.daily(&day)).await?)
-        }
-        "ws_daily_days" => {
-            guard(RiskLevel::ReadOnly, "daily", "")?;
-            out(ctx.run_ws(|ws| ws.daily_days()).await?)
         }
         "ws_save_doc" => {
             let input: DocInput = parse_field(&params, "input")?;
@@ -399,6 +424,12 @@ async fn dispatch_inner(
             let limit = opt_u64(&params, "limit").unwrap_or(30) as usize;
             out(ctx.run_ws(move |ws| ws.search(&query, limit)).await?)
         }
+        "ws_save_asset" => {
+            let data = req_str(&params, "data")?;
+            let mime = req_str(&params, "mime")?;
+            guard(RiskLevel::WorkspaceWrite, "asset:new", &format!("保存本地资源 ({mime})"))?;
+            out(workspace_ops::save_asset_base64(ctx, &data, mime).await?)
+        }
         "ws_preview_asset" => {
             guard(RiskLevel::ReadOnly, "asset", "")?;
             let id = req_str(&params, "id")?;
@@ -409,9 +440,31 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "workspace", "")?;
             out(workspace_ops::workspace_settings(ctx, None))
         }
+        "ws_save_settings" => {
+            let sync_dir = req_str(&params, "syncDir")?;
+            let jira_todos = opt_bool(&params, "jiraTodos", ctx.config().workspace.jira_todos);
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "workspace:settings",
+                &format!("更新工作空间设置 (jiraTodos={jira_todos})"),
+            )?;
+            let updated = workspace_ops::save_workspace_settings(ctx, &sync_dir, jira_todos, None).await?;
+            ctx.emit_empty(SETTINGS_CHANGED_EVENT);
+            out(updated)
+        }
         "ws_sync" => {
             guard(RiskLevel::WorkspaceWrite, "workspace:sync", "触发 Seevon/v1 同步")?;
             out(workspace_ops::sync_now(ctx).await?)
+        }
+        "ws_backup" => {
+            let path = req_str(&params, "path")?;
+            guard(RiskLevel::PrivilegedAdmin, "workspace:backup", &format!("备份工作空间至 {path}"))?;
+            out(workspace_ops::backup_workspace(ctx, std::path::PathBuf::from(path)).await?)
+        }
+        "ws_restore" => {
+            let path = req_str(&params, "path")?;
+            guard(RiskLevel::PrivilegedAdmin, "workspace:restore", &format!("从 {path} 恢复工作空间"))?;
+            out(workspace_ops::restore_workspace(ctx, std::path::PathBuf::from(path)).await?)
         }
         "kb_clip_jira" => {
             let key = req_str(&params, "key")?;
@@ -492,8 +545,18 @@ async fn dispatch_inner(
         "jira_transition" => {
             let key = req_str(&params, "key")?;
             let transition_id = req_str(&params, "transitionId")?;
-            let fields = params.get("fields").cloned().unwrap_or_else(|| json!({}));
-            let comment = opt_str(&params, "comment");
+            let markdown = opt_bool(&params, "markdown", false);
+            let fields = apply_jira_fields_markdown(
+                params.get("fields").cloned().unwrap_or_else(|| json!({})),
+                markdown,
+            );
+            let comment = opt_str(&params, "comment").map(|c| {
+                if markdown && !c.trim().is_empty() {
+                    seevon_document::markdown_to_jira_markup(&c)
+                } else {
+                    c
+                }
+            });
             let visibility: Option<CommentVisibility> = params
                 .get("visibility")
                 .filter(|v| !v.is_null())
@@ -501,11 +564,26 @@ async fn dispatch_inner(
                 .map(serde_json::from_value)
                 .transpose()?;
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("流转状态 -> {transition_id}"))?;
-            out(jira_ops::transition_issue(ctx, &key, &transition_id, fields, comment.as_deref(), visibility.as_ref()).await?)
+            let issue = jira_ops::transition_issue(
+                ctx,
+                &key,
+                &transition_id,
+                fields,
+                comment.as_deref(),
+                visibility.as_ref(),
+            )
+            .await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(issue)
         }
         "jira_add_comment" => {
             let key = req_str(&params, "key")?;
-            let body = req_str(&params, "body")?;
+            let raw_body = req_str(&params, "body")?;
+            let body = if opt_bool(&params, "markdown", false) {
+                seevon_document::markdown_to_jira_markup(&raw_body)
+            } else {
+                raw_body
+            };
             let visibility: Option<CommentVisibility> = params
                 .get("visibility")
                 .filter(|v| !v.is_null())
@@ -514,12 +592,19 @@ async fn dispatch_inner(
                 .transpose()?;
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, "添加 Jira 评论")?;
             let c = ctx.jira()?.add_comment(&key, &body, visibility.as_ref()).await?;
-            out(jira_ops::mark_comment_mine(ctx, c).await)
+            let marked = jira_ops::mark_comment_mine(ctx, c).await;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(marked)
         }
         "jira_update_comment" => {
             let key = req_str(&params, "key")?;
             let id = req_str(&params, "id")?;
-            let body = req_str(&params, "body")?;
+            let raw_body = req_str(&params, "body")?;
+            let body = if opt_bool(&params, "markdown", false) {
+                seevon_document::markdown_to_jira_markup(&raw_body)
+            } else {
+                raw_body
+            };
             let visibility: Option<CommentVisibility> = params
                 .get("visibility")
                 .filter(|v| !v.is_null())
@@ -528,13 +613,16 @@ async fn dispatch_inner(
                 .transpose()?;
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("修改评论 {id}"))?;
             let c = ctx.jira()?.update_comment(&key, &id, &body, visibility.as_ref()).await?;
-            out(jira_ops::mark_comment_mine(ctx, c).await)
+            let marked = jira_ops::mark_comment_mine(ctx, c).await;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(marked)
         }
         "jira_delete_comment" => {
             let key = req_str(&params, "key")?;
             let id = req_str(&params, "id")?;
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("删除评论 {id}"))?;
             ctx.jira()?.delete_comment(&key, &id).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
             out(Value::Null)
         }
         "jira_assign" => {
@@ -543,7 +631,9 @@ async fn dispatch_inner(
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("分配经办人 {:?}", assignee))?;
             let jira = ctx.jira()?;
             jira.assign(&key, assignee.as_deref()).await?;
-            out(jira_ops::load_issue(ctx, &jira, &key).await?)
+            let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(issue)
         }
         "jira_priorities" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -555,7 +645,9 @@ async fn dispatch_inner(
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("设置优先级 {priority_id}"))?;
             let jira = ctx.jira()?;
             jira.update_issue(&key, json!({ "priority": { "id": priority_id } })).await?;
-            out(jira_ops::load_issue(ctx, &jira, &key).await?)
+            let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(issue)
         }
         "jira_create_projects" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -573,7 +665,8 @@ async fn dispatch_inner(
             out(ctx.jira()?.edit_fields(&key).await?)
         }
         "jira_create_issue" => {
-            let fields = params.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
+            let raw_fields = params.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
+            let fields = apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
             let attachments: Vec<String> = params
                 .get("attachments")
                 .filter(|v| !v.is_null())
@@ -586,17 +679,20 @@ async fn dispatch_inner(
         }
         "jira_update_issue" => {
             let key = req_str(&params, "key")?;
-            let fields = params.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
+            let raw_fields = params.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
+            let fields = apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, "更新 Jira 问题字段")?;
             let jira = ctx.jira()?;
             jira.update_issue(&key, fields).await?;
-            out(jira_ops::load_issue(ctx, &jira, &key).await?)
+            let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(issue)
         }
         "jira_link_types" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
             out(ctx.jira()?.link_types().await?)
         }
-        "jira_add_link" => {
+        "jira_add_link" | "jira_link_issues" => {
             let key = req_str(&params, "key")?;
             let type_id = req_str(&params, "typeId")?;
             let other = req_str(&params, "other")?;
@@ -604,15 +700,25 @@ async fn dispatch_inner(
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("关联问题 {other}"))?;
             let jira = ctx.jira()?;
             jira.add_link(&key, &type_id, &other, outward).await?;
-            out(jira_ops::load_issue(ctx, &jira, &key).await?)
+            let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(issue)
         }
-        "jira_delete_link" => {
-            let key = req_str(&params, "key")?;
+        "jira_delete_link" | "jira_delete_issue_link" => {
+            let key = opt_str(&params, "key").filter(|k| !k.trim().is_empty());
             let link_id = req_str(&params, "linkId")?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("删除关联 {link_id}"))?;
+            let resource = key.as_deref().unwrap_or(&link_id);
+            guard(RiskLevel::ExternalWrite(Service::Jira), resource, &format!("删除关联 {link_id}"))?;
             let jira = ctx.jira()?;
             jira.delete_link(&link_id).await?;
-            out(jira_ops::load_issue(ctx, &jira, &key).await?)
+            if let Some(ref k) = key {
+                let issue = jira_ops::load_issue(ctx, &jira, k).await?;
+                ctx.emit(JIRA_ISSUE_CHANGED_EVENT, k);
+                out(issue)
+            } else {
+                ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &link_id);
+                out(Value::Null)
+            }
         }
         "jira_worklogs" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -625,9 +731,15 @@ async fn dispatch_inner(
             let to = req_str(&params, "to")?;
             out(jira_ops::my_worklogs(ctx, &from, &to).await?)
         }
-        "jira_save_worklog" => {
+        "jira_save_worklog" | "jira_add_worklog" | "jira_update_worklog" => {
             let key = req_str(&params, "key")?;
-            let id = opt_str(&params, "id");
+            let id = if method == "jira_update_worklog" {
+                Some(req_str(&params, "id")?)
+            } else if method == "jira_add_worklog" {
+                None
+            } else {
+                opt_str(&params, "id")
+            };
             let input: WorklogInput = parse_field(&params, "input")?;
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("登记/修改工时 {}", input.time_spent))?;
             let jira = ctx.jira()?;
@@ -635,7 +747,9 @@ async fn dispatch_inner(
                 Some(id) => jira.update_worklog(&key, &id, &input).await?,
                 None => jira.add_worklog(&key, &input).await?,
             }
-            out(jira.worklogs(&key).await?)
+            let logs = jira.worklogs(&key).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(logs)
         }
         "jira_delete_worklog" => {
             let key = req_str(&params, "key")?;
@@ -643,7 +757,9 @@ async fn dispatch_inner(
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("删除工时 {id}"))?;
             let jira = ctx.jira()?;
             jira.delete_worklog(&key, &id).await?;
-            out(jira.worklogs(&key).await?)
+            let logs = jira.worklogs(&key).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(logs)
         }
         "jira_history" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -665,7 +781,8 @@ async fn dispatch_inner(
         "jira_stats" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
             let period = opt_str(&params, "period").unwrap_or_else(|| "this-month".into());
-            out(jira_ops::jira_personal_stats(ctx, &period).await?)
+            let include_issues = opt_bool(&params, "includeIssues", false);
+            out(jira_ops::jira_personal_stats(ctx, &period, include_issues).await?)
         }
         "jira_similar_issues" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -712,7 +829,9 @@ async fn dispatch_inner(
             let key = req_str(&params, "key")?;
             let paths: Vec<String> = parse_field(&params, "paths")?;
             guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("上传 {} 个附件", paths.len()))?;
-            out(jira_ops::upload_attachments(ctx, &key, paths, None).await?)
+            let uploaded = jira_ops::upload_attachments(ctx, &key, paths, None).await?;
+            ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
+            out(uploaded)
         }
         "jira_index_status" => {
             guard(RiskLevel::ReadOnly, "jira-index", "")?;
@@ -885,6 +1004,40 @@ async fn dispatch_inner(
             let fragments: Vec<String> = parse_field(&params, "fragments")?;
             out(wiki_ops::wiki_preview_save(ctx, page.as_deref(), &xhtml, &fragments).await?)
         }
+        "wiki_conflict_diff" => {
+            guard(RiskLevel::ReadOnly, "wiki", "")?;
+            let page_id = opt_str(&params, "pageId")
+                .or_else(|| opt_str(&params, "page"))
+                .ok_or_else(|| Error::Other("缺少必填字符串参数：pageId".into()))?;
+            let draft_html = opt_str(&params, "draftHtml")
+                .or_else(|| opt_str(&params, "xhtml"))
+                .ok_or_else(|| Error::Other("缺少必填字符串参数：draftHtml".into()))?;
+            let draft_fragments: Vec<String> = params
+                .get("draftFragments")
+                .or_else(|| params.get("fragments"))
+                .filter(|v| !v.is_null())
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default();
+            out(wiki_ops::wiki_conflict_diff(ctx, &page_id, &draft_html, &draft_fragments).await?)
+        }
+        "wiki_prepare_kb_storage" => {
+            let page_id = target_page_id_param(&params);
+            if let Some(ref pid) = page_id {
+                guard(
+                    RiskLevel::ExternalWrite(Service::Confluence),
+                    pid,
+                    "上传知识库本地图片并准备 Wiki Storage",
+                )?;
+            } else {
+                guard(RiskLevel::ReadOnly, "wiki", "")?;
+            }
+            let markdown = req_str(&params, "markdown")?;
+            let (storage, stripped) =
+                wiki_ops::clean_or_upload_kb_storage(ctx, &markdown, page_id.as_deref()).await?;
+            out(json!({ "storage": storage, "stripped": stripped }))
+        }
         "wiki_save" => {
             let page = req_str(&params, "page")?;
             let id = wiki_ops::resolve_page_id(ctx, &page).await?;
@@ -909,7 +1062,8 @@ async fn dispatch_inner(
             let title = req_str(&params, "title")?;
             let markdown = req_str(&params, "markdown")?;
             guard(RiskLevel::ExternalWrite(Service::Confluence), &format!("space:{space}"), &format!("新建页面《{title}》"))?;
-            let (storage, _assets) = seevon_document::convert::markdown_to_storage(&markdown);
+            let (raw_storage, _) = seevon_document::convert::markdown_to_storage(&markdown);
+            let (storage, _) = seevon_document::strip_ws_asset_placeholders(&raw_storage);
             let id = ctx.confluence()?.create_in(&space, parent.as_deref(), title.trim(), &storage).await?;
             wiki_ops::wake_wiki_index(ctx);
             out(json!({ "id": id, "url": ctx.confluence()?.page_url(&id) }))
@@ -919,13 +1073,21 @@ async fn dispatch_inner(
             let page = req_str(&params, "page")?;
             out(wiki_ops::wiki_agent_prepare_edit(ctx, &page).await?)
         }
+        "wiki_agent_preview_edit" => {
+            guard(RiskLevel::ReadOnly, "wiki", "")?;
+            let edit_token = req_str(&params, "editToken")?;
+            let markdown = opt_str(&params, "markdown")
+                .or_else(|| opt_str(&params, "editableXhtml"))
+                .ok_or_else(|| Error::Other("缺少必填字符串参数：markdown".into()))?;
+            out(wiki_ops::agent_preview_edit(ctx, &edit_token, &markdown).await?)
+        }
         "wiki_agent_commit_edit" => {
+            let dry_run = is_commit_dry_run(&params);
             let edit_token = req_str(&params, "editToken")?;
             let title = opt_str(&params, "title");
             let editable_xhtml = req_str(&params, "editableXhtml")?;
             let minor_edit = opt_bool(&params, "minorEdit", false);
             let message = opt_str(&params, "message").unwrap_or_default();
-            let dry_run = opt_bool(&params, "dryRun", true);
             if dry_run {
                 guard(RiskLevel::ReadOnly, "wiki", "")?;
             } else {
@@ -1021,6 +1183,23 @@ async fn dispatch_inner(
             let from = req_str(&params, "from")?;
             let to = req_str(&params, "to")?;
             out(ctx.gitlab()?.compare(project, &from, &to).await?)
+        }
+        "gl_pipelines" => {
+            guard(RiskLevel::ReadOnly, "gitlab", "")?;
+            let project_id = opt_u64(&params, "projectId")
+                .or_else(|| opt_u64(&params, "project"))
+                .ok_or_else(|| Error::Other("缺少必填整数参数：projectId".into()))?;
+            let ref_name = opt_str(&params, "refName");
+            let per_page = opt_u64(&params, "perPage").unwrap_or(20) as u32;
+            out(ctx.gitlab()?.pipelines(project_id, ref_name.as_deref(), per_page).await?)
+        }
+        "gl_pipeline_jobs" => {
+            guard(RiskLevel::ReadOnly, "gitlab", "")?;
+            let project_id = opt_u64(&params, "projectId")
+                .or_else(|| opt_u64(&params, "project"))
+                .ok_or_else(|| Error::Other("缺少必填整数参数：projectId".into()))?;
+            let pipeline_id = req_u64(&params, "pipelineId")?;
+            out(ctx.gitlab()?.pipeline_jobs(project_id, pipeline_id).await?)
         }
         "gl_merge_requests" => {
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
@@ -1337,112 +1516,527 @@ async fn read_local_file_bounded(path: &std::path::Path, max_bytes: u64) -> Resu
     Ok(bytes)
 }
 
-/// 判断指定 RPC 方法是否为无副作用的只读查询（供本机 IPC 中途断连时决定是否可安全回退重连）。
+/// 所有无条件只读（`RiskLevel::ReadOnly`）的 RPC 方法名清单（与 `dispatch` 100% 严格对齐）。
+pub const READ_ONLY_METHODS: &[&str] = &[
+    // 系统诊断与设置
+    "ping",
+    "doctor",
+    "get_settings",
+    "test_connection",
+    "web_access_status",
+    "mcp_get_settings",
+    "audit_logs",
+    // 全局感知
+    "today_attention",
+    "global_search",
+    "ws_worklog",
+    "jira_activity",
+    "jira_activity_poll",
+    // 工作空间
+    "ws_todos",
+    "ws_todo_get",
+    "ws_deleted_todos",
+    "ws_docs",
+    "ws_full_docs",
+    "ws_doc",
+    "ws_deleted_docs",
+    "ws_tags",
+    "ws_backlinks",
+    "ws_search",
+    "ws_preview_asset",
+    "ws_settings",
+    // 周报中心
+    "weekly_load",
+    "weekly_draft",
+    // Jira 与本机问题库
+    "jira_me",
+    "jira_search",
+    "jira_issue",
+    "jira_issue_context",
+    "jira_transitions",
+    "jira_priorities",
+    "jira_create_projects",
+    "jira_create_fields",
+    "jira_edit_fields",
+    "jira_link_types",
+    "jira_worklogs",
+    "jira_my_worklogs",
+    "jira_history",
+    "jira_find_users",
+    "jira_reminders",
+    "jira_stats",
+    "jira_similar_issues",
+    "jira_preview_attachment",
+    "jira_download_attachment",
+    "jira_index_status",
+    "jira_index_search",
+    "jira_tools_settings",
+    // Confluence / Wiki
+    "wiki_spaces",
+    "wiki_space_roots",
+    "wiki_children",
+    "wiki_page",
+    "wiki_resolve",
+    "wiki_recent",
+    "wiki_versions",
+    "wiki_diff",
+    "wiki_comments",
+    "wiki_search",
+    "wiki_cql",
+    "wiki_issue_pages",
+    "wiki_attachments",
+    "wiki_templates",
+    "wiki_edit",
+    "wiki_preview_save",
+    "wiki_conflict_diff",
+    "wiki_agent_prepare_edit",
+    "wiki_agent_preview_edit",
+    "wiki_index_status",
+    "wiki_tools_settings",
+    // GitLab 代码与合并请求
+    "gl_me",
+    "gl_projects",
+    "gl_project",
+    "gl_branches",
+    "gl_tree",
+    "gl_file",
+    "gl_commits",
+    "gl_commit",
+    "gl_compare",
+    "gl_pipelines",
+    "gl_pipeline_jobs",
+    "gl_merge_requests",
+    "gl_project_merge_requests",
+    "gl_merge_request",
+    "gl_mr_context",
+    "gl_mr_changes",
+    "gl_mr_commits",
+    "gl_mr_discussions",
+    "gl_mr_approvals",
+    // 问题 ↔ 代码关联
+    "issue_code_refs",
+    "code_related_issues",
+    // 智能空间基线
+    "task_list",
+    "task_get",
+    "workflow_templates",
+    "provider_policies",
+    "agent_profiles",
+    "task_approvals",
+    "artifact_list",
+    "object_links_for",
+    // 本地预览
+    "preview_local_file",
+];
+
+/// 判断指定 RPC 方法是否为无条件无副作用的只读查询。
 pub fn is_read_only_method(method: &str) -> bool {
-    matches!(
-        method,
-        "ping"
-            | "doctor"
-            | "get_settings"
-            | "test_connection"
-            | "web_access_status"
-            | "mcp_get_settings"
-            | "audit_logs"
-            | "today_attention"
-            | "global_search"
-            | "ws_worklog"
-            | "jira_activity"
-            | "jira_activity_poll"
-            | "ws_todos"
-            | "ws_todo_get"
-            | "ws_deleted_todos"
-            | "ws_docs"
-            | "ws_full_docs"
-            | "ws_doc"
-            | "ws_daily"
-            | "ws_daily_days"
-            | "ws_deleted_docs"
-            | "ws_tags"
-            | "ws_backlinks"
-            | "ws_search"
-            | "ws_preview_asset"
-            | "ws_get_settings"
-            | "weekly_load"
-            | "weekly_draft"
-            | "jira_cached_search"
-            | "jira_search"
-            | "jira_lookup_issue"
-            | "jira_fields"
-            | "jira_priorities"
-            | "jira_my_worklogs"
-            | "jira_issue"
-            | "jira_issue_context"
-            | "jira_transitions"
-            | "jira_comment_levels"
-            | "jira_me"
-            | "jira_watchers"
-            | "jira_votes"
-            | "jira_favourite_filters"
-            | "jira_similar_issues"
-            | "jira_index_status"
-            | "jira_index_search"
-            | "jira_viewed"
-            | "jira_tools_settings"
-            | "jira_reminders"
-            | "jira_preview_attachment"
-            | "jira_edit_fields"
-            | "jira_cached_create_projects"
-            | "jira_create_projects"
-            | "jira_create_fields"
-            | "jira_search_users"
-            | "jira_suggested_assignees"
-            | "jira_issue_history"
-            | "jira_worklogs"
-            | "jira_my_stats"
-            | "wiki_cached_spaces"
-            | "wiki_spaces"
-            | "wiki_roots"
-            | "wiki_children"
-            | "wiki_page"
-            | "wiki_page_markdown"
-            | "wiki_search"
-            | "wiki_pages_for_issue"
-            | "wiki_recent"
-            | "wiki_resolve_link"
-            | "wiki_versions"
-            | "wiki_version_diff"
-            | "wiki_preview_attachment"
-            | "wiki_index_status"
-            | "wiki_tools_settings"
-            | "ws_wiki_page"
-            | "gl_cached_projects"
-            | "gl_projects"
-            | "gl_project"
-            | "gl_project_by_path"
-            | "gl_merge_requests"
-            | "gl_merge_request"
-            | "gl_mr_changes"
-            | "gl_mr_discussions"
-            | "gl_mr_commits"
-            | "gl_mr_approvals"
-            | "gl_mr_context"
-            | "gl_branches"
-            | "gl_commits"
-            | "gl_commit"
-            | "gl_compare"
-            | "gl_tree"
-            | "gl_file"
-            | "gl_search_code"
-            | "gl_search_users"
-            | "code_for_issue"
-            | "code_related_issues"
-            | "task_list"
-            | "task_get"
-            | "task_templates"
-            | "agent_profiles"
-            | "task_approvals"
-            | "artifact_list"
-            | "object_links_for"
-            | "preview_local_file"
-    )
+    READ_ONLY_METHODS.contains(&method)
+}
+
+/// 结合请求参数判断单次 RPC 调用是否为只读请求（供本机 IPC 中途断连时决定是否可安全回退重连）：
+/// 除 `is_read_only_method` 外，还将 `wiki_agent_commit_edit`（`dryRun: true`）与 `wiki_prepare_kb_storage`（无 `pageId`）识别为只读。
+pub fn is_read_only_request(method: &str, params: &Value) -> bool {
+    if is_read_only_method(method) {
+        return true;
+    }
+    match method {
+        "wiki_agent_commit_edit" => is_commit_dry_run(params),
+        "wiki_prepare_kb_storage" => target_page_id_param(params).is_none(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{
+        ACTIVITY_CHANGED_EVENT, EventSink, JIRA_ISSUE_CHANGED_EVENT, NoopEventSink,
+        SETTINGS_CHANGED_EVENT,
+    };
+    use seevon_core::AppPaths;
+    use seevon_core::secrets::{Secret, Store};
+    use std::collections::{BTreeMap, HashSet};
+    use std::sync::Mutex as StdMutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct RecordingSink(StdMutex<Vec<(String, Value)>>);
+    impl EventSink for RecordingSink {
+        fn emit(&self, event: &str, payload: Value) {
+            self.0.lock().unwrap().push((event.to_string(), payload));
+        }
+    }
+
+    /// 从 `dispatch_inner` 的 `match method { ... }` 源码中提取全部方法分支与其代码块，杜绝人工维护白名单漏项。
+    fn extract_dispatch_method_arms() -> BTreeMap<String, String> {
+        let src = include_str!("rpc.rs");
+        let fn_start = src.find("async fn dispatch_inner(").expect("dispatch_inner exists");
+        let match_start = src[fn_start..].find("match method {").expect("match method exists") + fn_start;
+        let match_end = src[match_start..]
+            .find("other => Err(Error::Other")
+            .expect("wildcard arm exists")
+            + match_start;
+        let body = &src[match_start..match_end];
+
+        let mut arms: Vec<(Vec<String>, usize)> = Vec::new();
+        for (line_offset, line) in body.lines().scan(0usize, |pos, l| {
+            let cur = *pos;
+            *pos += l.len() + 1;
+            Some((cur, l))
+        }) {
+            let trimmed = line.trim();
+            if trimmed.starts_with('"') && trimmed.ends_with("=> {") {
+                let pat = trimmed.trim_end_matches("=> {").trim();
+                let mut names = Vec::new();
+                for piece in pat.split('|') {
+                    let s = piece.trim();
+                    if let Some(stripped) = s.strip_prefix('"').and_then(|x| x.strip_suffix('"')) {
+                        names.push(stripped.to_string());
+                    }
+                }
+                if !names.is_empty() {
+                    arms.push((names, line_offset));
+                }
+            }
+        }
+
+        let mut map = BTreeMap::new();
+        for idx in 0..arms.len() {
+            let start = arms[idx].1;
+            let end = arms.get(idx + 1).map(|a| a.1).unwrap_or(body.len());
+            let snippet = body[start..end].to_string();
+            for name in &arms[idx].0 {
+                map.insert(name.clone(), snippet.clone());
+            }
+        }
+        map
+    }
+
+    #[tokio::test]
+    async fn read_only_methods_and_requests_align_100_percent_with_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let ro_cli = CallerInfo::cli(true);
+
+        // 1. 已移除的日记方法必须彻底不存在
+        for removed in ["ws_daily", "ws_daily_days"] {
+            assert!(!is_read_only_method(removed));
+            let err = dispatch(&ctx, &ro_cli, removed, json!({})).await.unwrap_err();
+            assert!(err.to_string().contains("未知的应用层方法"));
+        }
+
+        // 2. READ_ONLY_METHODS 无重复，且每一项均在 dispatch 中真实存在、在 --read-only 下绝不触发 PolicyDenied
+        let arms = extract_dispatch_method_arms();
+        assert!(!arms.is_empty());
+        let mut seen = HashSet::new();
+        for &method in READ_ONLY_METHODS {
+            assert!(seen.insert(method), "READ_ONLY_METHODS 中存在重复项：{method}");
+            assert!(
+                arms.contains_key(method),
+                "is_read_only_method 中的 `{method}` 在 dispatch 中不存在！"
+            );
+            assert!(is_read_only_method(method));
+            assert!(is_read_only_request(method, &json!({})));
+
+            if let Err(err) = dispatch(&ctx, &ro_cli, method, json!({})).await {
+                let msg = err.to_string();
+                assert!(
+                    !msg.contains("未知的应用层方法"),
+                    "`{method}` 在 dispatch 中未注册：{msg}"
+                );
+                assert!(
+                    !matches!(err, Error::PolicyDenied(_)),
+                    "`{method}` 被标为 ReadOnly 但触发了 PolicyDenied：{msg}"
+                );
+            }
+        }
+
+        // 3. 反向全量扫描 dispatch 的所有分支：确保没有任何无条件只读方法被遗漏
+        let conditional_methods: HashSet<&str> =
+            ["wiki_agent_commit_edit", "wiki_prepare_kb_storage"].into_iter().collect();
+        for (method, arm_code) in &arms {
+            if seen.contains(method.as_str()) {
+                assert!(
+                    arm_code.contains("RiskLevel::ReadOnly"),
+                    "`{method}` 位于 READ_ONLY_METHODS 中，但源码分支未使用 RiskLevel::ReadOnly"
+                );
+                assert!(
+                    !arm_code.contains("RiskLevel::WorkspaceWrite")
+                        && !arm_code.contains("RiskLevel::ExternalWrite")
+                        && !arm_code.contains("RiskLevel::PrivilegedAdmin"),
+                    "`{method}` 包含写级别门禁，不应列入无条件 READ_ONLY_METHODS"
+                );
+            } else if conditional_methods.contains(method.as_str()) {
+                assert!(!is_read_only_method(method));
+            } else if method == "audit_record_denied" {
+                assert!(!is_read_only_method(method));
+            } else {
+                assert!(
+                    !is_read_only_method(method),
+                    "写方法 `{method}` 不应出现在 is_read_only_method"
+                );
+                assert!(
+                    !arm_code.contains("RiskLevel::ReadOnly"),
+                    "发现遗漏的无条件只读方法 `{method}` 未加入 READ_ONLY_METHODS！"
+                );
+            }
+        }
+
+        // 4. 条件只读请求（is_read_only_request）精确性验证
+        assert!(is_read_only_request("wiki_agent_commit_edit", &json!({ "dryRun": true })));
+        assert!(is_read_only_request("wiki_agent_commit_edit", &json!({})));
+        assert!(!is_read_only_request("wiki_agent_commit_edit", &json!({ "dryRun": false })));
+
+        assert!(is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T" })));
+        assert!(is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T", "pageId": "  " })));
+        assert!(!is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T", "pageId": "42" })));
+    }
+
+    #[tokio::test]
+    async fn backup_restore_assets_settings_and_realtime_events_work_via_rpc() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let events = Arc::new(RecordingSink(StdMutex::new(Vec::new())));
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            events.clone(),
+            false,
+        )
+        .unwrap();
+        let cli = CallerInfo::cli(false);
+
+        // 1. 待办全生命周期事件闭环（save / patch / done / delete / restore）
+        let todo = dispatch(&ctx, &cli, "ws_save_todo", json!({ "input": { "title": "核对备份" } }))
+            .await
+            .unwrap();
+        let todo_id = todo["id"].as_str().unwrap().to_string();
+        events.0.lock().unwrap().clear();
+        dispatch(&ctx, &cli, "ws_delete_todo", json!({ "id": todo_id })).await.unwrap();
+        events.0.lock().unwrap().clear();
+        dispatch(&ctx, &cli, "ws_restore_todo", json!({ "id": todo_id })).await.unwrap();
+        {
+            let recorded: Vec<String> = events.0.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
+            assert!(recorded.contains(&WORKSPACE_SYNCED_EVENT.to_string()));
+            assert!(recorded.contains(&ATTENTION_EVENT.to_string()));
+        }
+
+        // 2. ws_save_asset + ws_save_settings + mcp_save_settings 事件
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"pngdata");
+        let asset = dispatch(&ctx, &cli, "ws_save_asset", json!({ "data": b64, "mime": "image/png" }))
+            .await
+            .unwrap();
+        assert_eq!(asset["mime"], "image/png");
+
+        events.0.lock().unwrap().clear();
+        dispatch(&ctx, &cli, "ws_save_settings", json!({ "syncDir": "", "jiraTodos": true }))
+            .await
+            .unwrap();
+        assert!(events.0.lock().unwrap().iter().any(|(e, _)| e == SETTINGS_CHANGED_EVENT));
+
+        events.0.lock().unwrap().clear();
+        dispatch(
+            &ctx,
+            &cli,
+            "mcp_save_settings",
+            json!({ "settings": { "readOnly": false, "allowWriteServices": ["jira"], "enabledToolsets": [] } }),
+        )
+        .await
+        .unwrap();
+        assert!(events.0.lock().unwrap().iter().any(|(e, _)| e == SETTINGS_CHANGED_EVENT));
+
+        // 3. 动态已读事件闭环
+        events.0.lock().unwrap().clear();
+        dispatch(&ctx, &cli, "jira_activity_read", json!({ "ids": null })).await.unwrap();
+        {
+            let recorded: Vec<String> = events.0.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
+            assert!(recorded.contains(&ACTIVITY_CHANGED_EVENT.to_string()));
+            assert!(recorded.contains(&ATTENTION_EVENT.to_string()));
+        }
+
+        // 4. ws_backup & ws_restore（恢复后按序发出 WORKSPACE_SYNCED_EVENT, ATTENTION_EVENT, TASKS_EVENT）
+        let backup_path = dir.path().join("snap.db");
+        let binfo = dispatch(&ctx, &cli, "ws_backup", json!({ "path": backup_path.to_string_lossy() }))
+            .await
+            .unwrap();
+        assert_eq!(binfo["todoCount"], 1);
+
+        dispatch(&ctx, &cli, "ws_save_todo", json!({ "input": { "title": "临时新增待办" } }))
+            .await
+            .unwrap();
+        events.0.lock().unwrap().clear();
+        let rinfo = dispatch(&ctx, &cli, "ws_restore", json!({ "path": backup_path.to_string_lossy() }))
+            .await
+            .unwrap();
+        assert_eq!(rinfo["todoCount"], 1);
+        let restore_events: Vec<String> = events.0.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
+        assert_eq!(
+            restore_events,
+            vec![
+                WORKSPACE_SYNCED_EVENT.to_string(),
+                ATTENTION_EVENT.to_string(),
+                TASKS_EVENT.to_string()
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn jira_markdown_conversion_issue_events_and_gitlab_pipelines_rpc_work() {
+        let captured_bodies = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
+        let captured_srv = captured_bodies.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                loop {
+                    let Ok(n) = stream.read(&mut tmp).await else { return };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                    }
+                    if let Some(hend) = header_end {
+                        let head_str = String::from_utf8_lossy(&buf[..hend]);
+                        let cl = head_str
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= hend + cl {
+                            break;
+                        }
+                    }
+                }
+                let Some(hend) = header_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..hend]).into_owned();
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let body_str = String::from_utf8_lossy(&buf[hend..]).into_owned();
+                captured_srv.lock().unwrap().push((first_line.clone(), body_str));
+
+                let out_json = if first_line.starts_with("POST /rest/api/2/issue ") {
+                    json!({ "key": "SV-100" })
+                } else if first_line.contains("/comment") && first_line.starts_with("POST ") {
+                    json!({
+                        "id": "c-1",
+                        "author": { "name": "alice", "displayName": "Alice" },
+                        "body": "ok",
+                        "renderedBody": "<p>ok</p>",
+                        "created": "2026-12-01T10:00:00.000+0800",
+                        "updated": "2026-12-01T10:00:00.000+0800"
+                    })
+                } else if first_line.starts_with("GET /rest/api/2/myself") {
+                    json!({ "name": "alice", "displayName": "Alice" })
+                } else if first_line.starts_with("GET /api/v4/projects/88/pipelines/9/jobs") {
+                    json!([{ "id": 901, "name": "clippy", "stage": "lint", "status": "success" }])
+                } else if first_line.starts_with("GET /api/v4/projects/88/pipelines") {
+                    json!([{ "id": 9, "status": "success", "ref": "main", "sha": "1234567" }])
+                } else {
+                    json!({})
+                };
+                let payload = serde_json::to_string(&out_json).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let events = Arc::new(RecordingSink(StdMutex::new(Vec::new())));
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            events.clone(),
+            false,
+        )
+        .unwrap();
+        let mut cfg = ctx.config();
+        cfg.jira.base_url = base.clone();
+        cfg.gitlab.base_url = base;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat").unwrap();
+        ctx.set_secret(Service::Gitlab, Secret::Token, "glpat").unwrap();
+
+        let cli = CallerInfo::cli(false);
+
+        // 1. jira_create_issue (markdown: true) 将中文紧邻加粗转换为花括号安全的 {*}核心{*}
+        dispatch(
+            &ctx,
+            &cli,
+            "jira_create_issue",
+            json!({
+                "markdown": true,
+                "fields": { "description": "## 背景\n\n修复**核心**逻辑" }
+            }),
+        )
+        .await
+        .unwrap();
+
+        // 2. jira_add_comment (markdown: true) 自动转换并发出 JIRA_ISSUE_CHANGED_EVENT
+        events.0.lock().unwrap().clear();
+        dispatch(
+            &ctx,
+            &cli,
+            "jira_add_comment",
+            json!({
+                "key": "SV-100",
+                "markdown": true,
+                "body": "已验证**线上**通过"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(e, v)| e == JIRA_ISSUE_CHANGED_EVENT && v == "SV-100")
+        );
+
+        let sent = captured_bodies.lock().unwrap().clone();
+        let create_body: Value = serde_json::from_str(&sent[0].1).unwrap();
+        let desc_markup = create_body["fields"]["description"].as_str().unwrap();
+        assert!(desc_markup.contains("h2. 背景"), "实际 description: {desc_markup}");
+        assert!(desc_markup.contains("{*}核心{*}"), "实际 description: {desc_markup}");
+
+        let comment_body: Value = serde_json::from_str(&sent[1].1).unwrap();
+        assert!(comment_body["body"].as_str().unwrap().contains("{*}线上{*}"));
+
+        // 3. gl_pipelines & gl_pipeline_jobs
+        let pls = dispatch(&ctx, &cli, "gl_pipelines", json!({ "projectId": 88, "refName": "main", "perPage": 5 }))
+            .await
+            .unwrap();
+        assert_eq!(pls.as_array().unwrap()[0]["id"], 9);
+
+        let jobs = dispatch(&ctx, &cli, "gl_pipeline_jobs", json!({ "projectId": 88, "pipelineId": 9 }))
+            .await
+            .unwrap();
+        assert_eq!(jobs.as_array().unwrap()[0]["name"], "clippy");
+
+        srv.abort();
+    }
 }

@@ -12,7 +12,7 @@ interface Choice {
   kind: string;
 }
 
-const KIND_LABEL: Record<string, string> = { note: "笔记", page: "知识库", daily: "日记" };
+const KIND_LABEL: Record<string, string> = { note: "笔记", page: "知识库" };
 
 let cache: { at: number; docs: DocSummary[] } | null = null;
 

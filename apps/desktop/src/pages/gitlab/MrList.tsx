@@ -7,7 +7,8 @@ import { useDetailRowOpen } from "../../components/DetailWindowActions";
 import { formatTime } from "../../lib/format";
 import { useNav, usePageReturn } from "../../state/nav";
 import { useSettings } from "../../state/settings";
-import { mrMenu } from "./gitlabMenu";
+import { DelegateTaskDialog } from "../intelligence/DelegateTaskDialog";
+import { buildMrDelegateSeed, mrMenu } from "./gitlabMenu";
 import { MrStatePill, mrProjectPath } from "./MergeRequestView";
 
 export const MR_STATES: [MrState, string][] = [
@@ -66,7 +67,19 @@ export function useMrList(source: { scope: MrScope } | { project: GlProjectRef }
   return { items, loading, error, hasMore, reload: () => load(1), loadMore: () => load(page + 1), replace };
 }
 
-export function MrListItem({ mr, selected, showProject, onOpen }: { mr: MergeRequest; selected: boolean; showProject: boolean; onOpen: () => void }) {
+export function MrListItem({
+  mr,
+  selected,
+  showProject,
+  onOpen,
+  onDelegate,
+}: {
+  mr: MergeRequest;
+  selected: boolean;
+  showProject: boolean;
+  onOpen: () => void;
+  onDelegate?: (mr: MergeRequest) => void;
+}) {
   const project = mrProjectPath(mr).split("/").pop();
   const menus = useMenus();
   const { navigate } = useNav();
@@ -77,7 +90,7 @@ export function MrListItem({ mr, selected, showProject, onOpen }: { mr: MergeReq
     <div
       className={`issue-item${selected ? " selected" : ""}${menus.target === menuTarget ? " menu-target" : ""}`}
       {...bindOpen({ kind: "gitlab-mr", projectId: mr.projectId, iid: mr.iid }, onOpen, !showProject)}
-      onContextMenu={(e) => menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira") }), menuTarget)}
+      onContextMenu={(e) => menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira"), onDelegate }), menuTarget)}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && onOpen()}
@@ -118,13 +131,14 @@ export function MrListItem({ mr, selected, showProject, onOpen }: { mr: MergeReq
 
 /** 列表本体：加载中、错误、空列表和“加载更多”。 */
 export function MrListBody({ list, selected, showProject, onOpen, empty }: { list: ReturnType<typeof useMrList>; selected: number | null; showProject: boolean; onOpen: (mr: MergeRequest) => void; empty: string }) {
+  const [delegatingMr, setDelegatingMr] = useState<MergeRequest | null>(null);
   return (
     <>
       {list.error && <ErrorBox message={list.error} onRetry={list.reload} />}
       <ul className="issue-list">
         {list.items?.map((mr) => (
           <li key={mr.id}>
-            <MrListItem mr={mr} selected={selected === mr.id} showProject={showProject} onOpen={() => onOpen(mr)} />
+            <MrListItem mr={mr} selected={selected === mr.id} showProject={showProject} onOpen={() => onOpen(mr)} onDelegate={setDelegatingMr} />
           </li>
         ))}
         {!list.items && !list.error && (
@@ -141,6 +155,7 @@ export function MrListBody({ list, selected, showProject, onOpen, empty }: { lis
           </li>
         )}
       </ul>
+      {delegatingMr && <DelegateTaskDialog seed={buildMrDelegateSeed(delegatingMr)} onClose={() => setDelegatingMr(null)} />}
     </>
   );
 }

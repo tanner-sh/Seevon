@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { emit, listen } from "@tauri-apps/api/event";
 import { CheckSquare, ClipboardPaste, NotepadText } from "lucide-react";
-import { api, errorMessage, WORKSPACE_SYNCED_EVENT } from "../../api";
+import { api, ATTENTION_EVENT, CAPTURE_OPEN_EVENT, errorMessage, WORKSPACE_SYNCED_EVENT } from "../../api";
 import { addDays, today, workspaceChanged } from "../../lib/workspace";
 
 type Mode = "todo" | "note";
@@ -50,8 +49,7 @@ export function CaptureWindow() {
   }, []);
   useEffect(() => {
     reset();
-    const unlisten = listen("capture-open", reset);
-    return () => void unlisten.then((fn) => fn());
+    return api.subscribe(CAPTURE_OPEN_EVENT, reset);
   }, [reset]);
 
   const switchMode = (next: Mode) => {
@@ -85,8 +83,9 @@ export function CaptureWindow() {
         setSaved("已保存为笔记");
       }
       workspaceChanged();
-      // 通知主窗口刷新列表
-      void emit(WORKSPACE_SYNCED_EVENT, null);
+      // 通知主窗口刷新列表与关注项
+      void api.emit(WORKSPACE_SYNCED_EVENT, null).catch(() => {});
+      void api.emit(ATTENTION_EVENT, null).catch(() => {});
       window.setTimeout(() => void api.captureHide(), 500);
     } catch (e) {
       setError(errorMessage(e));
@@ -106,9 +105,12 @@ export function CaptureWindow() {
       e.preventDefault();
       const index = MODES.findIndex((m) => m.id === mode);
       switchMode(MODES[(index + (e.shiftKey ? MODES.length - 1 : 1)) % MODES.length].id);
-    } else if ((e.metaKey || e.ctrlKey) && ["1", "2", "3"].includes(e.key)) {
-      e.preventDefault();
-      switchMode(MODES[Number(e.key) - 1].id);
+    } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
+      const idx = Number(e.key) - 1;
+      if (idx < MODES.length) {
+        e.preventDefault();
+        switchMode(MODES[idx].id);
+      }
     }
   };
 

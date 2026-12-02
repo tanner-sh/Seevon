@@ -116,6 +116,36 @@ pub fn enforce_and_audit(
     decision
 }
 
+/// 记录已在网关侧（如 MCP 工具门禁）被提前拦截拒绝的操作审计（仅非桌面端通道写入，`allowed = false`）。
+pub fn record_denied_audit(
+    ctx: &AppContext,
+    caller: &CallerInfo,
+    action: &str,
+    resource: &str,
+    risk_level: &str,
+    detail: &str,
+    error: &str,
+) {
+    if caller.channel == Channel::Desktop {
+        return;
+    }
+    let risk = if risk_level.trim().is_empty() {
+        RiskLevel::PrivilegedAdmin.label()
+    } else {
+        risk_level.trim()
+    };
+    let _ = ctx.workspace.record_audit_log(AuditLogInput {
+        channel: caller.channel.as_str().into(),
+        actor: caller.actor.clone(),
+        action: action.to_string(),
+        resource: resource.to_string(),
+        risk_level: risk.to_string(),
+        allowed: false,
+        detail: truncate_detail(detail, 400),
+        error: Some(truncate_detail(error, 400)),
+    });
+}
+
 pub fn check_policy(ctx: &AppContext, caller: &CallerInfo, risk: RiskLevel) -> Result<()> {
     if caller.force_read_only && risk != RiskLevel::ReadOnly {
         return Err(Error::PolicyDenied("当前以 --read-only 只读模式运行，禁止执行写操作".into()));

@@ -1,7 +1,7 @@
 use seevon_core::Result;
 use seevon_gitlab::{
     Approvals, Branch, Commit, CommitDetail, Comparison, Discussion, FileContent, MergeOptions, MergeRequest, MrChanges, MrQuery,
-    MrScope, MrUpdate, NewMergeRequest, Note, NotePosition, Project, TreeEntry, User,
+    MrScope, MrUpdate, NewMergeRequest, Note, NotePosition, Pipeline, PipelineJob, Project, TreeEntry, User,
 };
 use tauri::State;
 
@@ -160,4 +160,26 @@ pub async fn gl_mr_update(state: State<'_, AppState>, project: String, iid: u64,
 #[tauri::command]
 pub async fn gl_mr_create(state: State<'_, AppState>, project: String, mr: NewMergeRequest) -> Result<MergeRequest> {
     state.gitlab()?.mr_create(&project, &mr).await
+}
+
+#[tauri::command]
+pub async fn gl_pipelines(
+    state: State<'_, AppState>,
+    project: u64,
+    ref_name: Option<String>,
+    per_page: Option<u32>,
+) -> Result<Vec<Pipeline>> {
+    state
+        .gitlab()?
+        .pipelines(project, ref_name.as_deref(), per_page.unwrap_or(20))
+        .await
+}
+
+#[tauri::command]
+pub async fn gl_pipeline_jobs(
+    state: State<'_, AppState>,
+    project: u64,
+    pipeline_id: u64,
+) -> Result<Vec<PipelineJob>> {
+    state.gitlab()?.pipeline_jobs(project, pipeline_id).await
 }

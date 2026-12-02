@@ -44,8 +44,10 @@ import type {
   IssueSummary,
   IssueText,
   JiraFilter,
+  JiraPersonalStats,
   JiraTodoSync,
   JiraToolsSettings,
+  KbPublishResult,
   LinkType,
   McpAccessConfig,
   MergeRequest,
@@ -55,6 +57,8 @@ import type {
   NotePosition,
   ObjectLink,
   OutlineItem,
+  Pipeline,
+  PipelineJob,
   Priority,
   Project,
   ProviderCompliancePolicy,
@@ -85,6 +89,7 @@ import type {
   WeeklyView,
   WikiAttachmentSource,
   WikiComment,
+  WikiConflictDiff,
   WikiDraftAttachment,
   WikiEditSession,
   WikiIndexStatus,
@@ -103,11 +108,14 @@ import type {
   WorkflowTemplate,
   Worklog,
   WorklogInput,
+  WorkspaceBackupInfo,
   WorkspaceHit,
   WorkspaceSettings,
 } from "@seevon/types";
 
-import { createTauriIpcTransport, type SeevonTransport } from "./transport";
+import type { SeevonTransport } from "./transport";
+
+export type * from "@seevon/types";
 
 export const WORKSPACE_SYNCED_EVENT = "workspace-synced";
 export const TRAY_EVENT = "tray-action";
@@ -117,13 +125,18 @@ export const WIKI_PAGE_CHANGED_EVENT = "wiki-page-changed";
 export const ATTENTION_EVENT = "attention-changed";
 export const TASKS_EVENT = "tasks-changed";
 export const WEB_SESSION_EVENT = "web-session";
+export const JIRA_INDEX_EVENT = "jira-index-changed";
 export const WIKI_INDEX_EVENT = "wiki-index-changed";
 export const TRANSFER_PROGRESS_EVENT = "transfer-progress";
+export const SETTINGS_CHANGED_EVENT = "settings-changed";
+export const ACTIVITY_CHANGED_EVENT = "activity-changed";
+export const JIRA_ISSUE_CHANGED_EVENT = "seevon-jira-issue-changed";
+export const CAPTURE_OPEN_EVENT = "capture-open";
 
 export type DetailWindowTarget =
   | { kind: "jira"; key: string }
   | { kind: "wiki"; id: string; anchor?: string }
-  | { kind: "gitlab-project"; projectId: number; gitRef?: string }
+  | { kind: "gitlab-project"; projectId: number; gitRef?: string; gitPath?: string; gitKind?: "blob" | "tree" | "commits" }
   | { kind: "gitlab-mr"; projectId: number; iid: number }
   | { kind: "gitlab-commit"; projectId: number; sha: string };
 
@@ -137,6 +150,7 @@ export function createSeevonClient(transport: SeevonTransport) {
   return {
     transport,
     subscribe: transport.subscribe.bind(transport),
+    emit: transport.emit.bind(transport),
 
     // ---------- 桌面外观与宿主辅助 ----------
     uiGlass: () => call<boolean>("ui_glass"),
@@ -185,6 +199,8 @@ export function createSeevonClient(transport: SeevonTransport) {
       call<SearchResult>("jira_search", { jql, startAt, maxResults, fields }),
     jiraFields: (refresh = false) => call<FieldInfo[]>("jira_fields", { refresh }),
     jiraMyWorklogs: (from: string, to: string) => call<{ key: string; summary: string; seconds: number }[]>("jira_my_worklogs", { from, to }),
+    jiraPersonalStats: (period: string, includeIssues = true) =>
+      call<JiraPersonalStats>("jira_personal_stats", { period, includeIssues }),
     jiraLookupIssue: (key: string, fields: string[] = []) => call<IssueSummary | null>("jira_lookup_issue", { key, fields }),
     jiraIssue: (key: string) => call<IssueDetail>("jira_issue", { key }),
     jiraTransitions: (key: string) => call<Transition[]>("jira_transitions", { key }),
@@ -273,6 +289,10 @@ export function createSeevonClient(transport: SeevonTransport) {
     glCommits: (project: number, gitRef: string, path: string | null, page: number) => call<Commit[]>("gl_commits", { project, gitRef, path, page }),
     glCommit: (project: number, sha: string) => call<CommitDetail>("gl_commit", { project, sha }),
     glCompare: (project: number, from: string, to: string) => call<Comparison>("gl_compare", { project, from, to }),
+    glPipelines: (project: number, refName: string | null = null, perPage = 20) =>
+      call<Pipeline[]>("gl_pipelines", { project, refName, perPage }),
+    glPipelineJobs: (project: number, pipelineId: number) =>
+      call<PipelineJob[]>("gl_pipeline_jobs", { project, pipelineId }),
     issueCodeRefs: (key: string, texts: IssueText[]) => call<CodeRef[]>("issue_code_refs", { key, texts }),
     codeRelatedIssues: (target: CodeTarget) => call<RelatedIssue[]>("code_related_issues", { target }),
     glMe: () => call<GlUser>("gl_me"),
@@ -316,8 +336,6 @@ export function createSeevonClient(transport: SeevonTransport) {
     wsDocs: (kind: DocKind) => call<DocSummary[]>("ws_docs", { kind }),
     wsDoc: (id: string) => call<Doc | null>("ws_doc", { id }),
     wsFullDocs: (kind: DocKind | typeof TEMPLATE_KIND) => call<Doc[]>("ws_full_docs", { kind }),
-    wsDaily: (day: string) => call<Doc>("ws_daily", { day }),
-    wsDailyDays: () => call<string[]>("ws_daily_days"),
     wsSaveDoc: (input: DocInput) => call<Doc>("ws_save_doc", { input }),
     wsMoveDoc: (id: string, parentId: string | null, sort: number) => call<Doc>("ws_move_doc", { id, parentId, sort }),
     wsDeleteDoc: (id: string) => call<number>("ws_delete_doc", { id }),
@@ -328,28 +346,32 @@ export function createSeevonClient(transport: SeevonTransport) {
     wsSearch: (query: string) => call<WorkspaceHit[]>("ws_search", { query }),
     wsSaveAsset: (base64: string, mime: string) => call<{ id: string; mime: string; createdAt: number }>("ws_save_asset", { data: base64, mime }),
     wsPreviewAsset: (id: string, filename: string) => call<AttachmentPreview>("ws_preview_asset", { id, filename }),
+    wsOpenAsset: (id: string, filename: string) => call<string>("ws_open_asset", { id, filename }),
+    wsDownloadAsset: (id: string, filename: string) => call<string>("ws_download_asset", { id, filename }),
     wsSettings: () => call<WorkspaceSettings>("ws_settings"),
     wsSaveSettings: (syncDir: string, jiraTodos: boolean) => call<WorkspaceSettings>("ws_save_settings", { syncDir, jiraTodos }),
     wsSync: () => call<SyncReport | null>("ws_sync"),
+    wsBackup: (path: string) => call<WorkspaceBackupInfo>("ws_backup", { path }),
+    wsRestore: (path: string) => call<WorkspaceBackupInfo>("ws_restore", { path }),
     wsSaveCaptureShortcut: (shortcut: string) => call<WorkspaceSettings>("ws_save_capture_shortcut", { shortcut }),
     wsWorklog: (day: string) => call<WorkLog>("ws_worklog", { day }),
     captureHide: () => call<void>("capture_hide"),
     captureClipboard: () => call<string | null>("capture_clipboard"),
     clipboardReadText: () => call<string | null>("clipboard_read_text"),
 
-    // ---------- 扩展模块开关 ----------
-    toolsHidden: () => call<string[]>("tools_hidden"),
-    toolsSetHidden: (hidden: string[]) => call<string[]>("tools_set_hidden", { hidden }),
-    toolsPinnedNav: () => call<string[]>("tools_pinned_nav"),
-    toolsSetPinnedNav: (pinned: string[]) => call<string[]>("tools_set_pinned_nav", { pinned }),
-
     // ---------- Confluence / Wiki ----------
     wsWikiPage: (page: string) => call<{ id: string; title: string; spaceKey: string; url: string; html: string; version: number }>("ws_wiki_page", { page }),
     wsPublishToWiki: (docId: string | null, mode: "create" | "update" | "overwrite", parent: string, title: string, storage: string, assets: string[]) =>
       call<{ url: string; updated: boolean; doc: Doc | null }>("ws_publish_to_wiki", { docId, mode, parent, title, storage, assets }),
+    kbPublishToWiki: (docId: string, mode: "create" | "update" | "overwrite", parent: string, title: string | null = null) =>
+      call<KbPublishResult>("kb_publish_to_wiki", { docId, mode, parent, title }),
     kbClipJira: (key: string, parentId: string | null = null) => call<Doc>("kb_clip_jira", { key, parentId }),
     kbClipWiki: (page: string, parentId: string | null = null, reclipDocId: string | null = null) =>
       call<Doc>("kb_clip_wiki", { page, parentId, reclipDocId }),
+    wikiPrepareKbStorage: (markdown: string, pageId: string | null = null) =>
+      call<{ storage: string; stripped: number }>("wiki_prepare_kb_storage", { markdown, pageId }),
+    wikiConflictDiff: (pageId: string, draftHtml: string, draftFragments: string[]) =>
+      call<WikiConflictDiff>("wiki_conflict_diff", { pageId, draftHtml, draftFragments }),
     wikiCachedSpaces: () => call<WikiSpace[] | null>("wiki_cached_spaces"),
     wikiSpaces: () => call<WikiSpace[]>("wiki_spaces"),
     wikiSpaceRoots: (space: string) => call<WikiNode[]>("wiki_space_roots", { space }),
@@ -393,8 +415,6 @@ export function createSeevonClient(transport: SeevonTransport) {
 }
 
 export type SeevonClient = ReturnType<typeof createSeevonClient>;
-
-export const api: SeevonClient = createSeevonClient(createTauriIpcTransport());
 
 export function errorMessage(error: unknown): string {
   return typeof error === "string" ? error : error instanceof Error ? error.message : String(error);

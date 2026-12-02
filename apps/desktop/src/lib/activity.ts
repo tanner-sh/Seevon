@@ -1,6 +1,6 @@
 // Jira 动态：定期检查、通知设置，以及各页面共享的未读数。
 import { useEffect, useState } from "react";
-import { api, type ActivityEvent, type ActivityFeed, type ActivityKind } from "../api";
+import { ACTIVITY_CHANGED_EVENT, api, type ActivityEvent, type ActivityFeed, type ActivityKind } from "../api";
 import { notify } from "./notify";
 import type { NavTarget } from "../state/nav";
 
@@ -43,6 +43,15 @@ export function storeNotifyKinds(kinds: ActivityKind[]) {
 }
 
 const FEED_EVENT = "seevon-activity-feed";
+let activitySubscribed = false;
+
+function ensureActivityEvents() {
+  if (activitySubscribed) return;
+  activitySubscribed = true;
+  api.subscribe(ACTIVITY_CHANGED_EVENT, () => {
+    void api.jiraActivity().then(publishFeed, () => {});
+  });
+}
 
 /** 动态数据有变化（检查、标为已读）时通知各界面。 */
 export function publishFeed(feed: ActivityFeed) {
@@ -53,6 +62,7 @@ export function publishFeed(feed: ActivityFeed) {
 export function useActivityFeed(): ActivityFeed | null {
   const [feed, setFeed] = useState<ActivityFeed | null>(null);
   useEffect(() => {
+    ensureActivityEvents();
     api.jiraActivity().then(setFeed, () => {});
     const onFeed = (e: Event) => setFeed((e as CustomEvent<ActivityFeed>).detail);
     window.addEventListener(FEED_EVENT, onFeed);

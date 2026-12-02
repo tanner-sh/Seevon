@@ -102,7 +102,38 @@ pub struct Pipeline {
     pub id: u64,
     /// `success` / `failed` / `running` / `pending` / `canceled` / `skipped` / `manual` / `created` …
     pub status: String,
+    #[serde(default, alias = "webUrl")]
     pub web_url: Option<String>,
+    #[serde(rename = "ref", alias = "refName", default, deserialize_with = "null_as_default")]
+    pub ref_name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub sha: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub source: String,
+    #[serde(default, alias = "createdAt", deserialize_with = "null_as_default")]
+    pub created_at: String,
+    #[serde(default, alias = "updatedAt", deserialize_with = "null_as_default")]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PipelineJob {
+    pub id: u64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub stage: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub status: String,
+    #[serde(default, alias = "webUrl")]
+    pub web_url: Option<String>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+    #[serde(default, alias = "failureReason")]
+    pub failure_reason: Option<String>,
+    #[serde(default, alias = "finishedAt")]
+    pub finished_at: Option<String>,
 }
 
 /// 行内评论在改动中的位置。前端原样带回，用于在同一位置新建评论。
@@ -340,6 +371,21 @@ impl GitlabClient {
         })
     }
 
+    pub async fn pipelines(&self, project_id: u64, ref_name: Option<&str>, per_page: u32) -> Result<Vec<Pipeline>> {
+        let id = project_id.to_string();
+        let per_page = per_page.clamp(1, 100).to_string();
+        let mut query = vec![("per_page", per_page.as_str())];
+        if let Some(r) = ref_name.map(str::trim).filter(|r| !r.is_empty()) {
+            query.push(("ref", r));
+        }
+        self.json(self.get(&["projects", &id, "pipelines"])?.query(&query)).await
+    }
+
+    pub async fn pipeline_jobs(&self, project_id: u64, pipeline_id: u64) -> Result<Vec<PipelineJob>> {
+        let (pid, pl_id) = (project_id.to_string(), pipeline_id.to_string());
+        self.all_pages(&["projects", &pid, "pipelines", &pl_id, "jobs"], &[], 500).await
+    }
+
     // ---------- 写操作 ----------
 
     async fn send_json<T: serde::de::DeserializeOwned>(&self, method: Method, segments: &[&str], body: &Value) -> Result<T> {
@@ -450,7 +496,26 @@ impl GitlabClient {
         self.send_json(Method::PUT, &["projects", project, "merge_requests", &iid], &body).await
     }
 
+    /// 创建合并请求（幂等查重：若已存在 `state=opened` 且 `source_branch`、`target_branch` 完全匹配的 MR，直接返回已有 MR）。
     pub async fn mr_create(&self, project: &str, mr: &NewMergeRequest) -> Result<MergeRequest> {
+        let existing: Vec<MergeRequest> = self
+            .json(
+                self.get(&["projects", project, "merge_requests"])?.query(&[
+                    ("state", "opened"),
+                    ("source_branch", mr.source_branch.as_str()),
+                    ("target_branch", mr.target_branch.as_str()),
+                    ("per_page", "20"),
+                ]),
+            )
+            .await?;
+        if let Some(found) = existing.into_iter().find(|m| {
+            m.state == "opened"
+                && m.source_branch == mr.source_branch
+                && m.target_branch == mr.target_branch
+        }) {
+            return Ok(found);
+        }
+
         self.send_json(
             Method::POST,
             &["projects", project, "merge_requests"],
@@ -517,5 +582,150 @@ mod tests {
         }))
         .unwrap();
         assert!(image.position.is_none());
+    }
+
+    #[tokio::test]
+    async fn pipelines_jobs_and_idempotent_mr_create() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let post_count = Arc::new(AtomicUsize::new(0));
+        let post_count_srv = post_count.clone();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+
+                let body = if first_line.starts_with("GET /api/v4/projects/99/pipelines/7/jobs") {
+                    serde_json::to_string(&json!([
+                        {
+                            "id": 701,
+                            "name": "cargo-test",
+                            "stage": "test",
+                            "status": "failed",
+                            "web_url": "http://gl/jobs/701",
+                            "duration": 18.5,
+                            "failure_reason": "script_failure",
+                            "finished_at": "2026-12-01T10:00:00Z"
+                        }
+                    ]))
+                    .unwrap()
+                } else if first_line.starts_with("GET /api/v4/projects/99/pipelines") {
+                    serde_json::to_string(&json!([
+                        {
+                            "id": 7,
+                            "status": "failed",
+                            "ref": "feat/rate-limit",
+                            "sha": "abcdef123456",
+                            "source": "merge_request_event",
+                            "created_at": "2026-12-01T09:55:00Z",
+                            "updated_at": "2026-12-01T10:00:00Z",
+                            "web_url": "http://gl/pipelines/7"
+                        }
+                    ]))
+                    .unwrap()
+                } else if first_line.starts_with("GET /api/v4/projects/group%2Frepo/merge_requests") {
+                    if first_line.contains("source_branch=feat%2Fexisting") {
+                        serde_json::to_string(&json!([
+                            {
+                                "id": 10, "iid": 42, "project_id": 99,
+                                "title": "已有 MR", "description": "desc", "state": "opened",
+                                "author": {"id": 1, "username": "u", "name": "U"},
+                                "source_branch": "feat/existing", "target_branch": "main",
+                                "created_at": "x", "updated_at": "y",
+                                "web_url": "http://gl/mr/42", "references": {"full": "group/repo!42"}
+                            }
+                        ]))
+                        .unwrap()
+                    } else {
+                        "[]".to_string()
+                    }
+                } else if first_line.starts_with("POST /api/v4/projects/group%2Frepo/merge_requests") {
+                    post_count_srv.fetch_add(1, Ordering::SeqCst);
+                    serde_json::to_string(&json!({
+                        "id": 11, "iid": 43, "project_id": 99,
+                        "title": "新建 MR", "description": "new", "state": "opened",
+                        "author": {"id": 1, "username": "u", "name": "U"},
+                        "source_branch": "feat/new", "target_branch": "main",
+                        "created_at": "x", "updated_at": "y",
+                        "web_url": "http://gl/mr/43", "references": {"full": "group/repo!43"}
+                    }))
+                    .unwrap()
+                } else {
+                    "[]".to_string()
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = GitlabClient::new(
+            reqwest::Client::new(),
+            format!("http://{addr}"),
+            "glpat-test",
+        );
+
+        let pls = client.pipelines(99, Some("feat/rate-limit"), 10).await.unwrap();
+        assert_eq!(pls.len(), 1);
+        assert_eq!(pls[0].ref_name, "feat/rate-limit");
+        assert_eq!(pls[0].sha, "abcdef123456");
+        assert_eq!(pls[0].source, "merge_request_event");
+
+        let jobs = client.pipeline_jobs(99, 7).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].name, "cargo-test");
+        assert_eq!(jobs[0].failure_reason.as_deref(), Some("script_failure"));
+        assert_eq!(jobs[0].duration, Some(18.5));
+
+        // 1. 已存在同源/同目标分支 opened MR：直接返回，不触发 POST
+        let existing_mr = client
+            .mr_create(
+                "group/repo",
+                &NewMergeRequest {
+                    source_branch: "feat/existing".into(),
+                    target_branch: "main".into(),
+                    title: "重复创建".into(),
+                    description: String::new(),
+                    remove_source_branch: true,
+                    squash: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(existing_mr.iid, 42);
+        assert_eq!(post_count.load(Ordering::SeqCst), 0);
+
+        // 2. 不存在已有 opened MR：正常发送 POST 创建
+        let created_mr = client
+            .mr_create(
+                "group/repo",
+                &NewMergeRequest {
+                    source_branch: "feat/new".into(),
+                    target_branch: "main".into(),
+                    title: "新建 MR".into(),
+                    description: "new".into(),
+                    remove_source_branch: true,
+                    squash: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_mr.iid, 43);
+        assert_eq!(post_count.load(Ordering::SeqCst), 1);
+
+        server.abort();
     }
 }

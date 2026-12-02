@@ -485,18 +485,19 @@ pub async fn jira_copy_attachment(
     let url = state.resolve_url(service, &url)?;
     let (bytes, content_type) =
         jira_ops::fetch_with_event(&state.ctx, service, &url, &filename, Some(MAX_COPY_BYTES), transfer_id).await?;
-    let safe_name: String = Path::new(&filename)
-        .file_name()
-        .map(|n| n.to_string_lossy().replace(['/', '\\', '\0'], "_"))
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "attachment".into());
-    let dir = std::env::temp_dir()
-        .join("Seevon")
-        .join("copied")
-        .join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&dir)?;
+    let safe_name = super::sanitize_asset_filename(&filename, content_type.as_deref(), "attachment");
+    let copy_id = uuid::Uuid::new_v4().to_string();
+    let dir = super::private_temp_dir(&["copied", &copy_id])?;
     let path = dir.join(&safe_name);
-    std::fs::write(&path, &bytes)?;
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&path)?;
+        f.write_all(&bytes)?;
+    }
 
     let is_image = content_type
         .as_deref()
@@ -547,6 +548,15 @@ pub async fn jira_preview_attachment(
         transfer_id,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn jira_personal_stats(
+    state: State<'_, AppState>,
+    period: String,
+    include_issues: Option<bool>,
+) -> Result<jira_ops::JiraPersonalStats> {
+    jira_ops::jira_personal_stats(&state.ctx, &period, include_issues.unwrap_or(true)).await
 }
 
 fn looks_like_image_name(name: &str) -> bool {

@@ -1,5 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BookOpen, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleDot, ExternalLink, FileInput, FolderInput, Plus, Search, Send, Tag } from "lucide-react";
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CircleDot,
+  ExternalLink,
+  FileInput,
+  FolderInput,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Tag,
+  Trash2,
+} from "lucide-react";
 import { api, errorMessage, type Doc, type DocSummary, type IssueChoice } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { useContextMenu, type MenuEntry } from "../../components/ContextMenu";
@@ -10,8 +26,7 @@ import { useSettings } from "../../state/settings";
 import { Picker } from "../jira/fieldForm";
 import { DocPane } from "./DocPane";
 import { copyTitleItem, deleteItem } from "./docMenu";
-import { guarded } from "../../components/Toast";
-import { markdownToStorage } from "./editor/convert";
+import { guarded, toast } from "../../components/Toast";
 import { issueToPage, reclipWikiPage, wikiToPage, wikiVersionOf } from "./kbImport";
 import { formatTime } from "../../lib/format";
 import { pageIdOf } from "../../lib/wiki";
@@ -27,13 +42,15 @@ function loadExpanded(): string[] {
   }
 }
 
-/** 知识库：树状组织的页面，支持标签、从 Jira 沉淀、剪藏 Wiki、发布到 Wiki。 */
+/** 知识库：树状组织的页面，支持标签、从 Jira 沉淀、剪藏 Wiki、发布到 Wiki 与最近删除恢复。 */
 export function KnowledgePage() {
   const { current, navigate } = useNav();
   const { isReady } = useSettings();
   const contextMenu = useContextMenu();
   const [pageDialog, setPageDialog] = useState<{ kind: "move" | "publish"; doc: Doc } | null>(null);
   const [pages, setPages] = useState<DocSummary[] | null>(null);
+  const [deletedPages, setDeletedPages] = useState<DocSummary[]>([]);
+  const [showTrash, setShowTrash] = useState(false);
   const [selected, setSelected] = useState<string | null>(current.docId ?? null);
   const [expanded, setExpanded] = useState<string[]>(loadExpanded);
   const [filter, setFilter] = useState("");
@@ -43,7 +60,9 @@ export function KnowledgePage() {
 
   const load = useCallback(async () => {
     try {
-      setPages(await api.wsDocs("page"));
+      const [list, trash] = await Promise.all([api.wsDocs("page"), api.wsDeletedDocs("page", 30)]);
+      setPages(list);
+      setDeletedPages(trash);
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
@@ -55,7 +74,10 @@ export function KnowledgePage() {
   useWorkspaceRefresh(load);
 
   useEffect(() => {
-    if (current.page === "kb" && current.docId) setSelected(current.docId);
+    if (current.page === "kb" && current.docId) {
+      setShowTrash(false);
+      setSelected(current.docId);
+    }
   }, [current]);
 
   useEffect(() => {
@@ -103,9 +125,23 @@ export function KnowledgePage() {
     try {
       const doc = await api.wsSaveDoc({ kind: "page", title: "", content: "", parentId });
       workspaceChanged();
+      setShowTrash(false);
       if (parentId) setExpanded((list) => [...new Set([...list, parentId])]);
       await load();
       setSelected(doc.id);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  const restore = async (id: string) => {
+    try {
+      await api.wsRestoreDoc(id);
+      workspaceChanged();
+      setShowTrash(false);
+      setSelected(id);
+      await load();
+      toast("已恢复知识库页面");
     } catch (e) {
       setError(errorMessage(e));
     }
@@ -195,7 +231,12 @@ export function KnowledgePage() {
           <div className="list-meta">
             <div className="input-icon">
               <Search size={14} />
-              <input value={filter} placeholder="筛选页面" onChange={(e) => setFilter(e.target.value)} />
+              <input
+                value={filter}
+                placeholder="筛选页面"
+                disabled={showTrash}
+                onChange={(e) => setFilter(e.target.value)}
+              />
             </div>
             <button className="btn primary icon" title="新建页面" onClick={() => create(null)}>
               <Plus size={16} />
@@ -210,8 +251,17 @@ export function KnowledgePage() {
               <FileInput size={13} />
               剪藏 Wiki
             </button>
+            <span className="spacer" />
+            <button
+              type="button"
+              className={`btn subtle small-btn${showTrash ? " active" : ""}`}
+              title="最近 30 天删除的知识库页面"
+              onClick={() => setShowTrash((v) => !v)}
+            >
+              <Trash2 size={13} /> 最近删除{deletedPages.length > 0 ? ` (${deletedPages.length})` : ""}
+            </button>
           </div>
-          {allTags.length > 0 && (
+          {!showTrash && allTags.length > 0 && (
             <div className="tag-filter">
               <Tag size={12} className="muted" />
               {allTags.map((t) => (
@@ -223,7 +273,22 @@ export function KnowledgePage() {
           )}
         </div>
         {error && <ErrorBox message={error} onRetry={load} />}
-        {filtering ? (
+        {showTrash ? (
+          <ul className="doc-list">
+            {deletedPages.map((p) => (
+              <li key={p.id} className="doc-item" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <div className="grow ellipsis">
+                  <div className="doc-item-title">{p.title || "无标题"}</div>
+                  <div className="muted small">删除于 {formatTime(new Date(p.updatedAt).toISOString())}</div>
+                </div>
+                <button type="button" className="btn small-btn" onClick={() => void restore(p.id)}>
+                  <RotateCcw size={12} /> 恢复
+                </button>
+              </li>
+            ))}
+            {deletedPages.length === 0 && <li className="muted list-empty">最近 30 天内没有已删除的知识库页面</li>}
+          </ul>
+        ) : filtering ? (
           <ul className="doc-list">
             {matches.map((p) => (
               <li key={p.id}>
@@ -251,7 +316,7 @@ export function KnowledgePage() {
         )}
       </>}>
       <section className="detail-pane">
-        {selected ? (
+        {!showTrash && selected ? (
           <DocPane
             key={selected}
             docId={selected}
@@ -266,7 +331,7 @@ export function KnowledgePage() {
         ) : (
           <div className="empty-center">
             <BookOpen size={28} className="muted" />
-            <div className="muted">选择左侧的页面，或新建一个</div>
+            <div className="muted">{showTrash ? "可从左侧列表一键恢复最近 30 天删除的页面" : "选择左侧的页面，或新建一个"}</div>
           </div>
         )}
       </section>
@@ -290,6 +355,7 @@ export function KnowledgePage() {
           onClose={() => setDialog(null)}
           onImported={async (doc) => {
             setDialog(null);
+            setShowTrash(false);
             await load();
             setSelected(doc.id);
           }}
@@ -303,8 +369,10 @@ export function KnowledgePage() {
 function PageHeader({ doc, pages, byParent, onSelect }: { doc: Doc; pages: DocSummary[]; byParent: Map<string | null, DocSummary[]>; onSelect: (id: string) => void }) {
   const { navigate } = useNav();
   const chain: DocSummary[] = [];
+  const seen = new Set<string>([doc.id]);
   let cursor = doc.parentId;
-  while (cursor) {
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor);
     const parent = pages.find((p) => p.id === cursor);
     if (!parent) break;
     chain.unshift(parent);
@@ -548,7 +616,7 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
   const [parent, setParent] = useState<{ id: string; title: string } | null>(null);
   const [title, setTitle] = useState(doc.title);
   const [publishing, setPublishing] = useState(false);
-  const [published, setPublished] = useState<{ url: string; updated: boolean } | null>(null);
+  const [published, setPublished] = useState<{ url: string; pageId?: string; updated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** 页面在上次发布之后被别人改过 */
   const [conflict, setConflict] = useState<{ version: number; by: string } | null>(null);
@@ -563,8 +631,8 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
     setPublishing(true);
     setError(null);
     try {
-      const { storage, assets } = markdownToStorage(doc.content);
-      const result = await api.wsPublishToWiki(doc.id, mode === "create" ? "create" : overwrite ? "overwrite" : "update", parent?.id ?? "", title.trim(), storage, assets);
+      const publishMode = mode === "create" ? "create" : overwrite ? "overwrite" : "update";
+      const result = await api.kbPublishToWiki(doc.id, publishMode, parent?.id ?? "", title.trim());
       setPublished(result);
       workspaceChanged();
     } catch (e) {
@@ -585,7 +653,7 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
             <button
               className="btn"
               onClick={() => {
-                const id = pageIdOf(published.url);
+                const id = published.pageId || pageIdOf(published.url);
                 if (id) navigate({ page: "wiki", wikiPage: id });
                 onClose();
               }}

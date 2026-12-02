@@ -24,7 +24,12 @@ const MAX_PARAGRAPHS: usize = 5000;
 pub enum Preview {
     #[serde(rename_all = "camelCase")]
     Text { text: String, truncated: bool, encoding: String },
-    Sheet { sheets: Vec<Sheet> },
+    #[serde(rename_all = "camelCase")]
+    Sheet {
+        sheets: Vec<Sheet>,
+        #[serde(default)]
+        truncated: bool,
+    },
     #[serde(rename_all = "camelCase")]
     Document { paragraphs: Vec<String>, truncated: bool },
     #[serde(rename_all = "camelCase")]
@@ -76,9 +81,11 @@ pub fn preview(filename: &str, mime: &str, bytes: &[u8]) -> Preview {
     match ext.as_str() {
         "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => workbook(bytes),
         "csv" | "tsv" => {
-            let (text, _, _) = decode(bytes);
+            let (text, _, byte_truncated) = decode(bytes);
             let sep = if ext == "tsv" { '\t' } else { detect_separator(&text) };
-            Preview::Sheet { sheets: vec![table_from_rows(filename, parse_delimited(&text, sep))] }
+            let sheet = table_from_rows(filename, parse_delimited(&text, sep));
+            let truncated = byte_truncated || sheet.total_rows > MAX_ROWS || sheet.total_cols > MAX_COLS;
+            Preview::Sheet { sheets: vec![sheet], truncated }
         }
         "docx" => docx(bytes),
         "zip" | "jar" | "war" => archive(bytes),
@@ -136,6 +143,7 @@ fn workbook_inner(bytes: Vec<u8>) -> Preview {
         Err(e) => return Preview::Unsupported { reason: format!("无法读取表格：{e}") },
     };
     let names = book.sheet_names();
+    let total_sheets = names.len();
     let mut sheets = Vec::new();
     for name in names.into_iter().take(MAX_SHEETS) {
         let Ok(range) = book.worksheet_range(&name) else { continue };
@@ -146,7 +154,9 @@ fn workbook_inner(bytes: Vec<u8>) -> Preview {
     if sheets.is_empty() {
         return Preview::Unsupported { reason: "表格中没有可显示的工作表".into() };
     }
-    Preview::Sheet { sheets }
+    let truncated = total_sheets > MAX_SHEETS
+        || sheets.iter().any(|s| s.total_rows > MAX_ROWS || s.total_cols > MAX_COLS);
+    Preview::Sheet { sheets, truncated }
 }
 
 fn cell_text(cell: &Data) -> String {
@@ -341,10 +351,30 @@ mod tests {
 
     #[test]
     fn previews_csv_as_sheet_and_logs_as_text() {
-        let Preview::Sheet { sheets } = preview("data.csv", "", b"h1,h2\n1,2\n") else { panic!() };
+        let Preview::Sheet { sheets, truncated } = preview("data.csv", "", b"h1,h2\n1,2\n") else { panic!() };
+        assert!(!truncated);
         assert_eq!(sheets[0].rows, vec![vec!["h1", "h2"], vec!["1", "2"]]);
         assert!(matches!(preview("app.log", "", b"ERROR x"), Preview::Text { .. }));
         assert!(matches!(preview("a.bin", "", &[0, 1, 2, 3]), Preview::Unsupported { .. }));
+    }
+
+    #[test]
+    fn marks_oversized_csv_and_tsv_as_truncated() {
+        // 超过 MAX_TEXT_BYTES（2 MiB）但行数未超 MAX_ROWS 时，仍须保留 decode 返回的 truncated 标记
+        let row = format!("{},ok\n", "x".repeat(4096));
+        let large_csv = row.repeat((MAX_TEXT_BYTES / row.len()) + 4);
+        assert!(large_csv.len() > MAX_TEXT_BYTES);
+        let Preview::Sheet { sheets, truncated } = preview("huge.csv", "text/csv", large_csv.as_bytes()) else {
+            panic!("expected Sheet preview");
+        };
+        assert!(truncated, "expected truncated=true when csv exceeds MAX_TEXT_BYTES");
+        assert!(sheets[0].total_rows < MAX_ROWS);
+
+        let large_tsv = large_csv.replace(',', "\t");
+        let Preview::Sheet { truncated: tsv_truncated, .. } = preview("huge.tsv", "text/tab-separated-values", large_tsv.as_bytes()) else {
+            panic!("expected Sheet preview");
+        };
+        assert!(tsv_truncated);
     }
 
     #[test]

@@ -32,3 +32,8 @@ Seevon V3.0 计划在 `NextWorkZone-Tauri`（Rust + Tauri 2 + React）和 `NextW
 ## 2026-12-01 仓库可见性调整
 
 第 5 项中的仓库可见性随 `v0.1.0` 调整为 GitHub 公开。许可及包发布设置见 [README](../../README.md#许可与来源说明)。
+
+## 2026-12-02 剪贴板工具与日记功能彻底下线
+
+1. **淘汰独立剪贴板历史模块**：移除 `tools*` 配置与命令接口、前台应用识别及模拟按键代码，仅保留跨平台附件/图片系统剪贴板复制及快速记录窗口（`CaptureWindow`）中基于 `is_concealed()` 排除密码管理器敏感内容的纯文本粘贴辅助。
+2. **淘汰日记（Daily / Journal）功能**：彻底移除 `ws_daily*`、CLI `daily`、MCP 日记读写/资源接口及 `Seevon/v1/` 日记按行合并分支，工作空间文档收敛为“笔记（`note`）”与“知识库（`page`）”两类。

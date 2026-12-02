@@ -1,4 +1,4 @@
-//! 跨源全局搜索：工作空间（待办、笔记、知识库）、Jira 问题、Wiki 页面、GitLab 项目与合并请求。
+//! 跨源全局搜索：工作空间（待办、笔记、知识库、自主任务）、Jira 问题、Wiki 页面、GitLab 项目与合并请求。
 
 use seevon_confluence::SearchHit;
 use seevon_confluence::index::WikiQuery;
@@ -31,6 +31,8 @@ pub struct SearchResults {
     pub merge_requests: Vec<MergeRequest>,
     pub pages: Vec<SearchHit>,
     pub workspace: Vec<WorkspaceHit>,
+    #[serde(default)]
+    pub tasks: Vec<seevon_domain::Task>,
     pub errors: Vec<String>,
 }
 
@@ -58,10 +60,14 @@ pub async fn global_search(
         ctx.confluence().is_ok() && ctx.config().wiki_tools.index_enabled && !wiki_index_empty(ctx).await;
 
     if local {
-        let (workspace, issues, pages) = tokio::join!(
+        let (workspace, tasks, issues, pages) = tokio::join!(
             async {
                 let q = query.clone();
                 ctx.run_ws(move |ws| ws.search(&q, limit)).await.ok()
+            },
+            async {
+                let q = query.clone();
+                ctx.run_ws(move |ws| ws.search_tasks(&q, limit)).await.ok()
             },
             async {
                 if !jira_local {
@@ -84,6 +90,9 @@ pub async fn global_search(
         );
         if let Some(hits) = workspace {
             results.workspace = hits;
+        }
+        if let Some(found_tasks) = tasks {
+            results.tasks = found_tasks;
         }
         if let Some(hits) = issues {
             results.issues = hits;
@@ -212,4 +221,52 @@ async fn search_issues(
             })
             .collect()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::NoopEventSink;
+    use seevon_core::AppPaths;
+    use seevon_core::secrets::Store;
+    use seevon_workspace::CreateTaskInput;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn global_search_local_includes_autonomous_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+
+        ctx.workspace
+            .create_task(CreateTaskInput {
+                title: Some("排查网关限流抖动".into()),
+                spec: serde_json::from_value(serde_json::json!({
+                    "objective": "分析 Redis 令牌桶 Lua 脚本在高并发下的边界条件",
+                    "workflowId": "software-delivery-v1"
+                }))
+                .unwrap(),
+                submit: false,
+            })
+            .unwrap();
+
+        let res = global_search(
+            &ctx,
+            "令牌桶",
+            Some(SearchOptions {
+                phase: Some("local".into()),
+                limit: Some(5),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.tasks.len(), 1);
+        assert_eq!(res.tasks[0].title, "排查网关限流抖动");
+    }
 }

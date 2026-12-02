@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { Bell, CheckSquare, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, WIKI_INDEX_EVENT, type WikiIndexStatus, type WikiSpace, type WikiToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
@@ -14,7 +13,7 @@ function useWikiIndexStatus(): WikiIndexStatus | null {
     refresh();
     // 同步时每批都会发事件，合并成每秒最多刷新一次
     let timer: number | null = null;
-    const unlisten = listen(WIKI_INDEX_EVENT, () => {
+    const unsubscribe = api.subscribe(WIKI_INDEX_EVENT, () => {
       if (timer === null) {
         timer = window.setTimeout(() => {
           timer = null;
@@ -25,7 +24,7 @@ function useWikiIndexStatus(): WikiIndexStatus | null {
     return () => {
       alive = false;
       if (timer !== null) window.clearTimeout(timer);
-      void unlisten.then((fn) => fn());
+      unsubscribe();
     };
   }, []);
   return status;

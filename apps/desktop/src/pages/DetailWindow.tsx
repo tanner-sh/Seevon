@@ -21,7 +21,14 @@ function initialNav(target: DetailWindowTarget): NavTarget {
   switch (target.kind) {
     case "jira": return { page: "jira", issueKey: target.key };
     case "wiki": return { page: "wiki", wikiPage: target.id, anchor: target.anchor };
-    case "gitlab-project": return { page: "gitlab", projectId: target.projectId, gitRef: target.gitRef };
+    case "gitlab-project":
+      return {
+        page: "gitlab",
+        projectId: target.projectId,
+        gitRef: target.gitRef,
+        gitPath: target.gitPath,
+        gitKind: target.gitKind,
+      };
     case "gitlab-mr": return { page: "gitlab", projectId: target.projectId, mrIid: target.iid };
     case "gitlab-commit": return { page: "gitlab", projectId: target.projectId, commitSha: target.sha };
   }
@@ -54,9 +61,11 @@ export function DetailWindow({ initial }: { initial: DetailWindowTarget }) {
       void subscription.then((unlisten) => unlisten());
     };
   }, []);
+  const navSnapshot = initialNav(target);
+  const navKey = JSON.stringify(navSnapshot);
   return (
     <SettingsProvider>
-      <NavProvider initial={initialNav(initial)} onNavigate={navigateFromDetail}>
+      <NavProvider key={navKey} initial={navSnapshot} onNavigate={navigateFromDetail}>
         <DetailWindowContext.Provider value={target}>
           <MenuHost>
             <main className="detail-pane standalone-detail">
@@ -79,7 +88,18 @@ function Detail({ target }: { target: DetailWindowTarget }) {
   switch (target.kind) {
     case "jira": return <Issue issueKey={target.key} />;
     case "wiki": return <Wiki pageId={target.id} anchor={target.anchor} />;
-    case "gitlab-project": return <Project key={target.gitRef} projectId={target.projectId} initialRef={target.gitRef} />;
+    case "gitlab-project":
+      return (
+        <Project
+          key={`${target.gitRef ?? ""}|${target.gitKind ?? ""}|${target.gitPath ?? ""}`}
+          projectId={target.projectId}
+          initialRef={target.gitRef}
+          initialPath={target.gitPath}
+          initialKind={target.gitKind}
+          gitPath={target.gitPath}
+          gitKind={target.gitKind}
+        />
+      );
     case "gitlab-mr": return <MergeRequest mrRef={{ project: target.projectId, iid: target.iid }} />;
     case "gitlab-commit": return <div className="detail-body"><Commit projectId={target.projectId} sha={target.sha} /></div>;
   }

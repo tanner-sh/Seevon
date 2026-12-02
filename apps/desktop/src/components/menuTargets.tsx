@@ -2,7 +2,7 @@
 // 主窗口的 MenuHost 在此基础上加入问题、Wiki 页面等对象的菜单；其他窗口只用 BasicMenuHost，不加载那些代码。
 import { useEffect, useRef, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CheckSquare, ClipboardPaste, Code2, Copy, ExternalLink, Image, Link, Maximize2, Redo2, Scissors, Search, TextSelect, Undo2 } from "lucide-react";
+import { CheckSquare, ClipboardPaste, Code2, Copy, ExternalLink, Image, Link, Maximize2, Redo2, Scissors, Search, Sparkles, TextSelect, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { ATTACHMENT_PATH } from "../lib/asset";
 import { copyText } from "../lib/clipboard";
@@ -36,12 +36,16 @@ export function BasicMenuHost({ children }: { children: ReactNode }) {
 
 // ---------- 按目标生成 ----------
 
+/** 在右键目标上派发选中文本委托事件；若外层编辑器提供文档级 `onDelegateSelection` 则接管并取消默认行为。 */
+export const DELEGATE_SELECTION_EVENT = "seevon-delegate-selection";
+
 export interface TargetServices {
   issue: MenuServices["issue"];
   wikiPage: MenuServices["wikiPage"];
   route: (url: string) => ReturnType<typeof routeUrl>;
   open: (url: string) => Promise<void>;
   search: { jira: ((text: string) => void) | null; wiki: ((text: string) => void) | null };
+  delegate?: (text: string, target: Element) => void;
 }
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
@@ -69,7 +73,7 @@ export function targetItems(target: Element, services: TargetServices | null): M
     groups.push(editItems(editable, services));
   } else {
     const text = selectedTextAt(target);
-    if (text) groups.push(selectionItems(text, services));
+    if (text) groups.push(selectionItems(text, services, target));
   }
   if (services && !editable) {
     const anchor = target.closest<HTMLAnchorElement>("a[href]");
@@ -102,8 +106,8 @@ function selectedTextAt(target: Element): string {
   return text && selection.getRangeAt(0).intersectsNode(target) ? text : "";
 }
 
-/** 选中的文字：复制，搜索，记为待办（第一行作标题，其余作备注）；是问题键时附上问题菜单。 */
-function selectionItems(text: string, services: TargetServices | null): MenuInput[] {
+/** 选中的文字：复制，搜索，记为待办或交给 Seevon 执行；是问题键时附上问题菜单。 */
+function selectionItems(text: string, services: TargetServices | null, target?: Element): MenuInput[] {
   if (!services) return [copyItem("复制", text)];
   const single = text.split("\n")[0].trim();
   const url = /^https?:\/\/\S+$/.test(text) ? text : null;
@@ -124,6 +128,12 @@ function selectionItems(text: string, services: TargetServices | null): MenuInpu
         toast("已添加待办");
       }),
     },
+    services.delegate &&
+      target && {
+        label: "交给 Seevon 执行",
+        icon: <Sparkles size={14} />,
+        onSelect: () => services.delegate!(text, target),
+      },
   ];
 }
 
@@ -259,6 +269,6 @@ function editItems(el: HTMLElement, services: TargetServices | null): MenuInput[
         else document.execCommand("selectAll");
       },
     },
-    ...(text.trim() && services ? ["separator" as const, ...selectionItems(text.trim(), services).slice(1)] : []),
+    ...(text.trim() && services ? ["separator" as const, ...selectionItems(text.trim(), services, el).slice(1)] : []),
   ];
 }

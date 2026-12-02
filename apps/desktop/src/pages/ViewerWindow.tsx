@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, errorMessage, type Attachment, type Service, type ViewerWindowTarget } from "../api";
 import { AttachmentViewer, downloadAttachment } from "../components/AttachmentViewer";
 import { ImageViewer } from "../components/ImageViewer";
+import { BasicMenuHost } from "../components/menuTargets";
 import { ErrorBox, Spinner } from "../components/common";
 import { guarded, toast, Toasts } from "../components/Toast";
 import { assetUrl } from "../lib/asset";
@@ -21,15 +22,29 @@ export function ViewerWindow() {
     return () => { active = false; };
   }, []);
 
-  return <SettingsProvider>
-    {target ? <Preview target={target} /> : <main className="viewer-window-loading" aria-label="附件预览">
-      {error ? <ErrorBox message={error} /> : <Spinner />}
-    </main>}
-    <Toasts />
-  </SettingsProvider>;
+  return (
+    <SettingsProvider>
+      <BasicMenuHost>
+        {target ? (
+          <Preview target={target} />
+        ) : (
+          <main className="viewer-window-loading" aria-label="附件预览">
+            {error ? <ErrorBox message={error} /> : <Spinner />}
+          </main>
+        )}
+        <Toasts />
+      </BasicMenuHost>
+    </SettingsProvider>
+  );
 }
 
 const close = guarded(() => getCurrentWindow().close());
+
+function updateViewerWindowTitle(rawTitle: string | undefined) {
+  const trimmed = rawTitle?.trim() ?? "";
+  const title = trimmed ? `${trimmed} · 预览` : "附件预览";
+  void getCurrentWindow().setTitle(title).catch(() => {});
+}
 
 async function openExternal(attachment: Attachment, service: Service) {
   await runWithTransferProgress({ prefix: "open-att", label: `正在下载 ${attachment.filename}` }, (transferId) =>
@@ -41,8 +56,28 @@ async function openExternal(attachment: Attachment, service: Service) {
 function Preview({ target }: { target: ViewerWindowTarget }) {
   const { sessionVersion } = useSettings();
   const { service, index } = target;
+  const onIndexChange = useCallback(
+    (current: number) => {
+      if (target.kind === "attachments") {
+        updateViewerWindowTitle(target.attachments[current]?.filename);
+      } else {
+        const img = target.images[current];
+        updateViewerWindowTitle(img?.title || img?.filename);
+      }
+    },
+    [target],
+  );
   if (target.kind === "attachments") {
-    return <AttachmentViewer attachments={target.attachments} index={index} service={service} onClose={close} onOpenExternal={(attachment) => void guarded(() => openExternal(attachment, service))()} />;
+    return (
+      <AttachmentViewer
+        attachments={target.attachments}
+        index={index}
+        service={service}
+        onClose={close}
+        onIndexChange={onIndexChange}
+        onOpenExternal={(attachment) => void guarded(() => openExternal(attachment, service))()}
+      />
+    );
   }
   const images = target.images.map(({ source, title, filename }) => ({
     src: filename ? assetUrl(service, source, sessionVersion) : source,
@@ -53,5 +88,5 @@ function Preview({ target }: { target: ViewerWindowTarget }) {
     }) : undefined,
     onDownload: filename ? guarded(() => downloadAttachment({ contentUrl: source, filename }, service)) : undefined,
   }));
-  return <ImageViewer images={images} index={index} onClose={close} />;
+  return <ImageViewer images={images} index={index} onClose={close} onIndexChange={onIndexChange} />;
 }

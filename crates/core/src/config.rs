@@ -18,7 +18,6 @@ pub struct AppConfig {
     pub workspace: WorkspaceConfig,
     pub jira_tools: JiraToolsConfig,
     pub wiki_tools: WikiToolsConfig,
-    pub tools: ToolsConfig,
     pub mcp: McpAccessConfig,
 }
 
@@ -108,16 +107,6 @@ impl Default for WikiToolsConfig {
             muted_pages: Vec::new(),
         }
     }
-}
-
-/// 扩展工具与可选侧边栏快捷入口配置。
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ToolsConfig {
-    /// 已隐藏的工具 id。
-    pub hidden: Vec<String>,
-    /// 用户主动固定到侧边栏的收敛扩展模块 id（如 `activity`、`weekly`、`stats`）。
-    pub pinned_nav: Vec<String>,
 }
 
 /// CLI 与 MCP 外部接入控制策略。
@@ -314,5 +303,17 @@ mod tests {
     fn rejects_invalid() {
         assert!(normalize_base_url("ftp://host").is_err());
         assert!(normalize_base_url("http://").is_err());
+    }
+
+    #[test]
+    fn ignores_legacy_tools_field_in_config_json() {
+        let legacy = r#"{
+            "jira": { "baseUrl": "https://jira.example.com" },
+            "tools": { "hidden": ["clipboard"], "pinnedNav": ["weekly"] },
+            "mcp": { "readOnly": true }
+        }"#;
+        let cfg: super::AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(cfg.jira.base_url, "https://jira.example.com");
+        assert!(cfg.mcp.read_only);
     }
 }

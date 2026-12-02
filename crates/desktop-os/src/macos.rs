@@ -1,19 +1,17 @@
-//! macOS 实现：NSPasteboard、NSWorkspace、辅助功能权限与 CGEvent。
+//! macOS 原生实现：NSPasteboard 文件/图片多表示写入、敏感类型识别与 NSWindow 玻璃侧栏/空间行为。
 
 use std::ffi::c_void;
 use std::path::Path;
 
 use objc2::runtime::{AnyClass, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly};
-
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSEvent, NSGlassEffectView,
-    NSImage, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardWriting,
-    NSRunningApplication, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWorkspace,
+    NSApplicationActivationOptions, NSAutoresizingMaskOptions, NSBitmapImageFileType,
+    NSBitmapImageRep, NSColor, NSGlassEffectView, NSImage, NSPasteboard, NSPasteboardItem,
+    NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSPasteboardWriting,
+    NSRunningApplication, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
-
-use crate::apps::AppInfo;
 
 /// 写入方用来标记“不要记录”的类型（nspasteboard.org 约定，以及几款常见应用的私有类型）。
 const CONCEALED_TYPES: &[&str] = &[
@@ -26,43 +24,9 @@ const CONCEALED_TYPES: &[&str] = &[
     "Pasteboard generator type",
 ];
 
-pub fn change_count() -> i64 {
-    NSPasteboard::generalPasteboard().changeCount() as i64
-}
-
 pub fn is_concealed() -> bool {
     let Some(types) = NSPasteboard::generalPasteboard().types() else { return false };
     types.to_vec().iter().any(|t| CONCEALED_TYPES.contains(&t.to_string().as_str()))
-}
-
-pub fn left_button_down() -> bool {
-    NSEvent::pressedMouseButtons() & 1 != 0
-}
-
-pub fn frontmost() -> Option<AppInfo> {
-    let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    let path = app.bundleURL().and_then(|u| u.path()).map(|p| p.to_string());
-    let name = app.localizedName().map(|n| n.to_string());
-    let id = app.bundleIdentifier().map(|b| b.to_string()).or_else(|| path.clone())?;
-    Some(AppInfo { name: name.unwrap_or_else(|| id.clone()), id, path, pid: u32::try_from(app.processIdentifier()).ok(), window: None })
-}
-
-#[allow(deprecated)]
-pub fn activate(app: &AppInfo) -> bool {
-    let Some(pid) = app.pid else { return false };
-    NSRunningApplication::runningApplicationWithProcessIdentifier(pid as i32)
-        .is_some_and(|running| running.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps))
-}
-
-pub fn icon_png(path: &str, size: u32) -> Option<Vec<u8>> {
-    let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
-    let mut rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size as f64, size as f64));
-    // SAFETY: rect 是有效的指针，context 和 hints 允许为空
-    let cg = unsafe { image.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
-    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
-    // SAFETY: 空的属性字典
-    let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
-    Some(data.to_vec())
 }
 
 /// 复制文件到系统剪贴板；如果同时提供图片字节且能解码为图片，则在同一个 `NSPasteboardItem` 中同时写入
@@ -181,89 +145,4 @@ pub fn focus_alone(ns_window: *mut c_void) -> bool {
     #[allow(deprecated)]
     NSRunningApplication::currentApplication().activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     true
-}
-
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
-    static kAXTrustedCheckOptionPrompt: *const c_void;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFDictionaryCreate(
-        allocator: *const c_void,
-        keys: *const *const c_void,
-        values: *const *const c_void,
-        count: isize,
-        key_callbacks: *const c_void,
-        value_callbacks: *const c_void,
-    ) -> *const c_void;
-    fn CFRelease(value: *const c_void);
-    static kCFBooleanTrue: *const c_void;
-    static kCFTypeDictionaryKeyCallBacks: c_void;
-    static kCFTypeDictionaryValueCallBacks: c_void;
-}
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGEventSourceCreate(state: i32) -> *mut c_void;
-    fn CGEventCreateKeyboardEvent(source: *mut c_void, keycode: u16, key_down: bool) -> *mut c_void;
-    fn CGEventSetFlags(event: *mut c_void, flags: u64);
-    fn CGEventPost(tap: u32, event: *mut c_void);
-}
-
-/// 是否已获得“辅助功能”权限（模拟按键需要）；`prompt` 为 true 时未授权会弹出系统提示。
-pub fn accessibility_trusted(prompt: bool) -> bool {
-    // SAFETY: 按 CoreFoundation 的约定创建并释放字典
-    unsafe {
-        if !prompt {
-            return AXIsProcessTrustedWithOptions(std::ptr::null());
-        }
-        let keys = [kAXTrustedCheckOptionPrompt];
-        let values = [kCFBooleanTrue];
-        let options = CFDictionaryCreate(
-            std::ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            1,
-            &raw const kCFTypeDictionaryKeyCallBacks,
-            &raw const kCFTypeDictionaryValueCallBacks,
-        );
-        let trusted = AXIsProcessTrustedWithOptions(options);
-        if !options.is_null() {
-            CFRelease(options);
-        }
-        trusted
-    }
-}
-
-/// ANSI 键盘布局上 V 键的虚拟键码。
-const KEY_V: u16 = 9;
-const FLAG_COMMAND: u64 = 1 << 20;
-const HID_SYSTEM_STATE: i32 = 1;
-const HID_EVENT_TAP: u32 = 0;
-
-pub fn send_paste() -> Result<(), String> {
-    if !accessibility_trusted(false) {
-        return Err("没有辅助功能权限".into());
-    }
-    // SAFETY: 创建的事件在发送后释放
-    unsafe {
-        let source = CGEventSourceCreate(HID_SYSTEM_STATE);
-        for down in [true, false] {
-            let event = CGEventCreateKeyboardEvent(source, KEY_V, down);
-            if event.is_null() {
-                continue;
-            }
-            // 只带 ⌘，即使用户还按着其他修饰键（例如用 ⌘数字 选择时）
-            CGEventSetFlags(event, FLAG_COMMAND);
-            CGEventPost(HID_EVENT_TAP, event);
-            CFRelease(event);
-        }
-        if !source.is_null() {
-            CFRelease(source);
-        }
-    }
-    Ok(())
 }
