@@ -153,6 +153,162 @@ impl Store {
         }
     }
 
+    /// 独立于企业连接器的 Agent BYOK 钥匙串命名空间（PRD §7.3：`credentials:agent:<profile_id>`）。
+    pub fn keychain_agent_account(&self, agent_profile_id: &str) -> Result<Option<String>> {
+        validate_agent_profile_id(agent_profile_id)?;
+        Ok(match self {
+            Store::Keychain => Some(format!("{KEYCHAIN_ACCOUNT}:agent:{agent_profile_id}")),
+            Store::KeychainProfile(profile) => {
+                Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:agent:{agent_profile_id}"))
+            }
+            Store::File(_) => None,
+        })
+    }
+
+    /// 独立保存 Agent BYOK 凭据的私有文件（`agent-credentials.json`，0600，与连接器凭据文件物理隔离）。
+    pub fn agent_credentials_file(&self) -> Result<PathBuf> {
+        self.resolve_agent_credentials_file(None)
+    }
+
+    fn resolve_agent_credentials_file(&self, base_override: Option<&Path>) -> Result<PathBuf> {
+        match self {
+            Store::Keychain => {
+                let base = match base_override {
+                    Some(dir) => dir.to_path_buf(),
+                    None => paths::config_dir()?,
+                };
+                Ok(base.join("agent-credentials.json"))
+            }
+            Store::KeychainProfile(profile) => {
+                let base = match base_override {
+                    Some(dir) => dir.to_path_buf(),
+                    None => paths::config_dir()?,
+                };
+                Ok(base
+                    .join("profiles")
+                    .join(profile)
+                    .join("agent-credentials.json"))
+            }
+            Store::File(path) => {
+                let is_standard_file = matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("credentials.json" | "dev-credentials.json")
+                );
+                if is_standard_file && let Some(parent) = path.parent() {
+                    return Ok(parent.join("agent-credentials.json"));
+                }
+                Ok(path.with_extension("agent-credentials.json"))
+            }
+        }
+    }
+
+    pub fn get_agent_secret(&self, agent_profile_id: &str) -> Result<Option<String>> {
+        self.get_agent_secret_with(&OsKeyring, None, agent_profile_id)
+    }
+
+    pub fn has_agent_secret(&self, agent_profile_id: &str) -> Result<bool> {
+        Ok(self
+            .get_agent_secret(agent_profile_id)?
+            .is_some_and(|s| !s.trim().is_empty()))
+    }
+
+    pub fn set_agent_secret(&self, agent_profile_id: &str, secret: &str) -> Result<()> {
+        self.set_agent_secret_with(&OsKeyring, None, agent_profile_id, secret)
+    }
+
+    pub fn delete_agent_secret(&self, agent_profile_id: &str) -> Result<()> {
+        self.delete_agent_secret_with(&OsKeyring, None, agent_profile_id)
+    }
+
+    fn get_agent_secret_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+        agent_profile_id: &str,
+    ) -> Result<Option<String>> {
+        validate_agent_profile_id(agent_profile_id)?;
+        let fallback_file = self.resolve_agent_credentials_file(base_override)?;
+        match self.keychain_agent_account(agent_profile_id)? {
+            Some(account) => match backend.get_password(&account) {
+                Ok(secret) => Ok((!secret.trim().is_empty()).then_some(secret)),
+                Err(keyring::Error::NoEntry) => {
+                    let map = read_json_map_if_exists(&fallback_file)?;
+                    Ok(map.get(agent_profile_id).cloned().filter(|s| !s.trim().is_empty()))
+                }
+                Err(e) if should_fallback_to_file(&e) => {
+                    let map = read_json_map_if_exists(&fallback_file)?;
+                    Ok(map.get(agent_profile_id).cloned().filter(|s| !s.trim().is_empty()))
+                }
+                Err(e) => Err(e.into()),
+            },
+            None => {
+                let map = read_json_map_if_exists(&fallback_file)?;
+                Ok(map.get(agent_profile_id).cloned().filter(|s| !s.trim().is_empty()))
+            }
+        }
+    }
+
+    fn set_agent_secret_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+        agent_profile_id: &str,
+        secret: &str,
+    ) -> Result<()> {
+        validate_agent_profile_id(agent_profile_id)?;
+        let trimmed = secret.trim();
+        if trimmed.is_empty() {
+            return self.delete_agent_secret_with(backend, base_override, agent_profile_id);
+        }
+        let fallback_file = self.resolve_agent_credentials_file(base_override)?;
+        match self.keychain_agent_account(agent_profile_id)? {
+            Some(account) => match backend.set_password(&account, trimmed) {
+                Ok(()) => Ok(()),
+                Err(e) if should_fallback_to_file(&e) => {
+                    let mut map = read_json_map_if_exists(&fallback_file)?;
+                    map.insert(agent_profile_id.to_string(), trimmed.to_string());
+                    write_private_atomic(&fallback_file, &serde_json::to_string(&map)?)?;
+                    Ok(())
+                }
+                Err(e) => Err(e.into()),
+            },
+            None => {
+                let mut map = read_json_map_if_exists(&fallback_file)?;
+                map.insert(agent_profile_id.to_string(), trimmed.to_string());
+                write_private_atomic(&fallback_file, &serde_json::to_string(&map)?)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn delete_agent_secret_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+        agent_profile_id: &str,
+    ) -> Result<()> {
+        validate_agent_profile_id(agent_profile_id)?;
+        if let Some(account) = self.keychain_agent_account(agent_profile_id)? {
+            match backend.delete_credential(&account) {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(e) if should_fallback_to_file(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let fallback_file = self.resolve_agent_credentials_file(base_override)?;
+        if fallback_file.exists() {
+            let mut map = read_json_map_if_exists(&fallback_file)?;
+            if map.remove(agent_profile_id).is_some() {
+                if map.is_empty() {
+                    let _ = std::fs::remove_file(&fallback_file);
+                } else {
+                    write_private_atomic(&fallback_file, &serde_json::to_string(&map)?)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// 独立保存 `session_cookie` 的私有会话文件路径。
     pub fn session_file(&self) -> Result<PathBuf> {
         self.resolve_session_file(None)
@@ -357,6 +513,18 @@ fn extract_profile_from_dir(config_dir: &Path) -> Option<String> {
         return Some(profile.to_string());
     }
     None
+}
+
+fn validate_agent_profile_id(id: &str) -> Result<()> {
+    let valid = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
+    if !valid || id == "." || id == ".." {
+        return Err(crate::Error::Other(format!("非法的 Agent Profile 标识：{id}")));
+    }
+    Ok(())
 }
 
 fn read_json_map_if_exists(path: &Path) -> Result<HashMap<String, String>> {
@@ -636,6 +804,61 @@ mod tests {
         // 新进程通过 Store::File(<profile_dir>/credentials.json) 读取同样一致
         let file_store = Store::File(dir.join("profiles").join("ci").join("credentials.json"));
         assert_eq!(file_store.load().unwrap(), secrets);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolates_agent_byok_secrets_from_connector_credentials() {
+        let dir = temp_test_dir("agent-byok");
+        let keyring = MockKeyring::default();
+        let store = Store::Keychain;
+
+        let mut connector_secrets = HashMap::new();
+        connector_secrets.insert(key(Service::Jira, Secret::Token), "jira-pat".into());
+        store.save_with(&connector_secrets, &keyring, Some(&dir)).unwrap();
+
+        store
+            .set_agent_secret_with(&keyring, Some(&dir), "codex-main", "sk-openai-123")
+            .unwrap();
+        assert_eq!(
+            store
+                .get_agent_secret_with(&keyring, Some(&dir), "codex-main")
+                .unwrap()
+                .as_deref(),
+            Some("sk-openai-123")
+        );
+        {
+            let raw = keyring.entries.lock().unwrap();
+            assert_eq!(raw.get("credentials:agent:codex-main").map(String::as_str), Some("sk-openai-123"));
+            assert!(!raw.get("credentials:jira").unwrap().contains("sk-openai-123"));
+        }
+        // 清空连接器凭据绝不影响 Agent BYOK 凭据
+        store.save_with(&HashMap::new(), &keyring, Some(&dir)).unwrap();
+        assert_eq!(
+            store
+                .get_agent_secret_with(&keyring, Some(&dir), "codex-main")
+                .unwrap()
+                .as_deref(),
+            Some("sk-openai-123")
+        );
+        store
+            .delete_agent_secret_with(&keyring, Some(&dir), "codex-main")
+            .unwrap();
+        assert_eq!(
+            store
+                .get_agent_secret_with(&keyring, Some(&dir), "codex-main")
+                .unwrap(),
+            None
+        );
+
+        // 文件存储模式下使用独立 0600 agent-credentials.json
+        let file_store = Store::File(dir.join("dev-credentials.json"));
+        file_store.set_agent_secret("claude-rev", "sk-ant-999").unwrap();
+        assert!(dir.join("agent-credentials.json").is_file());
+        assert!(!dir.join("dev-credentials.json").exists());
+        assert_eq!(file_store.get_agent_secret("claude-rev").unwrap().as_deref(), Some("sk-ant-999"));
+        assert!(file_store.set_agent_secret("../escape", "bad").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

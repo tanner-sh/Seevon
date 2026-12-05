@@ -64,6 +64,40 @@ pub struct ComplianceScope {
     pub reason: String,
 }
 
+/// 四点合规策略检查点（PRD §8.2 / SEC-01：启动会话、恢复会话、线程中途切换 Provider、调度新 DAG 节点）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComplianceCheckpoint {
+    SessionOpen,
+    SessionResume,
+    ProviderSwitch,
+    NodeSchedule,
+}
+
+impl ComplianceCheckpoint {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionOpen => "session_open",
+            Self::SessionResume => "session_resume",
+            Self::ProviderSwitch => "provider_switch",
+            Self::NodeSchedule => "node_schedule",
+        }
+    }
+}
+
+/// 单次四点合规门禁评估报告（用于审计落盘与界面阻断说明，不含任何密钥明文）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComplianceCheckReport {
+    pub checkpoint: ComplianceCheckpoint,
+    pub provider: ProviderType,
+    pub auth_kind: AuthKind,
+    pub decision: PolicyDecision,
+    pub policy_version: u32,
+    pub allowed: bool,
+    pub reason: String,
+}
+
 /// 每个 Provider 的独立版本化合规策略记录（PRD §8.2 / SEC-01）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +131,31 @@ impl ProviderCompliancePolicy {
             return (scope.automated_orchestration, scope.reason.clone());
         }
         (PolicyDecision::Deny, "未命中允许策略，默认拒绝自动调度".into())
+    }
+
+    /// 在指定检查点执行合规评估；本地个人版用户显式发起的任务对 `Allow` 与 `Conditional` 放行，对 `Deny` 硬性阻断（PRD §8.1 / SEC-01）。
+    pub fn evaluate_checkpoint(
+        &self,
+        checkpoint: ComplianceCheckpoint,
+        auth: AuthKind,
+        user_confirmed_conditional: bool,
+        now_ms: i64,
+    ) -> ComplianceCheckReport {
+        let (decision, reason) = self.evaluate(auth, now_ms);
+        let allowed = match decision {
+            PolicyDecision::Allow => true,
+            PolicyDecision::Conditional => user_confirmed_conditional,
+            PolicyDecision::Deny => false,
+        };
+        ComplianceCheckReport {
+            checkpoint,
+            provider: self.provider,
+            auth_kind: auth,
+            decision,
+            policy_version: self.policy_version,
+            allowed,
+            reason,
+        }
     }
 }
 
@@ -355,5 +414,28 @@ mod tests {
         let mut policy = default_provider_policies().into_iter().next().unwrap();
         policy.expires_at = Some(500);
         assert_eq!(policy.evaluate(AuthKind::OfficialApiKey, 1_000).0, PolicyDecision::Deny);
+    }
+
+    #[test]
+    fn enforces_all_four_compliance_checkpoints() {
+        let policies = default_provider_policies();
+        let codex = policies.iter().find(|p| p.provider == ProviderType::CodexCli).unwrap();
+        let ag = policies.iter().find(|p| p.provider == ProviderType::Antigravity).unwrap();
+        for cp in [
+            ComplianceCheckpoint::SessionOpen,
+            ComplianceCheckpoint::SessionResume,
+            ComplianceCheckpoint::ProviderSwitch,
+            ComplianceCheckpoint::NodeSchedule,
+        ] {
+            let blocked_oauth = codex.evaluate_checkpoint(cp, AuthKind::ConsumerOauth, true, 1_000);
+            assert!(!blocked_oauth.allowed);
+            assert_eq!(blocked_oauth.decision, PolicyDecision::Deny);
+
+            let allowed_api = codex.evaluate_checkpoint(cp, AuthKind::OfficialApiKey, true, 1_000);
+            assert!(allowed_api.allowed);
+
+            let allowed_ag = ag.evaluate_checkpoint(cp, AuthKind::ConsumerOauth, false, 1_000);
+            assert!(allowed_ag.allowed);
+        }
     }
 }

@@ -19,6 +19,7 @@ pub struct AppConfig {
     pub jira_tools: JiraToolsConfig,
     pub wiki_tools: WikiToolsConfig,
     pub mcp: McpAccessConfig,
+    pub intelligence: IntelligenceConfig,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -145,6 +146,37 @@ impl McpAccessConfig {
                 .enabled_toolsets
                 .clone()
                 .unwrap_or_else(|| self.enabled_toolsets.clone()),
+        }
+    }
+}
+
+/// 本机智能工作空间与守护进程运行配置（本地保存于 `config.json`，严禁参与跨设备同步）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IntelligenceConfig {
+    /// 默认启用 `seevon daemon serve` 保障关闭窗口或重启 GUI 时任务连续运行（PRD D-14 / §16）。
+    pub daemon_enabled: bool,
+    /// 默认授权代码工作区路径（可选）。
+    pub default_workspace_path: String,
+    /// 默认工作区检出模式（`isolated_worktree` / `in_place_local` / `scratch_workspace`）。
+    pub default_checkout_mode: String,
+    /// 默认权限模式（`auto_edit` / `supervised` / `auto`）。
+    pub default_permission_mode: String,
+    /// 任务交付完成后是否自动将来源待办标记为完成（PRD §4.2）。
+    pub auto_complete_source_todo: bool,
+    /// 用户显式批准可用于 D-10 独立验收的结构化命令列表（每项为参数数组，非任意拼接 Shell）。
+    pub approved_validation_commands: Vec<Vec<String>>,
+}
+
+impl Default for IntelligenceConfig {
+    fn default() -> Self {
+        Self {
+            daemon_enabled: true,
+            default_workspace_path: String::new(),
+            default_checkout_mode: "isolated_worktree".into(),
+            default_permission_mode: "auto_edit".into(),
+            auto_complete_source_todo: true,
+            approved_validation_commands: Vec::new(),
         }
     }
 }

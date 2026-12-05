@@ -717,17 +717,12 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
                 TaskSource::default()
             };
             let spec = TaskSpec {
-                schema_version: 1,
                 source,
                 objective,
                 project_id: project,
                 workflow_id: workflow,
-                role_profiles: Default::default(),
                 acceptance_criteria: accept,
-                context_refs: Vec::new(),
-                approval: Default::default(),
-                execution: Default::default(),
-                deliverables: Vec::new(),
+                ..Default::default()
             };
             let v = b
                 .call(c, "task_create", json!({ "input": { "title": title, "spec": spec, "submit": submit } }))

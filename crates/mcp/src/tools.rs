@@ -1711,7 +1711,6 @@ async fn execute_tool_inner(
                         .and_then(|v| serde_json::from_value(v).ok())
                         .unwrap_or_default();
                     let spec = TaskSpec {
-                        schema_version: 1,
                         source: TaskSource {
                             kind,
                             ref_id: str_arg("source_ref_id"),
@@ -1719,13 +1718,9 @@ async fn execute_tool_inner(
                         },
                         objective: req_str("objective")?,
                         project_id: str_arg("project_id"),
-                        workflow_id: str_arg("workflow_id").unwrap_or_else(|| "software-delivery-v1".into()),
-                        role_profiles: Default::default(),
+                        workflow_id: str_arg("workflow_id").unwrap_or_else(|| "fast-thread-v1".into()),
                         acceptance_criteria: criteria,
-                        context_refs: Vec::new(),
-                        approval: Default::default(),
-                        execution: Default::default(),
-                        deliverables: Vec::new(),
+                        ..Default::default()
                     };
                     backend
                         .call(

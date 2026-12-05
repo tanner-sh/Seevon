@@ -6,8 +6,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use seevon_core::{Error, Result};
 use seevon_document::markdown::extract_references;
 use seevon_domain::{
-    AgentProfile, Approval, ApprovalStatus, Artifact, ArtifactKind, LinkRelation, ObjectKind,
-    ObjectLink, ProviderType, Task, TaskSourceKind, TaskSpec, TaskStatus,
+    AgentProfile, Approval, ApprovalStatus, Artifact, ArtifactKind, InteractionMode, LinkRelation,
+    ObjectKind, ObjectLink, PermissionMode, ProviderType, Task, TaskSourceKind, TaskSpec,
+    TaskStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,8 +36,37 @@ pub struct SaveAgentProfileInput {
     pub role_default: Option<String>,
     pub model: Option<String>,
     pub executable_path: Option<String>,
+    #[serde(default)]
+    pub default_interaction_mode: InteractionMode,
+    #[serde(default)]
+    pub default_permission_mode: PermissionMode,
+    #[serde(default)]
+    pub custom_args: Vec<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+impl Default for SaveAgentProfileInput {
+    fn default() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            provider_type: ProviderType::CodexCli,
+            role_default: None,
+            model: None,
+            executable_path: None,
+            default_interaction_mode: InteractionMode::Build,
+            default_permission_mode: PermissionMode::AutoEdit,
+            custom_args: Vec::new(),
+            api_key: None,
+            clear_api_key: false,
+            enabled: true,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -333,6 +363,10 @@ impl Workspace {
             role_default: input.role_default.filter(|s| !s.is_empty()),
             model: input.model.filter(|s| !s.is_empty()),
             executable_path: input.executable_path.filter(|s| !s.is_empty()),
+            default_interaction_mode: input.default_interaction_mode,
+            default_permission_mode: input.default_permission_mode,
+            custom_args: input.custom_args,
+            has_api_key: false,
             enabled: input.enabled,
             updated_at: now,
         };
@@ -340,6 +374,9 @@ impl Workspace {
         let config_json = serde_json::to_string(&serde_json::json!({
             "model": profile.model,
             "executablePath": profile.executable_path,
+            "defaultInteractionMode": profile.default_interaction_mode,
+            "defaultPermissionMode": profile.default_permission_mode,
+            "customArgs": profile.custom_args,
         }))?;
 
         let conn = self.conn.lock().unwrap();
@@ -573,17 +610,8 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     let status: TaskStatus = serde_json::from_str(&format!("\"{status_str}\"")).unwrap_or(TaskStatus::Draft);
     let spec_json: String = row.get(5)?;
     let spec: TaskSpec = serde_json::from_str(&spec_json).unwrap_or_else(|_| TaskSpec {
-        schema_version: 1,
-        source: Default::default(),
         objective: row.get(2).unwrap_or_default(),
-        project_id: None,
-        workflow_id: "software-delivery-v1".into(),
-        role_profiles: Default::default(),
-        acceptance_criteria: Vec::new(),
-        context_refs: Vec::new(),
-        approval: Default::default(),
-        execution: Default::default(),
-        deliverables: Vec::new(),
+        ..Default::default()
     });
     let plan_json: Option<String> = row.get(6)?;
     let plan = plan_json.and_then(|s| serde_json::from_str(&s).ok());
@@ -607,10 +635,14 @@ fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<Approval> {
         id: row.get(0)?,
         task_id: row.get(1)?,
         subject_type: row.get(2)?,
+        subject_id: None,
         subject_version: row.get::<_, i64>(3)? as u32,
         requested_action: row.get(4)?,
         status,
+        actor: None,
         decision_note: row.get(6)?,
+        payload_json: None,
+        expires_at: None,
         created_at: row.get(7)?,
         decided_at: row.get(8)?,
     })
@@ -627,6 +659,9 @@ fn artifact_from_row(row: &Row<'_>) -> rusqlite::Result<Artifact> {
         summary: row.get(4)?,
         storage_ref: row.get(5)?,
         external_url: row.get(6)?,
+        candidate_hash: None,
+        idempotency_key: None,
+        receipt_json: None,
         verified: row.get::<_, i64>(7)? != 0,
         created_at: row.get(8)?,
     })
@@ -637,6 +672,21 @@ fn profile_from_row(row: &Row<'_>) -> rusqlite::Result<AgentProfile> {
     let provider_type: ProviderType = serde_json::from_str(&format!("\"{provider_str}\"")).unwrap_or(ProviderType::Custom);
     let cfg_str: String = row.get(4)?;
     let cfg: serde_json::Value = serde_json::from_str(&cfg_str).unwrap_or_default();
+    let default_interaction_mode = cfg
+        .get("defaultInteractionMode")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let default_permission_mode = cfg
+        .get("defaultPermissionMode")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let custom_args: Vec<String> = cfg
+        .get("customArgs")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
     Ok(AgentProfile {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -644,6 +694,10 @@ fn profile_from_row(row: &Row<'_>) -> rusqlite::Result<AgentProfile> {
         role_default: row.get(3)?,
         model: cfg.get("model").and_then(|v| v.as_str()).map(str::to_string),
         executable_path: cfg.get("executablePath").and_then(|v| v.as_str()).map(str::to_string),
+        default_interaction_mode,
+        default_permission_mode,
+        custom_args,
+        has_api_key: false,
         enabled: row.get::<_, i64>(5)? != 0,
         updated_at: row.get(6)?,
     })

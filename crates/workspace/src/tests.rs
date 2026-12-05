@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use seevon_domain::{ProviderType, TaskSource, TaskSourceKind, TaskSpec, TaskStatus};
 
 use super::*;
@@ -222,17 +220,9 @@ fn sync_preserves_concurrent_edits_in_both_timestamp_orders_idempotently_and_exc
     ws_a.create_task(CreateTaskInput {
         title: Some("私密本地自主任务".into()),
         spec: TaskSpec {
-            schema_version: 1,
-            source: TaskSource::default(),
             objective: "给登录接口增加限流".into(),
-            project_id: None,
             workflow_id: "software-delivery-v1".into(),
-            role_profiles: HashMap::new(),
-            acceptance_criteria: vec![],
-            context_refs: vec![],
-            approval: Default::default(),
-            execution: Default::default(),
-            deliverables: vec![],
+            ..Default::default()
         },
         submit: true,
     })
@@ -352,7 +342,6 @@ fn task_delegation_creates_typed_link_and_enforces_state_machine() {
         .create_task(CreateTaskInput {
             title: None,
             spec: TaskSpec {
-                schema_version: 1,
                 source: TaskSource {
                     kind: TaskSourceKind::TodoDelegation,
                     ref_id: Some(todo.id.clone()),
@@ -361,12 +350,8 @@ fn task_delegation_creates_typed_link_and_enforces_state_machine() {
                 objective: "为鉴权中间件增加限流并补充单元测试".into(),
                 project_id: Some("auth-service".into()),
                 workflow_id: "software-delivery-v1".into(),
-                role_profiles: HashMap::new(),
                 acceptance_criteria: vec!["cargo test 通过".into()],
-                context_refs: vec![],
-                approval: Default::default(),
-                execution: Default::default(),
-                deliverables: vec![],
+                ..Default::default()
             },
             submit: false,
         })
@@ -421,13 +406,12 @@ fn task_delegation_creates_typed_link_and_enforces_state_machine() {
     // AgentProfile CRUD
     let prof = ws
         .save_agent_profile(SaveAgentProfileInput {
-            id: None,
             name: "Codex Dev".into(),
             provider_type: ProviderType::CodexCli,
             role_default: Some("developer".into()),
             model: Some("gpt-5-codex".into()),
-            executable_path: None,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(ws.list_agent_profiles().unwrap().len(), 1);
@@ -633,17 +617,9 @@ fn task_optimistic_lock_rejects_concurrent_cross_connection_overwrite() {
     let ws2 = Workspace::open(&db_path).unwrap();
 
     let spec = TaskSpec {
-        schema_version: 1,
-        source: TaskSource::default(),
         objective: "初始目标".into(),
-        project_id: None,
         workflow_id: "software-delivery-v1".into(),
-        role_profiles: HashMap::new(),
-        acceptance_criteria: vec![],
-        context_refs: vec![],
-        approval: Default::default(),
-        execution: Default::default(),
-        deliverables: vec![],
+        ..Default::default()
     };
     let created = ws1
         .create_task(CreateTaskInput {
@@ -910,17 +886,9 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
     ws.create_task(CreateTaskInput {
         title: Some("备份前任务".into()),
         spec: TaskSpec {
-            schema_version: 1,
-            source: TaskSource::default(),
             objective: "验证任务随备份完整恢复".into(),
-            project_id: None,
             workflow_id: "software-delivery-v1".into(),
-            role_profiles: HashMap::new(),
-            acceptance_criteria: vec![],
-            context_refs: vec![],
-            approval: Default::default(),
-            execution: Default::default(),
-            deliverables: vec![],
+            ..Default::default()
         },
         submit: true,
     })
@@ -1014,7 +982,6 @@ fn task_context_refs_persist_context_for_links_and_search_tasks_matches_case_ins
         .create_task(CreateTaskInput {
             title: Some("实现 OAuth2 网关中间件".into()),
             spec: TaskSpec {
-                schema_version: 1,
                 source: TaskSource {
                     kind: TaskSourceKind::TodoDelegation,
                     ref_id: Some(src_todo.id.clone()),
@@ -1023,16 +990,13 @@ fn task_context_refs_persist_context_for_links_and_search_tasks_matches_case_ins
                 objective: "完成 Token 校验与限流保护".into(),
                 project_id: Some("gateway".into()),
                 workflow_id: "software-delivery-v1".into(),
-                role_profiles: HashMap::new(),
                 acceptance_criteria: vec!["单测全绿".into()],
                 context_refs: vec![
                     format!("ws://doc/{}", ctx_note.id),
                     format!("doc:{}", ctx_page.id),
                     "jira:SEC-42".into(),
                 ],
-                approval: Default::default(),
-                execution: Default::default(),
-                deliverables: vec![],
+                ..Default::default()
             },
             submit: false,
         })
@@ -1075,17 +1039,9 @@ fn task_context_refs_persist_context_for_links_and_search_tasks_matches_case_ins
         .create_task(CreateTaskInput {
             title: Some("数据库备份恢复演练".into()),
             spec: TaskSpec {
-                schema_version: 1,
-                source: TaskSource::default(),
                 objective: "补齐 SQLite Online Backup 与 oauth2 审计".into(),
-                project_id: None,
                 workflow_id: "software-delivery-v1".into(),
-                role_profiles: HashMap::new(),
-                acceptance_criteria: vec![],
-                context_refs: vec![],
-                approval: Default::default(),
-                execution: Default::default(),
-                deliverables: vec![],
+                ..Default::default()
             },
             submit: true,
         })

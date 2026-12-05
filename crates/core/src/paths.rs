@@ -105,6 +105,26 @@ impl AppPaths {
         self.data_dir.join("wiki-draft-files")
     }
 
+    /// 隔离 Git Worktree 托管根目录（`<data_dir>/worktrees`）。
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.data_dir.join("worktrees")
+    }
+
+    /// 无仓库任务受控沙箱根目录（`<data_dir>/sandboxes`）。
+    pub fn sandboxes_dir(&self) -> PathBuf {
+        self.data_dir.join("sandboxes")
+    }
+
+    /// 本地任务交付物与验证证据归档目录（`<data_dir>/artifacts`）。
+    pub fn artifacts_dir(&self) -> PathBuf {
+        self.data_dir.join("artifacts")
+    }
+
+    /// 本地守护进程运行态元数据文件（`<cache_dir>/daemon.json`，权限 0600）。
+    pub fn daemon_meta_file(&self) -> PathBuf {
+        self.cache_dir.join("daemon.json")
+    }
+
     /// 本地 IPC 元数据文件（包含鉴权 Token、协议端点与宿主 PID，权限 0600）。
     pub fn ipc_endpoint_file(&self) -> PathBuf {
         self.cache_dir.join("ipc-endpoint.json")
