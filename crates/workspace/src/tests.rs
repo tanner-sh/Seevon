@@ -824,9 +824,9 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
         .unwrap();
     }
 
-    // 2. 打开 v1 数据库：应自动生成 workspace-pre-v1-*.db 快照并平滑升级至 v2
+    // 2. 打开 v1 数据库：应自动生成 workspace-pre-v1-*.db 快照并平滑升级至最新 Schema
     let ws = Workspace::open(&v1_db_path).unwrap();
-    assert_eq!(ws.get_meta("schema_version").unwrap().as_deref(), Some("2"));
+    assert_eq!(ws.get_meta("schema_version").unwrap().as_deref(), Some("3"));
     assert_eq!(ws.device_id(), "v1-device-001");
     assert_eq!(ws.todos().unwrap().len(), 1);
     assert_eq!(ws.docs("note").unwrap().len(), 1);
@@ -1065,6 +1065,318 @@ fn task_context_refs_persist_context_for_links_and_search_tasks_matches_case_ins
     let hits_after_del = ws.search_tasks("oauth2", 10).unwrap();
     assert_eq!(hits_after_del.len(), 1);
     assert_eq!(hits_after_del[0].id, task_1.id);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v2_to_v3_migration_preserves_legacy_tasks_and_creates_pre_v2_backup() {
+    let dir = temp_dir("v2-to-v3");
+    let v2_db_path = dir.join("workspace.db");
+    {
+        let raw = rusqlite::Connection::open(&v2_db_path).unwrap();
+        raw.execute_batch(
+            r#"
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta (key, value) VALUES ('schema_version', '2');
+            INSERT INTO meta (key, value) VALUES ('device_id', 'v2-device-01');
+            CREATE TABLE todos (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+                markdown_notes INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
+                completed_at INTEGER, due TEXT, priority INTEGER NOT NULL DEFAULT 0,
+                sort REAL NOT NULL DEFAULT 0, ref_system TEXT, ref_key TEXT, ref_title TEXT,
+                source TEXT, source_title TEXT, source_due TEXT, auto_done INTEGER NOT NULL DEFAULT 0,
+                remind_at INTEGER, repeat TEXT, next_id TEXT, checklist TEXT NOT NULL DEFAULT '[]',
+                attachments TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE docs (
+                id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '', parent_id TEXT, sort REAL NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '[]', day TEXT, pinned INTEGER NOT NULL DEFAULT 0,
+                source_system TEXT, source_key TEXT, source_url TEXT, published_url TEXT,
+                attachments TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL,
+                base_at INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+                dirty INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL,
+                status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                spec_json TEXT NOT NULL, plan_json TEXT,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE approvals (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, subject_type TEXT NOT NULL,
+                subject_version INTEGER NOT NULL, requested_action TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending', decision_note TEXT,
+                created_at INTEGER NOT NULL, decided_at INTEGER
+            );
+            CREATE TABLE artifacts (
+                id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL,
+                title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '',
+                storage_ref TEXT, external_url TEXT,
+                verified INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+            );
+            INSERT INTO tasks VALUES (
+                'legacy-t1', '旧版任务', '重构鉴权逻辑', 'DRAFT', 2,
+                '{"schemaVersion":1,"source":{"kind":"manual"},"objective":"重构鉴权逻辑","workflowId":"software-delivery-v1"}',
+                NULL, 1000, 2000
+            );
+            INSERT INTO approvals VALUES ('legacy-ap1', 'legacy-t1', 'plan', 1, '批准旧方案', 'pending', NULL, 1500, NULL);
+            INSERT INTO artifacts VALUES ('legacy-art1', 'legacy-t1', 'summary', '旧摘要', '说明', NULL, NULL, 0, 1600);
+            "#,
+        )
+        .unwrap();
+    }
+
+    let ws = Workspace::open(&v2_db_path).unwrap();
+    assert_eq!(ws.get_meta("schema_version").unwrap().as_deref(), Some("3"));
+
+    let backups_dir = dir.join("backups");
+    let pre_v2_backups: Vec<_> = std::fs::read_dir(&backups_dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("workspace-pre-v2-") && n.ends_with(".db"))
+        })
+        .collect();
+    assert_eq!(pre_v2_backups.len(), 1, "升级非空 v2 库前必须自动生成 pre-v2 备份");
+
+    // 存量 v2 任务可直接继续通过 v3 事件溯源命令推进
+    let legacy = ws.get_task("legacy-t1").unwrap().unwrap();
+    assert_eq!(legacy.revision, 2);
+    assert_eq!(ws.list_approvals(Some("legacy-t1")).unwrap().len(), 1);
+    assert_eq!(ws.list_artifacts(Some("legacy-t1")).unwrap().len(), 1);
+
+    let queued = ws
+        .transition_task_status("legacy-t1", TaskStatus::Queued, Some(2))
+        .unwrap();
+    assert_eq!(queued.status, TaskStatus::Queued);
+    assert_eq!(queued.revision, 3);
+    assert_eq!(ws.list_task_events(Some("legacy-t1"), 0, 50).unwrap().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn event_sourced_projector_matches_cursor_replay_and_never_syncs_runtime_tables() {
+    use seevon_domain::{
+        Artifact, ArtifactKind, CheckoutMode, LineAnnotation, TaskCheckpoint, TaskCommand,
+        TaskDomainEvent, ValidationCheckResult, ValidationResult, apply_task_event,
+        synthesize_fast_thread_plan,
+    };
+
+    let dir = temp_dir("event-sourcing-v3");
+    let sync_root = dir.join("Seevon").join("v1");
+    let ws = Workspace::open(&dir.join("a.db")).unwrap();
+    let peer_ws = Workspace::open(&dir.join("b.db")).unwrap();
+
+    let (task, created_evs) = ws
+        .create_task_with_events(CreateTaskInput {
+            title: Some("事件溯源与同步投影闭环".into()),
+            spec: TaskSpec {
+                objective: "实现滑动窗口限流并验证事件重放".into(),
+                ..Default::default()
+            },
+            submit: true,
+        })
+        .unwrap();
+    assert_eq!(created_evs.len(), 1);
+    assert_eq!(created_evs[0].seq, 1);
+
+    let tid = task.id.clone();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::TransitionStatus {
+            expected_revision: None,
+            next_status: TaskStatus::Contextualizing,
+            reason: None,
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::TransitionStatus {
+            expected_revision: None,
+            next_status: TaskStatus::Planning,
+            reason: None,
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::CreatePlan {
+            expected_revision: None,
+            plan: synthesize_fast_thread_plan(&task.spec, 1),
+            approval_id: None,
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::TransitionStatus {
+            expected_revision: None,
+            next_status: TaskStatus::Running,
+            reason: None,
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::QueueFollowup {
+            followup_id: "fq-1".into(),
+            message: "限流阈值支持环境变量覆盖".into(),
+            line_annotations: vec![LineAnnotation {
+                file: "src/limiter.rs".into(),
+                old_line: None,
+                new_line: Some(42),
+                comment: "从配置注入窗口大小".into(),
+            }],
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::CaptureCheckpoint {
+            checkpoint: TaskCheckpoint {
+                task_id: tid.clone(),
+                turn_seq: 1,
+                git_ref: format!("refs/seevon/checkpoints/{tid}/turn/1"),
+                commit_hash: "deadbeef1111".into(),
+                tree_hash: "tree-hash-v1".into(),
+                summary: "完成限流核心与单元测试".into(),
+                files_changed: 2,
+                created_at: 2000,
+            },
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::TransitionStatus {
+            expected_revision: None,
+            next_status: TaskStatus::Verifying,
+            reason: None,
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::RecordValidationResult {
+            expected_revision: None,
+            result: ValidationResult {
+                contract_version: 1,
+                candidate_hash: "tree-hash-v1".into(),
+                evidence_hash: "sha256:evidence-1".into(),
+                validated_at: 3000,
+                checks: vec![ValidationCheckResult {
+                    check_id: "cargo-test".into(),
+                    passed: true,
+                    required: true,
+                    summary: "all tests passed".into(),
+                    exit_code: Some(0),
+                    duration_ms: 350,
+                    ..Default::default()
+                }],
+            },
+            require_delivery_approval: false,
+            delivery_approval_id: None,
+        },
+    )
+    .unwrap();
+    ws.execute_task_command(
+        &tid,
+        Some("run-1"),
+        TaskCommand::ConfirmDelivery {
+            expected_revision: None,
+            candidate_hash: "tree-hash-v1".into(),
+            artifacts: vec![Artifact {
+                id: "art-patch-1".into(),
+                task_id: tid.clone(),
+                kind: ArtifactKind::Patch,
+                title: "滑动窗口限流补丁".into(),
+                summary: "2 files changed".into(),
+                storage_ref: Some("artifacts/patch.diff".into()),
+                external_url: None,
+                candidate_hash: Some("tree-hash-v1".into()),
+                idempotency_key: Some("land-patch-1".into()),
+                receipt_json: None,
+                verified: true,
+                created_at: 4000,
+            }],
+            complete_task: true,
+        },
+    )
+    .unwrap();
+
+    // 1. 校验游标分页重放与读模型表 100% 一致（AG-03）
+    let all_events = ws.list_task_events(Some(&tid), 0, 500).unwrap();
+    assert!(all_events.len() >= 10);
+    let mid_seq = all_events[4].seq;
+    let tail_events = ws.list_task_events(Some(&tid), mid_seq, 500).unwrap();
+    assert_eq!(tail_events.len(), all_events.len() - 5);
+
+    let mut replayed = seevon_domain::TaskAggregate::default();
+    for env in &all_events {
+        let ev: TaskDomainEvent = serde_json::from_value(env.payload.clone()).unwrap();
+        apply_task_event(&mut replayed, &ev, env.timestamp);
+    }
+    let projected_task = ws.get_task(&tid).unwrap().unwrap();
+    assert_eq!(replayed.task.as_ref().unwrap(), &projected_task);
+    assert_eq!(projected_task.status, TaskStatus::Delivered);
+    assert_eq!(replayed.checkpoints, ws.list_task_checkpoints(&tid).unwrap());
+    assert_eq!(replayed.queued_followups, ws.list_queued_followups(&tid).unwrap());
+    assert_eq!(
+        replayed.latest_validation,
+        ws.latest_validation_result(&tid).unwrap()
+    );
+    assert_eq!(
+        ws.find_artifact_by_idempotency_key(&tid, "land-patch-1")
+            .unwrap()
+            .unwrap()
+            .id,
+        "art-patch-1"
+    );
+
+    // 2. 校验工作区独占租约与单调递增 fencing_token
+    let lease_1 = ws
+        .acquire_workspace_lease("/tmp/repo-x", &tid, "run-1", CheckoutMode::InPlaceLocal, 1234, 60_000)
+        .unwrap();
+    assert_eq!(lease_1.fencing_token, 1);
+    assert!(
+        ws.acquire_workspace_lease("/tmp/repo-x", "other-task", "run-2", CheckoutMode::InPlaceLocal, 1235, 60_000)
+            .is_err(),
+        "未过期的原位独占租约必须拒绝其他任务抢占"
+    );
+    ws.release_workspace_lease("/tmp/repo-x", lease_1.fencing_token)
+        .unwrap();
+    let lease_2 = ws
+        .acquire_workspace_lease("/tmp/repo-x", "other-task", "run-2", CheckoutMode::InPlaceLocal, 1235, 60_000)
+        .unwrap();
+    assert_eq!(lease_2.fencing_token, 2);
+    assert!(
+        !ws.heartbeat_workspace_lease("/tmp/repo-x", lease_1.fencing_token, 60_000)
+            .unwrap(),
+        "过期 fencing_token 续租必须被拒绝"
+    );
+
+    // 3. 校验 Seevon/v1/ 同步严格排除 task_events / checkpoints / followups / leases
+    ws.sync(&sync_root).unwrap();
+    peer_ws.sync(&sync_root).unwrap();
+    assert!(peer_ws.list_tasks().unwrap().is_empty());
+    assert!(peer_ws.list_task_events(None, 0, 100).unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -22,7 +22,7 @@ pub use model::*;
 pub use seevon_document::markdown::plain_text;
 pub use tasks::{CreateTaskInput, SaveAgentProfileInput, TaskRecord};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -124,10 +124,14 @@ CREATE TABLE IF NOT EXISTS approvals (
     id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     subject_type TEXT NOT NULL,
+    subject_id TEXT,
     subject_version INTEGER NOT NULL,
     requested_action TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
+    actor TEXT,
     decision_note TEXT,
+    payload_json TEXT,
+    expires_at INTEGER,
     created_at INTEGER NOT NULL,
     decided_at INTEGER
 );
@@ -140,8 +144,122 @@ CREATE TABLE IF NOT EXISTS artifacts (
     summary TEXT NOT NULL DEFAULT '',
     storage_ref TEXT,
     external_url TEXT,
+    candidate_hash TEXT,
+    idempotency_key TEXT,
+    receipt_json TEXT,
     verified INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    run_id TEXT,
+    aggregate_kind TEXT NOT NULL DEFAULT 'task',
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_events_task_seq ON task_events(task_id, seq);
+
+CREATE TABLE IF NOT EXISTS task_checkpoints (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    turn_seq INTEGER NOT NULL,
+    git_ref TEXT NOT NULL,
+    commit_hash TEXT NOT NULL,
+    tree_hash TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    files_changed INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, turn_seq)
+);
+
+CREATE TABLE IF NOT EXISTS queued_followups (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    annotations_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_queued_followups_task ON queued_followups(task_id, seq);
+
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    runtime TEXT NOT NULL DEFAULT 'local_daemon',
+    status TEXT NOT NULL DEFAULT 'running',
+    checkout_mode TEXT NOT NULL DEFAULT 'isolated_worktree',
+    worktree_path TEXT,
+    branch_name TEXT,
+    base_commit TEXT,
+    external_session_id TEXT,
+    active_profile_id TEXT,
+    active_turn_id TEXT,
+    active_turn_seq INTEGER NOT NULL DEFAULT 0,
+    candidate_hash TEXT,
+    lease_id TEXT,
+    fencing_token INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_task ON workflow_runs(task_id, attempt DESC);
+
+CREATE TABLE IF NOT EXISTS node_attempts (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'queued',
+    profile_id TEXT,
+    worktree_path TEXT,
+    branch_name TEXT,
+    external_session_id TEXT,
+    output_hash TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_node_attempts_task ON node_attempts(task_id, started_at);
+
+CREATE TABLE IF NOT EXISTS validation_results (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    contract_version INTEGER NOT NULL DEFAULT 1,
+    candidate_hash TEXT NOT NULL,
+    evidence_hash TEXT NOT NULL DEFAULT '',
+    passed INTEGER NOT NULL DEFAULT 0,
+    checks_json TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_validation_results_task ON validation_results(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_leases (
+    workspace_key TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    checkout_mode TEXT NOT NULL,
+    fencing_token INTEGER NOT NULL,
+    pid INTEGER NOT NULL,
+    acquired_at INTEGER NOT NULL,
+    heartbeat_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS worktree_hook_approvals (
+    repo_path TEXT NOT NULL,
+    config_sha256 TEXT NOT NULL,
+    approved_by TEXT NOT NULL,
+    approved_at INTEGER NOT NULL,
+    PRIMARY KEY (repo_path, config_sha256)
 );
 
 CREATE TABLE IF NOT EXISTS agent_profiles (
@@ -1771,7 +1889,7 @@ fn rebuild_docs_fts(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// 版本化数据库 Schema 迁移器（支持全新初始化与 `v1 -> v2` 自动安全快照及平滑升级）。
+/// 版本化数据库 Schema 迁移器（支持全新初始化与 `v1 -> v2 -> v3` 自动安全快照及平滑升级）。
 fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
     let stored_version = read_schema_version(conn)?;
     if let Some(ver) = stored_version
@@ -1799,9 +1917,18 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
 
     let from_version = stored_version.unwrap_or(1);
     let docs_missing_attachments = has_table(conn, "docs")? && !has_column(conn, "docs", "attachments")?;
-    let needs_v2_upgrade = from_version < 2 || docs_missing_attachments;
+    let approvals_missing_v3 =
+        has_table(conn, "approvals")? && !has_column(conn, "approvals", "subject_id")?;
+    let artifacts_missing_v3 =
+        has_table(conn, "artifacts")? && !has_column(conn, "artifacts", "candidate_hash")?;
+    let missing_task_events = !has_table(conn, "task_events")?;
+    let needs_upgrade = from_version < CURRENT_SCHEMA_VERSION
+        || docs_missing_attachments
+        || approvals_missing_v3
+        || artifacts_missing_v3
+        || missing_task_events;
 
-    if needs_v2_upgrade {
+    if needs_upgrade {
         if let Some(db_file) = pre_backup_db_path
             && has_user_records(conn)?
         {
@@ -1819,15 +1946,37 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
             tx.execute("ALTER TABLE docs ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'", [])
                 .db()?;
         }
-        // 清理遗留的日记记录与对应关联/全文索引
-        tx.execute("UPDATE docs SET deleted = 1, dirty = 0 WHERE kind = 'daily' AND deleted = 0", [])
+        // v2 -> v3 扩展列
+        for (col, ddl) in [
+            ("subject_id", "ALTER TABLE approvals ADD COLUMN subject_id TEXT"),
+            ("actor", "ALTER TABLE approvals ADD COLUMN actor TEXT"),
+            ("payload_json", "ALTER TABLE approvals ADD COLUMN payload_json TEXT"),
+            ("expires_at", "ALTER TABLE approvals ADD COLUMN expires_at INTEGER"),
+        ] {
+            if !has_column(&tx, "approvals", col)? {
+                tx.execute(ddl, []).db()?;
+            }
+        }
+        for (col, ddl) in [
+            ("candidate_hash", "ALTER TABLE artifacts ADD COLUMN candidate_hash TEXT"),
+            ("idempotency_key", "ALTER TABLE artifacts ADD COLUMN idempotency_key TEXT"),
+            ("receipt_json", "ALTER TABLE artifacts ADD COLUMN receipt_json TEXT"),
+        ] {
+            if !has_column(&tx, "artifacts", col)? {
+                tx.execute(ddl, []).db()?;
+            }
+        }
+        if from_version < 2 || docs_missing_attachments {
+            // 清理遗留的日记记录与对应关联/全文索引
+            tx.execute("UPDATE docs SET deleted = 1, dirty = 0 WHERE kind = 'daily' AND deleted = 0", [])
+                .db()?;
+            tx.execute(
+                "DELETE FROM object_links WHERE source_type = 'doc' AND source_id IN (SELECT id FROM docs WHERE kind = 'daily')",
+                [],
+            )
             .db()?;
-        tx.execute(
-            "DELETE FROM object_links WHERE source_type = 'doc' AND source_id IN (SELECT id FROM docs WHERE kind = 'daily')",
-            [],
-        )
-        .db()?;
-        rebuild_docs_fts(&tx)?;
+            rebuild_docs_fts(&tx)?;
+        }
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
             params![CURRENT_SCHEMA_VERSION.to_string()],

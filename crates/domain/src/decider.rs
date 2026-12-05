@@ -1245,6 +1245,12 @@ pub fn decide(
 
         TaskCommand::CancelTask { expected_revision } => {
             let task = state.check_revision(*expected_revision)?;
+            if task.status == TaskStatus::Cancelling {
+                return Err(DeciderError::InvalidTransition {
+                    from: TaskStatus::Cancelling.as_str().into(),
+                    to: TaskStatus::Cancelling.as_str().into(),
+                });
+            }
             let target = [TaskStatus::Cancelled, TaskStatus::Cancelling]
                 .into_iter()
                 .find(|next| task.status.can_transition_to(*next))
