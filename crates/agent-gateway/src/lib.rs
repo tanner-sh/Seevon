@@ -1,0 +1,597 @@
+//! Seevon Agent Gateway（BYOA / BYOK 有状态全双工适配器与四点合规门禁，PRD §07–§08）。
+//! 零 Tauri 与本地 SQLite 框架耦合，绝不修改用户主目录下的全局 Agent 配置文件。
+
+pub mod acp;
+pub mod adapter;
+pub mod claude;
+pub mod codex;
+pub mod discovery;
+pub mod redact;
+
+use std::path::PathBuf;
+
+use seevon_domain::{
+    AgentProfile, ComplianceCheckReport, ComplianceCheckpoint, ProviderCompliancePolicy,
+    ProviderType,
+};
+
+pub use acp::{AcpAdapter, resolve_jailed_workspace_path};
+pub use adapter::{
+    AgentAdapter, AgentCapabilities, AgentSession, DiscoveredProvider, EventStream, GatewayError,
+    GatewayResult, PermissionDecision, ProviderProbeResult, ProviderStatus, SessionEvent,
+    SessionOpenRequest, SessionResumeRequest, SteerInput, TurnId, TurnRequest, UserInputResponse,
+    format_prompt_with_annotations,
+};
+pub use claude::ClaudeStreamJsonAdapter;
+pub use codex::{CodexAppServerAdapter, CodexExecAdapter};
+pub use discovery::{
+    augmented_search_dirs, capabilities_for, default_binary_names, discover_local_providers,
+    enforce_compliance_checkpoint, probe_agent_profile, resolve_binary,
+};
+pub use redact::{SecretRedactor, redact_common_token_patterns};
+
+/// 在通过四点合规检查后，按 `AgentProfile` 与本机二进制实际能力创建对应有状态协议适配器。
+pub async fn create_adapter_for_profile(
+    profile: &AgentProfile,
+    checkpoint: ComplianceCheckpoint,
+    policies: &[ProviderCompliancePolicy],
+    has_byok_key: bool,
+) -> GatewayResult<(Box<dyn AgentAdapter>, AgentCapabilities, ComplianceCheckReport)> {
+    let (bin_path, caps, report) =
+        enforce_compliance_checkpoint(profile, checkpoint, policies, has_byok_key).await?;
+    let adapter = instantiate_adapter(profile.provider_type, bin_path, profile.custom_args.clone(), &caps);
+    Ok((adapter, caps, report))
+}
+
+pub fn instantiate_adapter(
+    provider: ProviderType,
+    binary_path: PathBuf,
+    custom_args: Vec<String>,
+    caps: &AgentCapabilities,
+) -> Box<dyn AgentAdapter> {
+    match provider {
+        ProviderType::CodexCli => {
+            if caps.protocol == "codex-app-server" {
+                Box::new(CodexAppServerAdapter::new(binary_path, custom_args))
+            } else {
+                Box::new(CodexExecAdapter::new(binary_path, custom_args))
+            }
+        }
+        ProviderType::ClaudeCode => Box::new(ClaudeStreamJsonAdapter::new(binary_path, custom_args)),
+        ProviderType::Antigravity
+        | ProviderType::GeminiCli
+        | ProviderType::OpenCode
+        | ProviderType::AcpGeneric
+        | ProviderType::Custom => Box::new(AcpAdapter::new(provider, binary_path, custom_args)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use seevon_core::AppPaths;
+    use seevon_domain::{
+        AgentProfile, ComplianceCheckpoint, InteractionMode, LineAnnotation, PermissionMode,
+        ProviderType, default_provider_policies,
+    };
+
+    use super::*;
+
+    fn make_executable_python_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/usr/bin/env python3\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        p
+    }
+
+    #[tokio::test]
+    async fn codex_app_server_contract_supports_steer_approval_question_and_secret_redaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_paths = AppPaths::from_home(tmp.path().join("app"));
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let mock_codex = make_executable_python_script(
+            tmp.path(),
+            "mock-codex",
+            r#"
+import sys, json
+
+thread_id = "th-codex-001"
+turn_id = "turn-codex-1"
+steered_notes = []
+
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"id": mid, "result": {"userAgent": "codex-mock"}}) + "\n")
+        sys.stdout.flush()
+    elif method == "thread/start":
+        sys.stdout.write(json.dumps({"id": mid, "result": {"thread": {"id": thread_id}}}) + "\n")
+        sys.stdout.flush()
+    elif method == "thread/resume":
+        sys.stdout.write(json.dumps({"id": mid, "result": {"thread": {"id": msg["params"]["threadId"]}}}) + "\n")
+        sys.stdout.flush()
+    elif method == "turn/start":
+        sys.stdout.write(json.dumps({"id": mid, "result": {"turn": {"id": turn_id}}}) + "\n")
+        sys.stdout.write(json.dumps({"method": "turn/started", "params": {"turn": {"id": turn_id}}}) + "\n")
+        # Request command approval from host
+        sys.stdout.write(json.dumps({
+            "id": "srv-perm-1",
+            "method": "item/commandExecution/requestApproval",
+            "params": {"command": ["cargo", "test"], "keyLeak": "sk-proj-1234567890abcdef"}
+        }) + "\n")
+        sys.stdout.flush()
+    elif method == "turn/steer":
+        steered_notes.append(msg["params"]["input"][0]["text"])
+        sys.stdout.write(json.dumps({"id": mid, "result": {}}) + "\n")
+        sys.stdout.flush()
+    elif mid == "srv-perm-1":
+        # After permission approved, ask structured user question
+        sys.stdout.write(json.dumps({
+            "id": "srv-q-1",
+            "method": "item/tool/requestUserInput",
+            "params": {
+                "questions": [{
+                    "id": "rate_scope",
+                    "question": "限流维度选择？",
+                    "options": [{"label": "按租户", "description": "推荐"}]
+                }]
+            }
+        }) + "\n")
+        sys.stdout.flush()
+    elif mid == "srv-q-1":
+        ans = msg["result"]["answers"]["rate_scope"]["answers"][0]
+        steer_txt = "|".join(steered_notes)
+        sys.stdout.write(json.dumps({
+            "method": "item/agentMessage/delta",
+            "params": {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": "m1",
+                "delta": f"已按[{ans}]与引导[{steer_txt}]完成修改，过滤密钥 sk-secret9876543210abcd"
+            }
+        }) + "\n")
+        sys.stdout.write(json.dumps({
+            "method": "turn/completed",
+            "params": {"threadId": thread_id, "turn": {"id": turn_id, "status": "completed"}}
+        }) + "\n")
+        sys.stdout.flush()
+"#,
+        );
+
+        let adapter = CodexAppServerAdapter::new(mock_codex, vec![]);
+        let mut session = adapter
+            .open_session(SessionOpenRequest {
+                task_id: "t-codex".into(),
+                app_paths,
+                workspace_root: ws,
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::Supervised,
+                model: Some("gpt-5-codex".into()),
+                system_instructions: Some("遵守项目规范".into()),
+                api_key: Some("sk-my-custom-key-00001111".into()),
+                extra_args: vec![],
+                allow_network: true,
+                read_only_workspace: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(session.external_session_id().as_deref(), Some("th-codex-001"));
+
+        let mut events = session.take_events().unwrap();
+        let tid = session
+            .start_turn(TurnRequest {
+                prompt: "实现限流中间件".into(),
+                line_annotations: vec![],
+            })
+            .await
+            .unwrap();
+
+        session
+            .steer_turn(
+                tid,
+                SteerInput {
+                    message: "窗口改为60秒".into(),
+                    line_annotations: vec![LineAnnotation {
+                        file: "src/limiter.rs".into(),
+                        old_line: None,
+                        new_line: Some(18),
+                        comment: "提取常量".into(),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut final_summary = String::new();
+        while let Some(ev) = events.recv().await {
+            match ev {
+                SessionEvent::PermissionRequested { request_id, summary, .. } => {
+                    assert!(!summary.contains("1234567890abcdef"), "事件流中的密钥必须被脱敏");
+                    session
+                        .respond_permission(PermissionDecision {
+                            request_id,
+                            approved: true,
+                            allow_for_session: false,
+                            note: None,
+                        })
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::InputRequested { request_id, questions } => {
+                    assert_eq!(questions[0].id, "rate_scope");
+                    let mut answers = HashMap::new();
+                    answers.insert("rate_scope".into(), vec!["按租户".into()]);
+                    session
+                        .respond_input(UserInputResponse { request_id, answers })
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::TurnCompleted { summary, .. } => {
+                    final_summary = summary;
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(final_summary.contains("已按[按租户]"));
+        assert!(final_summary.contains("窗口改为60秒"));
+        assert!(final_summary.contains("src/limiter.rs:18"));
+        assert!(!final_summary.contains("secret9876543210abcd"), "输出中的 token 必须被自动脱敏");
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn claude_stream_json_and_acp_antigravity_contracts_and_exec_fallback_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_paths = AppPaths::from_home(tmp.path().join("app"));
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("hello.txt"), "initial-content").unwrap();
+
+        // 1. CodexExecAdapter 批处理回退必须对 `steer_turn` 返回明确的 `Unsupported`（AG-03）
+        let exec_adapter = CodexExecAdapter::new(PathBuf::from("/usr/bin/true"), vec![]);
+        let exec_sess = exec_adapter
+            .open_session(SessionOpenRequest {
+                task_id: "t-exec".into(),
+                app_paths: app_paths.clone(),
+                workspace_root: ws.clone(),
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::AutoEdit,
+                model: None,
+                system_instructions: None,
+                api_key: None,
+                extra_args: vec![],
+                allow_network: false,
+                read_only_workspace: false,
+            })
+            .await
+            .unwrap();
+        let steer_err = exec_sess
+            .steer_turn("turn-1".into(), SteerInput::default())
+            .await
+            .unwrap_err();
+        assert!(steer_err.is_unsupported());
+        exec_sess.close().await.unwrap();
+
+        // 2. Claude 双向 stream-json 契约回放测试（含 AskUserQuestion 控制回调与费用遥测）
+        let mock_claude = make_executable_python_script(
+            tmp.path(),
+            "mock-claude",
+            r#"
+import sys, json
+
+sys.stdout.write(json.dumps({"type": "system", "subtype": "init", "session_id": "claude-sess-77"}) + "\n")
+sys.stdout.flush()
+
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    frame = json.loads(raw.strip())
+    if frame.get("type") == "user":
+        sys.stdout.write(json.dumps({
+            "type": "control_request",
+            "request_id": "ctl-ask-1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "input": {"questions": [{"id": "db", "question": "选择存储引擎？", "options": [{"label": "SQLite"}]}]}
+            }
+        }) + "\n")
+        sys.stdout.flush()
+    elif frame.get("type") == "control_response":
+        ans = frame["response"]["response"]["updatedInput"]["answers"]["db"]
+        sys.stdout.write(json.dumps({
+            "type": "assistant",
+            "session_id": "claude-sess-77",
+            "message": {"content": [{"type": "text", "text": f"Claude 采用 {ans} 完成实现"}]}
+        }) + "\n")
+        sys.stdout.write(json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "session_id": "claude-sess-77",
+            "total_cost_usd": 0.042,
+            "usage": {"input_tokens": 1200, "output_tokens": 350}
+        }) + "\n")
+        sys.stdout.flush()
+"#,
+        );
+
+        let claude = ClaudeStreamJsonAdapter::new(mock_claude, vec![]);
+        let mut claude_sess = claude
+            .open_session(SessionOpenRequest {
+                task_id: "t-claude".into(),
+                app_paths: app_paths.clone(),
+                workspace_root: ws.clone(),
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::AutoEdit,
+                model: None,
+                system_instructions: None,
+                api_key: Some("sk-ant-testkey1234567890".into()),
+                extra_args: vec![],
+                allow_network: true,
+                read_only_workspace: false,
+            })
+            .await
+            .unwrap();
+        let mut claude_ev = claude_sess.take_events().unwrap();
+        claude_sess
+            .start_turn(TurnRequest {
+                prompt: "构建持久化层".into(),
+                line_annotations: vec![],
+            })
+            .await
+            .unwrap();
+
+        let mut claude_summary = String::new();
+        let mut recorded_cost = None;
+        while let Some(ev) = claude_ev.recv().await {
+            match ev {
+                SessionEvent::InputRequested { request_id, .. } => {
+                    let mut answers = HashMap::new();
+                    answers.insert("db".into(), vec!["SQLite WAL".into()]);
+                    claude_sess
+                        .respond_input(UserInputResponse { request_id, answers })
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::UsageUpdated { cost_usd_micros, .. } => {
+                    recorded_cost = cost_usd_micros;
+                }
+                SessionEvent::TurnCompleted { summary, .. } => {
+                    claude_summary = summary;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(claude_sess.external_session_id().as_deref(), Some("claude-sess-77"));
+        assert_eq!(recorded_cost, Some(42_000));
+        assert!(claude_summary.contains("SQLite WAL"));
+        claude_sess.close().await.unwrap();
+
+        // 3. Antigravity `agy acp --stdio` 全双工 ACP 契约回放（含反向权限请求、受控文件读写与越界路径拒绝，AG-05 / D-09）
+        let mock_agy = make_executable_python_script(
+            tmp.path(),
+            "mock-agy",
+            r#"
+import sys, json
+
+prompt_req_id = None
+
+while True:
+    raw = sys.stdin.readline()
+    if not raw:
+        break
+    frame = json.loads(raw.strip())
+    method = frame.get("method")
+    mid = frame.get("id")
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/new":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-acp-99"}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/prompt":
+        prompt_req_id = mid
+        # 1) Try reading outside workspace -> must fail with JSON-RPC error
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": "fs-bad", "method": "fs/read_text_file", "params": {"path": "../secret.txt"}}) + "\n")
+        sys.stdout.flush()
+    elif mid == "fs-bad":
+        assert "error" in frame
+        # 2) Read allowed file inside workspace
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": "fs-ok", "method": "fs/read_text_file", "params": {"path": "hello.txt"}}) + "\n")
+        sys.stdout.flush()
+    elif mid == "fs-ok":
+        text = frame["result"]["content"]
+        # 3) Request permission
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": "perm-acp-1",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "agy-acp-99",
+                "toolCall": {"toolCallId": "tc1", "title": f"写入更新 ({text})", "kind": "execute"},
+                "options": [
+                    {"optionId": "opt-allow", "kind": "allow_once", "name": "Allow"},
+                    {"optionId": "opt-deny", "kind": "reject_once", "name": "Reject"}
+                ]
+            }
+        }) + "\n")
+        sys.stdout.flush()
+    elif mid == "perm-acp-1":
+        chosen = frame["result"]["outcome"]["optionId"]
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": "fs-w", "method": "fs/write_text_file", "params": {"path": "hello.txt", "content": f"updated:{chosen}"}}) + "\n")
+        sys.stdout.flush()
+    elif mid == "fs-w":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "agy-acp-99",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ACP 全双工改造完成"}}
+            }
+        }) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": prompt_req_id, "result": {"stopReason": "end_turn"}}) + "\n")
+        sys.stdout.flush()
+"#,
+        );
+
+        let agy = AcpAdapter::new(ProviderType::Antigravity, mock_agy, vec!["acp".into(), "--stdio".into()]);
+        let mut agy_sess = agy
+            .open_session(SessionOpenRequest {
+                task_id: "t-agy".into(),
+                app_paths,
+                workspace_root: ws.clone(),
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::Supervised,
+                model: None,
+                system_instructions: None,
+                api_key: None,
+                extra_args: vec![],
+                allow_network: true,
+                read_only_workspace: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(agy_sess.external_session_id().as_deref(), Some("agy-acp-99"));
+
+        let mut agy_ev = agy_sess.take_events().unwrap();
+        agy_sess
+            .start_turn(TurnRequest {
+                prompt: "更新 hello.txt".into(),
+                line_annotations: vec![],
+            })
+            .await
+            .unwrap();
+
+        let mut agy_done = String::new();
+        while let Some(ev) = agy_ev.recv().await {
+            match ev {
+                SessionEvent::PermissionRequested { request_id, .. } => {
+                    agy_sess
+                        .respond_permission(PermissionDecision {
+                            request_id,
+                            approved: true,
+                            allow_for_session: false,
+                            note: None,
+                        })
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::TurnCompleted { summary, .. } => {
+                    agy_done = summary;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(agy_done, "ACP 全双工改造完成");
+        assert_eq!(std::fs::read_to_string(ws.join("hello.txt")).unwrap(), "updated:opt-allow");
+        agy_sess.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sec01_blocks_unauthenticated_or_disallowed_consumer_oauth_at_all_checkpoints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock_unauth_codex = make_executable_python_script(
+            tmp.path(),
+            "codex-oauth",
+            r#"
+import sys
+if "login" in sys.argv and "status" in sys.argv:
+    print("Logged in using ChatGPT Plus")
+elif "--version" in sys.argv:
+    print("codex-cli 0.173.0")
+"#,
+        );
+        let profile = AgentProfile {
+            id: "p-oauth".into(),
+            name: "Codex Personal".into(),
+            provider_type: ProviderType::CodexCli,
+            role_default: Some("developer".into()),
+            model: None,
+            executable_path: Some(mock_unauth_codex.to_string_lossy().to_string()),
+            default_interaction_mode: InteractionMode::Build,
+            default_permission_mode: PermissionMode::AutoEdit,
+            custom_args: vec![],
+            has_api_key: false,
+            enabled: true,
+            updated_at: 1000,
+        };
+        let policies = default_provider_policies();
+
+        // 无 BYOK Key 且 CLI 为个人订阅登录时，Codex 默认策略必须在四个检查点全部拒绝自动编排
+        for cp in [
+            ComplianceCheckpoint::SessionOpen,
+            ComplianceCheckpoint::SessionResume,
+            ComplianceCheckpoint::ProviderSwitch,
+            ComplianceCheckpoint::NodeSchedule,
+        ] {
+            let err = enforce_compliance_checkpoint(&profile, cp, &policies, false)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, GatewayError::ComplianceDenied(_)));
+        }
+
+        // 提供独立 BYOK API Key 后，四点合规门禁条件放行
+        let (_bin, _caps, rep) = enforce_compliance_checkpoint(
+            &profile,
+            ComplianceCheckpoint::SessionOpen,
+            &policies,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(rep.allowed);
+    }
+
+    #[tokio::test]
+    async fn local_provider_discovery_is_read_only_and_never_touches_global_agent_configs() {
+        let home = dirs::home_dir();
+        let before_codex = home
+            .as_ref()
+            .and_then(|h| std::fs::metadata(h.join(".codex/config.toml")).ok())
+            .and_then(|m| m.modified().ok());
+        let before_claude = home
+            .as_ref()
+            .and_then(|h| std::fs::metadata(h.join(".claude/settings.json")).ok())
+            .and_then(|m| m.modified().ok());
+
+        let discovered = discover_local_providers(&[]).await;
+        assert_eq!(discovered.len(), 5);
+
+        let after_codex = home
+            .as_ref()
+            .and_then(|h| std::fs::metadata(h.join(".codex/config.toml")).ok())
+            .and_then(|m| m.modified().ok());
+        let after_claude = home
+            .as_ref()
+            .and_then(|h| std::fs::metadata(h.join(".claude/settings.json")).ok())
+            .and_then(|m| m.modified().ok());
+        assert_eq!(before_codex, after_codex, "严禁修改用户 ~/.codex/config.toml");
+        assert_eq!(before_claude, after_claude, "严禁修改用户 ~/.claude/settings.json");
+    }
+}

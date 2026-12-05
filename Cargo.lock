@@ -4248,6 +4248,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "seevon-agent-gateway"
+version = "0.1.2"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dirs",
+ "seevon-core",
+ "seevon-domain",
+ "seevon-execution",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "seevon-application"
 version = "0.1.3"
 dependencies = [

@@ -11,6 +11,7 @@ members = [
     "crates/preview",
     "crates/desktop-os",
     "crates/execution",
+    "crates/agent-gateway",
     "crates/application",
     "crates/mcp",
     "crates/cli",
@@ -33,6 +34,7 @@ seevon-gitlab = { path = "crates/gitlab" }
 seevon-preview = { path = "crates/preview" }
 seevon-desktop-os = { path = "crates/desktop-os" }
 seevon-execution = { path = "crates/execution" }
+seevon-agent-gateway = { path = "crates/agent-gateway" }
 seevon-application = { path = "crates/application", default-features = false }
 seevon-mcp = { path = "crates/mcp", default-features = false }
 
