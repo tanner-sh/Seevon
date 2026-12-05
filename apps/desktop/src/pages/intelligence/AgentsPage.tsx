@@ -225,7 +225,7 @@ export function AgentsPage() {
     try {
       const result = await api.agentProfileProbe(profileId);
       setProbeResults((prev) => ({ ...prev, [profileId]: result }));
-      toast(result.healthy ? "连接与合规探测通过" : "探测发现异常，请查看详情");
+      toast(result.readyForExecution ? "连接与合规探测通过" : "探测发现限制或异常，请查看详情");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -277,18 +277,18 @@ export function AgentsPage() {
               )}
               <div className="policy-scope-head" style={{ marginTop: 4 }}>
                 <span className="small">{AUTH_KIND_LABELS[d.authKind] ?? d.authKind}</span>
-                <span className={`tone-chip ${DECISION_TONES[d.automatedAllowed]}`}>
-                  {DECISION_LABELS[d.automatedAllowed]}
+                <span className={`tone-chip ${DECISION_TONES[d.compliance.decision]}`}>
+                  {DECISION_LABELS[d.compliance.decision]}
                 </span>
               </div>
-              <div className="muted small">{d.authDetail || d.complianceReason}</div>
+              <div className="muted small">{d.authDetail || d.compliance.reason}</div>
 
               <div className="composer-chips" style={{ marginTop: 4 }}>
                 <span className="pill small">{d.capabilities.protocol}</span>
-                {d.capabilities.statefulSession && <span className="pill small">有状态会话</span>}
-                {d.capabilities.liveSteer && <span className="pill small">实时 Steer</span>}
+                {d.capabilities.statefulMultiTurn && <span className="pill small">有状态会话</span>}
+                {d.capabilities.steerTurn && <span className="pill small">实时 Steer</span>}
                 {d.capabilities.resumeSession && <span className="pill small">断线恢复</span>}
-                {d.capabilities.planModeSwitch && <span className="pill small">Plan 模式</span>}
+                {d.capabilities.planMode && <span className="pill small">Plan 模式</span>}
               </div>
 
               {d.installed && (
@@ -485,18 +485,15 @@ export function AgentsPage() {
                   </div>
 
                   {probe && (
-                    <div className={`probe-banner ${probe.healthy ? "ok" : "error"}`}>
-                      {probe.healthy ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+                    <div className={`probe-banner ${probe.readyForExecution ? "ok" : "error"}`}>
+                      {probe.readyForExecution ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
                       <span className="small grow">
-                        <strong>{probe.healthy ? "探测通过" : "探测未通过"}</strong>
+                        <strong>{probe.readyForExecution ? "可执行就绪" : "不可自动执行"}</strong>
                         {" · "}
                         协议 <code>{probe.capabilities.protocol}</code>
                         {probe.version ? ` · ${probe.version}` : ""}
                         {" · "}
-                        {probe.latencyMs}ms
-                        {" · "}
-                        {probe.compliance.reason}
-                        {probe.error ? `（${probe.error}）` : ""}
+                        {probe.message || probe.compliance.reason}
                       </span>
                     </div>
                   )}

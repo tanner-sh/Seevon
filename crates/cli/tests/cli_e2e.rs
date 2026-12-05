@@ -533,6 +533,195 @@ fn cli_daemon_lifecycle_and_task_workbench_commands_work_end_to_end() {
     assert_eq!(stopped["online"], false);
 }
 
+#[cfg(feature = "intelligence")]
+#[test]
+fn cli_daemon_full_fast_thread_worktree_checkpoint_validation_and_delivery_e2e() {
+    let home = tempfile::tempdir().unwrap();
+    let creds_file = home.path().join("e2e-creds.json");
+    let repo_dir = tempfile::tempdir().unwrap();
+    let mock_bin_dir = tempfile::tempdir().unwrap();
+
+    // 1. 初始化真实本地 Git 仓库
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo_dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Seevon E2E"]);
+    run_git(&["config", "user.email", "e2e@seevon.local"]);
+    std::fs::write(repo_dir.path().join("README.md"), "# Demo Repo\n").unwrap();
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "initial commit"]);
+
+    // 2. 构造符合 Claude Code stream-json 官方协议的跨进程测试桩脚本
+    let mock_claude = mock_bin_dir.path().join("mock-claude");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys
+
+if "--version" in sys.argv:
+    print("claude 1.2.3-mock")
+    sys.exit(0)
+
+# 验证隔离 BYOK API Key 已仅对子进程环境注入
+assert os.environ.get("ANTHROPIC_API_KEY", "").startswith("sk-ant-e2e-"), "missing isolated API key"
+
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-cli-e2e"}), flush=True)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    frame = json.loads(raw)
+    if frame.get("type") == "user":
+        with open("feature.txt", "w", encoding="utf-8") as f:
+            f.write("implemented in isolated worktree\n")
+        print(json.dumps({
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "已在隔离 Worktree 完成 feature.txt 实现。"}]}
+        }), flush=True)
+        print(json.dumps({
+            "type": "result",
+            "subtype": "success",
+            "session_id": "sess-cli-e2e",
+            "result": "已在隔离 Worktree 完成 feature.txt 实现。",
+            "usage": {"input_tokens": 120, "output_tokens": 45},
+            "total_cost_usd": 0.0012
+        }), flush=True)
+        break
+"#;
+    std::fs::write(&mock_claude, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&mock_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let run_cli = |args: &[&str]| -> Value {
+        let out = Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "seevon {args:?} failed (code {:?}): stdout={} stderr={}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // 3. 启动真实后台守护进程，登记带隔离 BYOK 密钥的 Profile 并执行健康探测
+    let daemon = run_cli(&["--json", "daemon", "start"]);
+    assert_eq!(daemon["online"], true);
+
+    let profile = run_cli(&[
+        "--json",
+        "task",
+        "profile-save",
+        "--name",
+        "E2E Claude",
+        "--provider",
+        "claude_code",
+        "--executable",
+        mock_claude.to_str().unwrap(),
+        "--api-key",
+        "sk-ant-e2e-secret-999",
+    ]);
+    let profile_id = profile["id"].as_str().unwrap().to_string();
+    assert_eq!(profile["hasApiKey"], true);
+
+    let probe = run_cli(&["--json", "task", "probe", &profile_id]);
+    assert_eq!(probe["readyForExecution"], true);
+    assert_eq!(probe["compliance"]["allowed"], true);
+
+    // 4. 创建来源待办并委托给后台守护进程在 IsolatedWorktree 中执行
+    let todo = run_cli(&["--json", "todo", "add", "实现 feature.txt 并自动交付"]);
+    let todo_id = todo["id"].as_str().unwrap().to_string();
+
+    let created = run_cli(&[
+        "--json",
+        "task",
+        "create",
+        "请在工作区新建 feature.txt",
+        "--from-todo",
+        &todo_id,
+        "--workspace",
+        repo_dir.path().to_str().unwrap(),
+        "--profile-id",
+        &profile_id,
+        "--submit",
+    ]);
+    let task_id = created["id"].as_str().unwrap().to_string();
+
+    // 5. 轮询等待后台守护进程完成会话轮次、隐藏检查点捕获与 D-10 独立验收（进入 AWAITING_APPROVAL）
+    let mut final_wb = Value::Null;
+    for _ in 0..80 {
+        let wb = run_cli(&["--json", "task", "workbench", &task_id]);
+        let st = wb["task"]["status"].as_str().unwrap_or("");
+        if st == "AWAITING_APPROVAL" || st == "DELIVERED" || st == "FAILED" {
+            final_wb = wb;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        final_wb["task"]["status"],
+        "AWAITING_APPROVAL",
+        "unexpected workbench state: {final_wb}"
+    );
+    assert!(
+        !final_wb["checkpoints"].as_array().unwrap().is_empty(),
+        "expected turn checkpoint"
+    );
+    assert!(
+        final_wb["latestValidation"]["candidateHash"].as_str().is_some(),
+        "expected D-10 validation result"
+    );
+
+    // 此时原仓库目录仍保持干净（证明 IsolatedWorktree 物理隔离生效）
+    assert!(!repo_dir.path().join("feature.txt").exists());
+
+    // 6. 查询三态结构化 Diff，确认检测到 feature.txt 新增
+    let diff = run_cli(&["--json", "task", "diff", &task_id, "--scope", "branch"]);
+    assert!(
+        diff["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "feature.txt")
+    );
+
+    // 7. 确认交付并将已验真补丁应用回原仓库，同时核验来源待办已自动勾选完成、密钥未泄露到事件流
+    let delivered = run_cli(&["--json", "task", "deliver", &task_id, "--apply-patch"]);
+    assert_eq!(delivered["task"]["status"], "DELIVERED");
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.path().join("feature.txt")).unwrap(),
+        "implemented in isolated worktree\n"
+    );
+
+    let updated_todo = run_cli(&["--json", "todo", "get", &todo_id]);
+    assert_eq!(updated_todo["done"], true);
+
+    let events_raw = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "task", "events", "--task-id", &task_id])
+        .output()
+        .unwrap()
+        .stdout;
+    let events_str = String::from_utf8_lossy(&events_raw);
+    assert!(!events_str.contains("sk-ant-e2e-secret-999"), "API key must never leak into events");
+
+    let stopped = run_cli(&["--json", "daemon", "stop"]);
+    assert_eq!(stopped["online"], false);
+}
+
 #[cfg(not(feature = "intelligence"))]
 #[test]
 fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {

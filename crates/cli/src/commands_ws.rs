@@ -368,6 +368,26 @@ pub enum TaskCmd {
     Providers,
     /// 查看已配置的 Agent Profiles
     Profiles,
+    /// 新增或更新本机 Agent Profile（支持绑定隔离 BYOK API Key）
+    ProfileSave {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        name: String,
+        /// codex_cli | claude_code | acp_generic | open_code | gemini_cli | antigravity | custom
+        #[arg(long, default_value = "codex_cli")]
+        provider: String,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        executable: Option<String>,
+        #[arg(long)]
+        api_key: Option<String>,
+    },
+    /// 删除指定 Agent Profile 及其隔离密钥
+    ProfileRm { id: String },
     /// 对指定 Agent Profile 执行连接与合规健康探测
     Probe { id: String },
     /// 查看任务审批记录
@@ -1087,6 +1107,47 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
         TaskCmd::Policies => print_json(&b.call(c, "provider_policies", json!({})).await?),
         TaskCmd::Providers => print_json(&b.call(c, "agent_providers_discover", json!({})).await?),
         TaskCmd::Profiles => print_json(&b.call(c, "agent_profiles", json!({})).await?),
+        TaskCmd::ProfileSave {
+            id,
+            name,
+            provider,
+            role,
+            model,
+            executable,
+            api_key,
+        } => {
+            let v = b
+                .call(
+                    c,
+                    "agent_profile_save",
+                    json!({
+                        "input": {
+                            "id": id,
+                            "name": name,
+                            "providerType": provider,
+                            "roleDefault": role,
+                            "model": model,
+                            "executablePath": executable,
+                            "apiKey": api_key,
+                            "enabled": true,
+                        }
+                    }),
+                )
+                .await?;
+            if json_mode {
+                print_json(&v);
+            } else {
+                println!("✓ 已保存 Agent Profile {}：{}", s(&v, "id"), s(&v, "name"));
+            }
+        }
+        TaskCmd::ProfileRm { id } => {
+            b.call(c, "agent_profile_delete", json!({ "id": id })).await?;
+            if json_mode {
+                print_json(&json!({ "deleted": id }));
+            } else {
+                println!("✓ 已删除 Agent Profile {id}");
+            }
+        }
         TaskCmd::Probe { id } => print_json(&b.call(c, "agent_profile_probe", json!({ "id": id })).await?),
         TaskCmd::Approvals { task_id } => print_json(&b.call(c, "task_approvals", json!({ "taskId": task_id })).await?),
         TaskCmd::Artifacts { task_id } => print_json(&b.call(c, "artifact_list", json!({ "taskId": task_id })).await?),

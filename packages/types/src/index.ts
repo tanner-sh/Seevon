@@ -438,6 +438,10 @@ export interface TaskDiffLine {
 
 export interface TaskDiffHunk {
   header: string;
+  oldStart?: number;
+  oldLines?: number;
+  newStart?: number;
+  newLines?: number;
   lines: TaskDiffLine[];
 }
 
@@ -447,6 +451,7 @@ export interface TaskDiffFile {
   status: string;
   additions: number;
   deletions: number;
+  binary?: boolean;
   hunks: TaskDiffHunk[];
 }
 
@@ -463,27 +468,14 @@ export interface TaskDiffView {
 
 export interface AgentCapabilities {
   protocol: string;
-  statefulSession: boolean;
+  statefulMultiTurn: boolean;
+  steerTurn: boolean;
+  interruptTurn: boolean;
+  planMode: boolean;
+  structuredQuestions: boolean;
+  dynamicPermissions: boolean;
   resumeSession: boolean;
-  liveSteer: boolean;
-  turnInterrupt: boolean;
-  planModeSwitch: boolean;
-  structuredUserInput: boolean;
-  toolApprovalCallback: boolean;
   usageTelemetry: boolean;
-}
-
-export interface DiscoveredProvider {
-  providerType: ProviderType;
-  displayName: string;
-  installed: boolean;
-  executablePath: string | null;
-  version: string | null;
-  authKind: AuthKind;
-  authDetail: string;
-  automatedAllowed: PolicyDecision;
-  complianceReason: string;
-  capabilities: AgentCapabilities;
 }
 
 export interface ComplianceCheckReport {
@@ -496,17 +488,29 @@ export interface ComplianceCheckReport {
   termsUrl: string;
 }
 
+export interface DiscoveredProvider {
+  providerType: ProviderType;
+  displayName: string;
+  installed: boolean;
+  executablePath: string | null;
+  version: string | null;
+  authKind: AuthKind;
+  authDetail: string;
+  capabilities: AgentCapabilities;
+  compliance: ComplianceCheckReport;
+}
+
 export interface ProviderProbeResult {
-  healthy: boolean;
+  profileId: string;
   providerType: ProviderType;
   executablePath: string | null;
   version: string | null;
   authKind: AuthKind;
   authDetail: string;
-  compliance: ComplianceCheckReport;
   capabilities: AgentCapabilities;
-  latencyMs: number;
-  error: string | null;
+  compliance: ComplianceCheckReport;
+  readyForExecution: boolean;
+  message: string;
 }
 
 export interface SteerOutcome {
