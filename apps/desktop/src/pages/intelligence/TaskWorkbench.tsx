@@ -1,0 +1,2214 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
+import {
+  AlertTriangle,
+  BookOpen,
+  Bot,
+  Check,
+  CheckCircle2,
+  Clock3,
+  CornerDownLeft,
+  ExternalLink,
+  FileCode2,
+  FolderGit2,
+  GitBranch,
+  GitPullRequest,
+  HelpCircle,
+  History,
+  Link2,
+  ListOrdered,
+  Loader2,
+  MessageSquarePlus,
+  PackageCheck,
+  PanelRightClose,
+  PanelRightOpen,
+  Pause,
+  Pencil,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  Square,
+  Terminal,
+  Trash2,
+  Undo2,
+  Wrench,
+  X,
+  XCircle,
+} from "lucide-react";
+import {
+  api,
+  errorMessage,
+  TASK_STREAM_EVENT,
+  TASKS_EVENT,
+  type AgentProfile,
+  type Approval,
+  type Artifact,
+  type DiffScopeKind,
+  type InteractionMode,
+  type LineAnnotation,
+  type PermissionMode,
+  type ProposedPlan,
+  type Task,
+  type TaskCheckpoint,
+  type TaskDiffView,
+  type TaskEventEnvelope,
+  type TaskStatus,
+  type TaskWorkbenchView,
+  type UserQuestion,
+  type ValidationResult,
+} from "../../api";
+import { ErrorBox, Modal, Skeleton } from "../../components/common";
+import { toast } from "../../components/Toast";
+import { formatTime } from "../../lib/format";
+import { openLink } from "../../lib/links";
+import { useNav } from "../../state/nav";
+import { useSettings } from "../../state/settings";
+import { backlinkTarget } from "../workspace/Backlinks";
+import { gitlabRefTarget } from "../workspace/todoMenu";
+import {
+  APPROVAL_SUBJECT_LABELS,
+  ARTIFACT_KIND_LABELS,
+  CHECKOUT_MODE_LABELS,
+  INTERACTION_MODE_LABELS,
+  isValidationFresh,
+  isValidationPassed,
+  PERMISSION_MODE_LABELS,
+  ROLE_LABELS,
+  STATUS_LABEL,
+  TRACK_LABELS,
+} from "./taskPresentation";
+import { TaskStatusPill } from "./TaskStatusPill";
+
+type InspectorTab = "diff" | "validation" | "workspace" | "context";
+
+const FINISHED = new Set<TaskStatus>(["DELIVERED", "FAILED", "CANCELLED"]);
+const LINK_LABEL: Record<string, string> = {
+  todo: "待办",
+  doc: "文档",
+  jira: "Jira",
+  wiki: "Wiki",
+  gitlab: "GitLab",
+  task: "自主任务",
+};
+const INSPECTOR_OPEN_KEY = "seevon.workbench.inspectorOpen";
+
+const STRUCTURAL_EVENTS = new Set([
+  "task.created",
+  "task.draft.updated",
+  "task.state.changed",
+  "context.captured",
+  "plan.proposed",
+  "plan.created",
+  "approval.requested",
+  "approval.decided",
+  "agent.input.requested",
+  "agent.input.provided",
+  "turn.started",
+  "turn.queued",
+  "turn.queue.updated",
+  "turn.interrupted",
+  "turn.completed",
+  "checkpoint.captured",
+  "checkpoint.reverted",
+  "mode.changed",
+  "profile.switched",
+  "agent.failed",
+  "validation.completed",
+  "delivery.confirmed",
+]);
+
+type TimelineEntry =
+  | { kind: "turn"; key: string; turnSeq: number; prompt: string; profileId: string | null; at: number }
+  | { kind: "steer"; key: string; message: string; annotations: LineAnnotation[]; at: number }
+  | { kind: "agent"; key: string; itemId: string; streamKind: string; text: string; at: number }
+  | { kind: "tool"; key: string; toolName: string; summary: string; ok: boolean; at: number }
+  | { kind: "checkpoint"; key: string; checkpoint: TaskCheckpoint; at: number }
+  | { kind: "validation"; key: string; result: ValidationResult; at: number }
+  | { kind: "delivery"; key: string; artifacts: Artifact[]; candidateHash: string; at: number }
+  | { kind: "notice"; key: string; tone: "neutral" | "warn" | "ok" | "error"; text: string; detail?: string; at: number };
+
+interface UsageTelemetry {
+  inputTokens: number;
+  outputTokens: number;
+  costUsdMicros: number;
+  costUnknown: boolean;
+}
+
+function foldTimeline(events: TaskEventEnvelope[]): { items: TimelineEntry[]; usage: UsageTelemetry | null } {
+  const items: TimelineEntry[] = [];
+  let hasUsage = false;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCostUsdMicros = 0;
+  let sawCostUnknown = false;
+
+  for (const env of events) {
+    const p = env.payload ?? {};
+    switch (env.type) {
+      case "turn.started": {
+        items.push({
+          kind: "turn",
+          key: env.eventId,
+          turnSeq: Number(p.turn_seq ?? 1),
+          prompt: String(p.prompt ?? ""),
+          profileId: typeof p.profile_id === "string" ? p.profile_id : null,
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "turn.steered": {
+        const anns = Array.isArray(p.line_annotations) ? (p.line_annotations as LineAnnotation[]) : [];
+        items.push({
+          kind: "steer",
+          key: env.eventId,
+          message: String(p.message ?? ""),
+          annotations: anns,
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "agent.message.delta": {
+        const itemId = String(p.item_id ?? env.eventId);
+        const streamKind = String(p.stream_kind ?? "assistant");
+        const delta = String(p.delta ?? "");
+        if (!delta) break;
+        const last = items[items.length - 1];
+        if (last && last.kind === "agent" && (last.itemId === itemId || last.streamKind === streamKind)) {
+          last.text += delta;
+          last.at = env.timestamp;
+        } else {
+          items.push({
+            kind: "agent",
+            key: env.eventId,
+            itemId,
+            streamKind,
+            text: delta,
+            at: env.timestamp,
+          });
+        }
+        break;
+      }
+      case "agent.tool.completed": {
+        items.push({
+          kind: "tool",
+          key: env.eventId,
+          toolName: String(p.tool_name ?? "tool"),
+          summary: String(p.summary ?? ""),
+          ok: Boolean(p.ok ?? true),
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "turn.completed": {
+        const summary = String(p.summary ?? "").trim();
+        const last = items[items.length - 1];
+        // 若此前没有收到流式 delta（如单次适配器），展示完整轮次输出摘要
+        if (summary && (!last || last.kind !== "agent")) {
+          items.push({
+            kind: "agent",
+            key: env.eventId,
+            itemId: env.eventId,
+            streamKind: "assistant",
+            text: summary,
+            at: env.timestamp,
+          });
+        }
+        break;
+      }
+      case "checkpoint.captured": {
+        if (p.checkpoint && typeof p.checkpoint === "object") {
+          items.push({
+            kind: "checkpoint",
+            key: env.eventId,
+            checkpoint: p.checkpoint as TaskCheckpoint,
+            at: env.timestamp,
+          });
+        }
+        break;
+      }
+      case "checkpoint.reverted": {
+        items.push({
+          kind: "notice",
+          key: env.eventId,
+          tone: "warn",
+          text: `已将工作区原子回退至 Turn #${String(p.turn_seq ?? "")}`,
+          detail: typeof p.tree_hash === "string" ? `Tree: ${p.tree_hash.slice(0, 10)}` : undefined,
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "validation.completed": {
+        if (p.result && typeof p.result === "object") {
+          items.push({
+            kind: "validation",
+            key: env.eventId,
+            result: p.result as ValidationResult,
+            at: env.timestamp,
+          });
+        }
+        break;
+      }
+      case "delivery.confirmed": {
+        const arts = Array.isArray(p.artifacts) ? (p.artifacts as Artifact[]) : [];
+        items.push({
+          kind: "delivery",
+          key: env.eventId,
+          artifacts: arts,
+          candidateHash: String(p.candidate_hash ?? ""),
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "task.state.changed": {
+        const to = String(p.to ?? "") as TaskStatus;
+        const reason = typeof p.reason === "string" && p.reason ? p.reason : undefined;
+        if (to === "PAUSED" || to === "CANCELLED" || to === "FAILED" || reason) {
+          items.push({
+            kind: "notice",
+            key: env.eventId,
+            tone: to === "FAILED" ? "error" : to === "PAUSED" ? "warn" : "neutral",
+            text: `状态变更为「${STATUS_LABEL[to] ?? to}」`,
+            detail: reason,
+            at: env.timestamp,
+          });
+        }
+        break;
+      }
+      case "mode.changed": {
+        const im = String(p.interaction_mode ?? "build") as InteractionMode;
+        const pm = String(p.permission_mode ?? "auto_edit") as PermissionMode;
+        items.push({
+          kind: "notice",
+          key: env.eventId,
+          tone: "neutral",
+          text: `已切换会话模式：${INTERACTION_MODE_LABELS[im] ?? im} · ${PERMISSION_MODE_LABELS[pm] ?? pm}`,
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "profile.switched": {
+        items.push({
+          kind: "notice",
+          key: env.eventId,
+          tone: "neutral",
+          text: `已切换执行 Agent（${String(p.profile_id ?? "")}）`,
+          detail: typeof p.handoff_summary === "string" ? p.handoff_summary : undefined,
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "turn.interrupted": {
+        items.push({
+          kind: "notice",
+          key: env.eventId,
+          tone: "warn",
+          text: "已中断当前执行轮次",
+          detail: typeof p.reason === "string" ? p.reason : undefined,
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "agent.failed": {
+        items.push({
+          kind: "notice",
+          key: env.eventId,
+          tone: "error",
+          text: "执行异常终止",
+          detail: String(p.error ?? ""),
+          at: env.timestamp,
+        });
+        break;
+      }
+      case "agent.usage.updated": {
+        hasUsage = true;
+        if (typeof p.input_tokens === "number") totalInputTokens += p.input_tokens;
+        if (typeof p.output_tokens === "number") totalOutputTokens += p.output_tokens;
+        if (typeof p.cost_usd_micros === "number") totalCostUsdMicros += p.cost_usd_micros;
+        if (p.cost_unknown) sawCostUnknown = true;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const usage: UsageTelemetry | null = hasUsage
+    ? {
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+        costUsdMicros: totalCostUsdMicros,
+        costUnknown: sawCostUnknown && totalCostUsdMicros === 0,
+      }
+    : null;
+
+  return { items, usage };
+}
+
+function shortHash(hash: string | null | undefined): string {
+  if (!hash) return "—";
+  return hash.length > 10 ? hash.slice(0, 10) : hash;
+}
+
+interface Props {
+  taskId: string;
+  profiles: AgentProfile[];
+  onEditDraft: (task: Task) => void;
+  onDeleteTask: (task: Task) => void;
+  onTaskMutated: () => void;
+}
+
+export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onTaskMutated }: Props) {
+  const { navigate } = useNav();
+  const { baseUrl, isReady } = useSettings();
+  const gitlabReady = isReady("gitlab");
+
+  const [workbench, setWorkbench] = useState<TaskWorkbenchView | null>(null);
+  const [events, setEvents] = useState<TaskEventEnvelope[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [acting, setActing] = useState(false);
+
+  const [inspectorOpen, setInspectorOpen] = useState(() => {
+    try {
+      return localStorage.getItem(INSPECTOR_OPEN_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("diff");
+
+  // 三态 Diff 状态
+  const [diffScope, setDiffScope] = useState<DiffScopeKind>("branch");
+  const [diffTurnSeq, setDiffTurnSeq] = useState<number | null>(null);
+  const [diffView, setDiffView] = useState<TaskDiffView | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+
+  // Diff 行级批注状态
+  const [annotatingLine, setAnnotatingLine] = useState<{
+    file: string;
+    oldLine: number | null;
+    newLine: number | null;
+  } | null>(null);
+  const [annotationDraft, setAnnotationDraft] = useState("");
+  const [pendingAnnotations, setPendingAnnotations] = useState<LineAnnotation[]>([]);
+
+  // 底部实时会话输入与排队追问编辑
+  const [composerText, setComposerText] = useState("");
+  const [editingFollowupId, setEditingFollowupId] = useState<string | null>(null);
+  const [editingFollowupText, setEditingFollowupText] = useState("");
+
+  // 内联待澄清问答 & 审批备注
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
+
+  // GitLab MR 交付弹窗
+  const [mrModalOpen, setMrModalOpen] = useState(false);
+
+  const cursorRef = useRef(0);
+  const catchupInFlight = useRef(false);
+  const refreshTimer = useRef<number | null>(null);
+  const streamPaneRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(INSPECTOR_OPEN_KEY, String(inspectorOpen));
+    } catch {
+      // ignore
+    }
+  }, [inspectorOpen]);
+
+  const loadWorkbench = useCallback(async () => {
+    try {
+      const view = await api.taskWorkbench(taskId);
+      setWorkbench(view);
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [taskId]);
+
+  const loadDiff = useCallback(
+    async (scope: DiffScopeKind = diffScope, turnSeq: number | null = diffTurnSeq) => {
+      setDiffLoading(true);
+      setDiffError(null);
+      try {
+        const view = await api.taskDiff(taskId, scope, scope === "turn" ? turnSeq : null);
+        setDiffView(view);
+      } catch (e) {
+        setDiffError(errorMessage(e));
+      } finally {
+        setDiffLoading(false);
+      }
+    },
+    [taskId, diffScope, diffTurnSeq],
+  );
+
+  // 切换任务时重置游标并拉取初始聚合视图 + 事件流
+  useEffect(() => {
+    let active = true;
+    cursorRef.current = 0;
+    stickToBottomRef.current = true;
+    setLoading(true);
+    setWorkbench(null);
+    setEvents([]);
+    setDiffView(null);
+    setPendingAnnotations([]);
+    setAnnotatingLine(null);
+    setAnswers({});
+
+    Promise.all([api.taskWorkbench(taskId), api.taskEvents(taskId, 0, 500)])
+      .then(([wb, evs]) => {
+        if (!active) return;
+        setWorkbench(wb);
+        setEvents(evs);
+        cursorRef.current = evs.reduce((max, item) => Math.max(max, item.seq), 0);
+        setError(null);
+      })
+      .catch((e) => {
+        if (active) setError(errorMessage(e));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [taskId]);
+
+  // 订阅实时 NDJSON/IPC 流式事件（含断线游标补拉）
+  useEffect(() => {
+    let active = true;
+    const scheduleRefresh = () => {
+      if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
+      refreshTimer.current = window.setTimeout(() => {
+        refreshTimer.current = null;
+        if (!active) return;
+        void loadWorkbench();
+        onTaskMutated();
+      }, 120);
+    };
+
+    const catchUpEvents = async () => {
+      if (catchupInFlight.current) return;
+      catchupInFlight.current = true;
+      try {
+        const missed = await api.taskEvents(taskId, cursorRef.current, 500);
+        if (!active || missed.length === 0) return;
+        setEvents((prev) => {
+          const seen = new Set(prev.map((x) => x.seq));
+          const merged = [...prev];
+          for (const item of missed) {
+            if (!seen.has(item.seq)) merged.push(item);
+          }
+          merged.sort((a, b) => a.seq - b.seq);
+          return merged;
+        });
+        cursorRef.current = missed.reduce((max, item) => Math.max(max, item.seq), cursorRef.current);
+      } catch {
+        // 静默容错，下次事件或重连时继续补拉
+      } finally {
+        catchupInFlight.current = false;
+      }
+    };
+
+    const unsubStream = api.subscribe<TaskEventEnvelope>(TASK_STREAM_EVENT, (env) => {
+      if (!active || !env || env.taskId !== taskId) return;
+      if (env.seq <= cursorRef.current) return;
+
+      if (cursorRef.current > 0 && env.seq > cursorRef.current + 1) {
+        void catchUpEvents();
+      } else {
+        cursorRef.current = env.seq;
+        setEvents((prev) => (prev.some((x) => x.seq === env.seq) ? prev : [...prev, env]));
+      }
+
+      if (STRUCTURAL_EVENTS.has(env.type)) {
+        scheduleRefresh();
+      }
+    });
+
+    const unsubTasks = api.subscribe(TASKS_EVENT, () => {
+      if (!active) return;
+      void catchUpEvents();
+      scheduleRefresh();
+    });
+
+    return () => {
+      active = false;
+      if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
+      unsubStream();
+      unsubTasks();
+    };
+  }, [taskId, loadWorkbench, onTaskMutated]);
+
+  // 打开 Diff 标签页或检查点/状态变化时自动刷新 Diff
+  const checkpointCount = workbench?.checkpoints.length ?? 0;
+  const candidateHash = workbench?.aggregate.candidateHash ?? workbench?.latestRun?.candidateHash ?? null;
+  useEffect(() => {
+    if (!inspectorOpen || inspectorTab !== "diff" || !workbench) return;
+    if (!workbench.latestRun?.worktreePath && !workbench.task.spec.execution.workspacePath) return;
+    void loadDiff(diffScope, diffTurnSeq);
+  }, [inspectorOpen, inspectorTab, diffScope, diffTurnSeq, checkpointCount, candidateHash, workbench, loadDiff]);
+
+  const { items: timelineItems, usage } = useMemo(() => foldTimeline(events), [events]);
+
+  // 贴底时跟随流式输出自动滚动
+  useEffect(() => {
+    const el = streamPaneRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [timelineItems]);
+
+  const runAction = async <T,>(fn: () => Promise<T>, successToast?: string): Promise<T | null> => {
+    if (acting) return null;
+    setActing(true);
+    setError(null);
+    try {
+      const res = await fn();
+      if (successToast) toast(successToast);
+      await loadWorkbench();
+      onTaskMutated();
+      return res;
+    } catch (e) {
+      setError(errorMessage(e));
+      return null;
+    } finally {
+      setActing(false);
+    }
+  };
+
+  const handleSteer = async (overrideMessage?: string, overrideAnnotations?: LineAnnotation[]) => {
+    const msg = (overrideMessage ?? composerText).trim();
+    const anns = overrideAnnotations ?? pendingAnnotations;
+    if (!msg && anns.length === 0) return;
+    const outcome = await runAction(() =>
+      api.taskSteer(taskId, msg || "请根据所附代码行批注修正实现", anns),
+    );
+    if (outcome) {
+      if (overrideMessage === undefined) setComposerText("");
+      if (overrideAnnotations === undefined) setPendingAnnotations([]);
+      toast(outcome.mode === "steered" ? "已实时引导当前执行轮次" : "已加入下一轮执行队列");
+    }
+  };
+
+  const handleQueueInput = async () => {
+    const msg = composerText.trim();
+    if (!msg && pendingAnnotations.length === 0) return;
+    const updated = await runAction(
+      () => api.taskQueueInput(taskId, msg || "请根据所附代码行批注跟进修改", pendingAnnotations),
+      "已加入排队追问",
+    );
+    if (updated) {
+      setComposerText("");
+      setPendingAnnotations([]);
+    }
+  };
+
+  const handleRevertCheckpoint = async (cp: TaskCheckpoint) => {
+    if (!workbench) return;
+    const ok = await confirmDialog(
+      `确定将隔离工作区原子回退到 Turn #${cp.turnSeq} 吗？之后产生的未提交文件修改将被清理，且旧验收结论会自动失效。`,
+      { title: "回退工作区检查点", kind: "warning", okLabel: "确认回退", cancelLabel: "取消" },
+    );
+    if (!ok) return;
+    await runAction(
+      () => api.taskRevertCheckpoint(taskId, cp.turnSeq, workbench.task.revision),
+      `已回退至 Turn #${cp.turnSeq}`,
+    );
+    if (inspectorOpen && inspectorTab === "diff") void loadDiff();
+  };
+
+  const openObjectLink = async (peerType: string, peerId: string) => {
+    try {
+      if (peerType === "doc") {
+        const doc = await api.wsDoc(peerId);
+        if (!doc) throw new Error("关联文档已删除或不可用");
+        navigate(backlinkTarget({ itemType: "doc", id: doc.id, kind: doc.kind }));
+      } else if (peerType === "todo") {
+        navigate({ page: "todos", todoId: peerId });
+      } else if (peerType === "jira") {
+        navigate({ page: "jira", issueKey: peerId });
+      } else if (peerType === "wiki") {
+        navigate({ page: "wiki", wikiPage: peerId });
+      } else if (peerType === "gitlab") {
+        navigate(gitlabRefTarget(peerId));
+      } else if (peerType === "task") {
+        navigate({ page: "tasks", taskId: peerId });
+      }
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  };
+
+  if (loading && !workbench) {
+    return (
+      <section className="detail-pane">
+        <div className="detail-body">
+          <Skeleton lines={8} />
+        </div>
+      </section>
+    );
+  }
+
+  if (!workbench) {
+    return (
+      <section className="detail-pane">
+        <div className="detail-body">
+          {error ? <ErrorBox message={error} onRetry={() => void loadWorkbench()} /> : <p className="muted">任务不存在</p>}
+        </div>
+      </section>
+    );
+  }
+
+  const { task, aggregate, latestRun, nodeAttempts, checkpoints, queuedFollowups, approvals, latestValidation, artifacts, links, sessionLive } = workbench;
+  const track = task.spec.track ?? "fast_thread";
+  const interactionMode = task.spec.interactionMode ?? "build";
+  const permissionMode = task.spec.permissionMode ?? "auto_edit";
+  const checkoutMode = latestRun?.checkoutMode ?? task.spec.checkoutMode ?? "isolated_worktree";
+  const activeProfileId = latestRun?.activeProfileId ?? task.spec.defaultProfileId ?? "";
+
+  const verifiedFresh = isValidationFresh(latestValidation, candidateHash);
+  const validationFailed = Boolean(latestValidation && !isValidationPassed(latestValidation));
+  const pendingApprovals = approvals.filter((a) => a.status === "pending");
+  const activeFollowups = queuedFollowups.filter((f) => f.status === "queued");
+  const hasWorkspace = Boolean(latestRun?.worktreePath || task.spec.execution.workspacePath);
+  const showDeliverableStrip =
+    Boolean(candidateHash) ||
+    ["VERIFYING", "AWAITING_APPROVAL", "DELIVERING", "DELIVERED"].includes(task.status);
+
+  return (
+    <section className="workbench-shell">
+      {/* 顶部任务状态与一键交付动作栏 */}
+      <header className="workbench-topbar">
+        <div className="workbench-topbar-main">
+          <div className="workbench-title-group">
+            <h1 className="ellipsis" title={task.title}>{task.title}</h1>
+            <TaskStatusPill status={task.status} />
+            {sessionLive && (
+              <span className="tone-chip ok" title="底层 Agent 有状态会话进程在线">
+                ● 会话在线
+              </span>
+            )}
+            <span className="pill small">{TRACK_LABELS[track]}</span>
+            <span className="pill small">{CHECKOUT_MODE_LABELS[checkoutMode]}</span>
+            {latestValidation ? (
+              verifiedFresh ? (
+                <button
+                  type="button"
+                  className="tone-chip ok clickable-chip"
+                  title={`D-10 独立验收通过，候选哈希 ${candidateHash}`}
+                  onClick={() => {
+                    setInspectorOpen(true);
+                    setInspectorTab("validation");
+                  }}
+                >
+                  <ShieldCheck size={12} /> D-10 已验真 · {shortHash(candidateHash)}
+                </button>
+              ) : validationFailed ? (
+                <button
+                  type="button"
+                  className="tone-chip error clickable-chip"
+                  onClick={() => {
+                    setInspectorOpen(true);
+                    setInspectorTab("validation");
+                  }}
+                >
+                  <ShieldAlert size={12} /> D-10 验收未通过
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="tone-chip warn clickable-chip"
+                  title="代码在验收后发生变动，交付前需重新执行 D-10 独立验收"
+                  onClick={() => {
+                    setInspectorOpen(true);
+                    setInspectorTab("validation");
+                  }}
+                >
+                  <Clock3 size={12} /> 候选版本待重验
+                </button>
+              )
+            ) : candidateHash ? (
+              <button
+                type="button"
+                className="tone-chip info clickable-chip"
+                onClick={() => {
+                  setInspectorOpen(true);
+                  setInspectorTab("validation");
+                }}
+              >
+                候选 {shortHash(candidateHash)} · 待独立验收
+              </button>
+            ) : null}
+          </div>
+
+          <div className="row-actions">
+            {task.status === "DRAFT" && (
+              <>
+                <button className="btn small-btn" disabled={acting} onClick={() => onEditDraft(task)}>
+                  <Pencil size={13} /> 编辑草稿
+                </button>
+                <button
+                  className="btn primary small-btn"
+                  disabled={acting}
+                  onClick={() => void runAction(() => api.taskSubmit(task.id, task.revision), "已提交并开始执行")}
+                >
+                  <Play size={13} /> 提交执行
+                </button>
+              </>
+            )}
+
+            {(task.status === "RUNNING" || task.status === "PLANNING") && (sessionLive || aggregate.activeTurnId) && (
+              <button
+                className="btn small-btn"
+                disabled={acting}
+                title="中断当前轮次但保留隔离工作区与会话状态"
+                onClick={() => void runAction(() => api.taskInterrupt(task.id, "用户手动中断当前轮次"), "已中断当前轮次")}
+              >
+                <Square size={12} /> 中断本轮
+              </button>
+            )}
+
+            {["RUNNING", "PLANNING", "CONTEXTUALIZING", "VERIFYING", "AWAITING_APPROVAL", "NEEDS_INPUT"].includes(task.status) && (
+              <button
+                className="btn small-btn"
+                disabled={acting}
+                onClick={() => void runAction(() => api.taskPause(task.id, task.revision), "已暂停任务")}
+              >
+                <Pause size={13} /> 暂停
+              </button>
+            )}
+
+            {task.status === "PAUSED" && (
+              <button
+                className="btn primary small-btn"
+                disabled={acting}
+                onClick={() => void runAction(() => api.taskResume(task.id, task.revision), "已恢复执行")}
+              >
+                <Play size={13} /> 恢复执行
+              </button>
+            )}
+
+            {(task.status === "FAILED" || task.status === "CANCELLED") && (
+              <button
+                className="btn primary small-btn"
+                disabled={acting}
+                onClick={() => void runAction(() => api.taskRetry(task.id, task.revision), "已重新启动任务")}
+              >
+                <RotateCcw size={13} /> 重试
+              </button>
+            )}
+
+            {!FINISHED.has(task.status) && task.status !== "CANCELLING" && task.status !== "DRAFT" && (
+              <button
+                className="btn subtle small-btn"
+                disabled={acting}
+                onClick={() => void runAction(() => api.taskCancel(task.id, task.revision), "正在取消任务")}
+              >
+                <XCircle size={13} /> 取消
+              </button>
+            )}
+
+            {hasWorkspace && (
+              <button
+                type="button"
+                className="btn subtle icon"
+                title="在系统终端中打开此隔离工作区进行人工接管"
+                aria-label="在终端打开工作区"
+                disabled={acting}
+                onClick={() => void runAction(() => api.taskOpenTerminal(task.id), "已在系统终端打开工作区")}
+              >
+                <Terminal size={15} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn subtle icon"
+              title={inspectorOpen ? "收起右侧检查器" : "展开右侧检查器（Diff / 独立验收 / 工作区）"}
+              aria-label={inspectorOpen ? "收起右侧检查器" : "展开右侧检查器"}
+              onClick={() => setInspectorOpen((v) => !v)}
+            >
+              {inspectorOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
+            </button>
+
+            <button
+              type="button"
+              className="btn subtle icon"
+              title="删除任务"
+              aria-label="删除任务"
+              disabled={acting}
+              onClick={() => onDeleteTask(task)}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* 一键交付动作条（严格受 D-10 VAL-01 独立验收门禁保护） */}
+        {showDeliverableStrip && (
+          <div className="workbench-deliver-bar">
+            <span className="muted small">
+              交付门禁：{verifiedFresh ? "候选产物已通过 D-10 独立验收，可安全落盘或创建 MR" : "须先通过针对当前候选版本的 D-10 独立验收（VAL-01）"}
+            </span>
+            <span className="spacer" />
+            <button
+              type="button"
+              className="btn small-btn"
+              disabled={acting || !hasWorkspace}
+              onClick={() =>
+                void runAction(async () => {
+                  const res = await api.taskValidate(task.id);
+                  setInspectorOpen(true);
+                  setInspectorTab("validation");
+                  return res;
+                }, "已完成独立验收检查")
+              }
+            >
+              <ShieldCheck size={13} /> 运行独立验收
+            </button>
+            <button
+              type="button"
+              className="btn small-btn"
+              disabled={acting || !verifiedFresh || !task.spec.execution.workspacePath}
+              title={!verifiedFresh ? "需先通过 D-10 独立验收" : !task.spec.execution.workspacePath ? "临时沙箱任务未绑定本地目标仓库" : "将已验真补丁安全应用回原仓库"}
+              onClick={() =>
+                void runAction(() => api.taskApplyPatch(task.id), "已将验真补丁应用到本地仓库")
+              }
+            >
+              <FileCode2 size={13} /> 应用补丁到本机
+            </button>
+            <button
+              type="button"
+              className="btn small-btn"
+              disabled={acting || !verifiedFresh}
+              title={!verifiedFresh ? "需先通过 D-10 独立验收" : "将执行成果沉淀为本地知识库页面"}
+              onClick={() =>
+                void runAction(
+                  () => api.taskLandDeliverables(task.id, { deliverables: ["document", "summary"], completeTask: false }),
+                  "已生成并关联知识库文档",
+                )
+              }
+            >
+              <BookOpen size={13} /> 沉淀知识库
+            </button>
+            {gitlabReady && (
+              <button
+                type="button"
+                className="btn small-btn"
+                disabled={acting || !verifiedFresh}
+                title={!verifiedFresh ? "需先通过 D-10 独立验收" : "推送候选分支并幂等创建 GitLab Merge Request（禁止自动合并）"}
+                onClick={() => setMrModalOpen(true)}
+              >
+                <GitPullRequest size={13} /> 创建 MR…
+              </button>
+            )}
+            {task.status !== "DELIVERED" && (
+              <button
+                type="button"
+                className="btn primary small-btn"
+                disabled={acting || !verifiedFresh}
+                title={!verifiedFresh ? "违反 VAL-01 门禁：未通过当前候选哈希的 D-10 独立验收前不可标记交付" : "生成全部约定交付物并完成任务"}
+                onClick={() =>
+                  void runAction(
+                    () => api.taskLandDeliverables(task.id, { completeTask: true }),
+                    "已完成全部交付物归档",
+                  )
+                }
+              >
+                <PackageCheck size={13} /> 确认完成交付
+              </button>
+            )}
+          </div>
+        )}
+      </header>
+
+      {error && (
+        <div className="workbench-error">
+          <ErrorBox message={error} compact />
+        </div>
+      )}
+
+      <div className={`workbench-columns${inspectorOpen ? " with-inspector" : ""}`}>
+        {/* 中栏：流式执行时间线 + 内联卡片 + 底部实时引导输入器 */}
+        <div className="workbench-center">
+          <div
+            ref={streamPaneRef}
+            className="workbench-timeline"
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            }}
+          >
+            {/* 任务初始目标卡片 */}
+            <div className="timeline-objective-card">
+              <div className="timeline-card-head">
+                <span className="pill small">任务目标</span>
+                <span className="muted small">
+                  {task.spec.workflowId} · v{task.revision} · 创建于 {formatTime(new Date(task.createdAt).toISOString())}
+                </span>
+              </div>
+              <p className="pre-wrap timeline-objective-text">{task.objective}</p>
+              {task.spec.acceptanceCriteria.length > 0 && (
+                <ul className="muted small task-bullets">
+                  {task.spec.acceptanceCriteria.map((c, idx) => (
+                    <li key={idx}>{c}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {timelineItems.map((item) => {
+              switch (item.kind) {
+                case "turn":
+                  return (
+                    <div key={item.key} className="timeline-turn">
+                      <div className="timeline-turn-head">
+                        <span className="tone-chip info">Turn #{item.turnSeq}</span>
+                        {item.profileId && <span className="muted small">Agent: {item.profileId}</span>}
+                        <span className="spacer" />
+                        <span className="muted small">{formatTime(new Date(item.at).toISOString())}</span>
+                      </div>
+                      {item.prompt && <div className="timeline-user-prompt pre-wrap">{item.prompt}</div>}
+                    </div>
+                  );
+                case "steer":
+                  return (
+                    <div key={item.key} className="timeline-steer">
+                      <div className="timeline-turn-head">
+                        <span className="tone-chip warn">实时引导 (Steer)</span>
+                        <span className="spacer" />
+                        <span className="muted small">{formatTime(new Date(item.at).toISOString())}</span>
+                      </div>
+                      <div className="pre-wrap">{item.message}</div>
+                      {item.annotations.length > 0 && (
+                        <div className="composer-chips" style={{ marginTop: 6 }}>
+                          {item.annotations.map((ann, idx) => (
+                            <span key={idx} className="composer-chip">
+                              <code>{ann.file}:{ann.newLine ?? ann.oldLine ?? 1}</code>
+                              <span>{ann.comment}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                case "agent":
+                  if (item.streamKind === "reasoning") {
+                    return (
+                      <details key={item.key} className="timeline-reasoning">
+                        <summary className="muted small">思考与推理摘要</summary>
+                        <pre className="timeline-reasoning-body">{item.text}</pre>
+                      </details>
+                    );
+                  }
+                  return (
+                    <div key={item.key} className="timeline-agent-msg">
+                      <div className="timeline-agent-avatar"><Bot size={14} /></div>
+                      <div className="timeline-agent-body pre-wrap">{item.text}</div>
+                    </div>
+                  );
+                case "tool":
+                  return (
+                    <div key={item.key} className={`timeline-tool${item.ok ? "" : " failed"}`}>
+                      <Wrench size={12} className="muted" />
+                      <code>{item.toolName}</code>
+                      <span className="ellipsis grow muted small">{item.summary}</span>
+                      <span className={`tone-chip ${item.ok ? "ok" : "error"}`}>{item.ok ? "完成" : "失败"}</span>
+                    </div>
+                  );
+                case "checkpoint": {
+                  const cp = item.checkpoint;
+                  return (
+                    <div key={item.key} className="timeline-checkpoint">
+                      <History size={13} className="muted" />
+                      <span className="small">
+                        <strong>检查点 #{cp.turnSeq}</strong> · 改动 {cp.filesChanged} 个文件 · <code>{shortHash(cp.treeHash)}</code>
+                      </span>
+                      <span className="spacer" />
+                      <button
+                        type="button"
+                        className="btn subtle small-btn"
+                        disabled={acting}
+                        onClick={() => {
+                          setInspectorOpen(true);
+                          setInspectorTab("diff");
+                          setDiffScope("turn");
+                          setDiffTurnSeq(cp.turnSeq);
+                        }}
+                      >
+                        查看此轮 Diff
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small-btn"
+                        disabled={acting}
+                        onClick={() => void handleRevertCheckpoint(cp)}
+                      >
+                        <Undo2 size={12} /> 回退到此轮
+                      </button>
+                    </div>
+                  );
+                }
+                case "validation": {
+                  const passed = isValidationPassed(item.result);
+                  const passedCount = item.result.checks.filter((c) => c.passed).length;
+                  return (
+                    <div key={item.key} className={`timeline-validation ${passed ? "ok" : "error"}`}>
+                      {passed ? <ShieldCheck size={15} /> : <ShieldAlert size={15} />}
+                      <div className="grow">
+                        <div>
+                          <strong>D-10 独立验收{passed ? "通过" : "未通过"}</strong>{" "}
+                          <span className="muted small">
+                            （{passedCount}/{item.result.checks.length} 项通过 · 候选 <code>{shortHash(item.result.candidateHash)}</code>）
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn subtle small-btn"
+                        onClick={() => {
+                          setInspectorOpen(true);
+                          setInspectorTab("validation");
+                        }}
+                      >
+                        查看报告
+                      </button>
+                    </div>
+                  );
+                }
+                case "delivery":
+                  return (
+                    <div key={item.key} className="timeline-validation ok">
+                      <PackageCheck size={15} />
+                      <div className="grow">
+                        <strong>已归档 {item.artifacts.length} 项交付物</strong>{" "}
+                        <span className="muted small">
+                          {item.artifacts.map((a) => ARTIFACT_KIND_LABELS[a.kind] ?? a.kind).join("、")}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn subtle small-btn"
+                        onClick={() => {
+                          setInspectorOpen(true);
+                          setInspectorTab("context");
+                        }}
+                      >
+                        查看交付物
+                      </button>
+                    </div>
+                  );
+                case "notice":
+                  return (
+                    <div key={item.key} className={`timeline-notice tone-${item.tone}`}>
+                      <span>{item.text}</span>
+                      {item.detail && <span className="muted small pre-wrap">{item.detail}</span>}
+                    </div>
+                  );
+              }
+            })}
+
+            {(task.status === "RUNNING" || task.status === "PLANNING" || task.status === "CONTEXTUALIZING" || task.status === "VERIFYING") && (
+              <div className="timeline-live-indicator muted small">
+                <Loader2 size={13} className="spin" />
+                <span>
+                  {task.status === "VERIFYING"
+                    ? "平台正在 Agent 会话外独立运行 D-10 编译与测试验证…"
+                    : "Agent 正在隔离工作区执行中，你可以随时输入补充指令实时引导或排队追问…"}
+                </span>
+              </div>
+            )}
+
+            {/* 内联：只读规划 ProposedPlan 卡片 */}
+            {aggregate.proposedPlan && (task.status === "AWAITING_APPROVAL" || task.status === "PLANNING" || interactionMode === "plan") && (
+              <ProposedPlanCard
+                plan={aggregate.proposedPlan}
+                acting={acting}
+                onExecutePlan={() =>
+                  void runAction(async () => {
+                    const planApproval = pendingApprovals.find((a) => a.subjectType === "plan");
+                    if (planApproval) {
+                      await api.taskDecideApproval(task.id, planApproval.id, true, "批准方案并开始构建", planApproval.subjectVersion, null);
+                    }
+                    if (interactionMode === "plan") {
+                      await api.taskSwitchModes(task.id, "build", permissionMode, null);
+                    }
+                    if (task.status === "RUNNING" || task.status === "PLANNING") {
+                      await api.taskSteer(task.id, "技术方案已确认，请切换到构建模式按步骤实施。", []);
+                    }
+                  }, "已确认方案并进入构建实施")
+                }
+              />
+            )}
+
+            {/* 内联：待人工审批卡片（方案 / 高危工具 / Worktree Hook / 交付确认） */}
+            {pendingApprovals.map((approval) => (
+              <InlineApprovalCard
+                key={approval.id}
+                approval={approval}
+                note={approvalNotes[approval.id] ?? ""}
+                onNoteChange={(val) => setApprovalNotes((prev) => ({ ...prev, [approval.id]: val }))}
+                acting={acting}
+                onDecide={(approved) =>
+                  void runAction(
+                    () =>
+                      api.taskDecideApproval(
+                        task.id,
+                        approval.id,
+                        approved,
+                        approvalNotes[approval.id]?.trim() || null,
+                        approval.subjectVersion,
+                        null,
+                      ),
+                    approved ? "已批准并恢复执行" : "已驳回审批请求",
+                  )
+                }
+              />
+            ))}
+
+            {/* 内联：NEEDS_INPUT 结构化澄清问答卡片 */}
+            {(task.status === "NEEDS_INPUT" || aggregate.pendingQuestions.length > 0) && (
+              <InlineQuestionsCard
+                questions={aggregate.pendingQuestions}
+                answers={answers}
+                onAnswerChange={(qid, val) => setAnswers((prev) => ({ ...prev, [qid]: val }))}
+                acting={acting}
+                onSubmit={() =>
+                  void runAction(async () => {
+                    const payload =
+                      Object.keys(answers).length > 0 ? answers : { default: "请按稳妥默认方案继续执行" };
+                    const res = await api.taskProvideInput(task.id, payload, task.revision);
+                    setAnswers({});
+                    return res;
+                  }, "已提交澄清信息，任务继续执行")
+                }
+              />
+            )}
+          </div>
+
+          {/* 底部常驻：排队追问托盘 + Diff 行批注托盘 + 实时引导/跨 Agent 切换输入栏 */}
+          <footer className="workbench-composer">
+            {activeFollowups.length > 0 && (
+              <div className="followup-tray">
+                <div className="followup-tray-title muted small">
+                  <ListOrdered size={12} /> 排队中的下一轮追问（{activeFollowups.length}）
+                </div>
+                {activeFollowups.map((f) => (
+                  <div key={f.id} className="followup-item">
+                    <span className="pill small">#{f.seq}</span>
+                    {editingFollowupId === f.id ? (
+                      <>
+                        <input
+                          className="grow"
+                          value={editingFollowupText}
+                          onChange={(e) => setEditingFollowupText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && editingFollowupText.trim()) {
+                              e.preventDefault();
+                              void runAction(
+                                () => api.taskQueueUpdate(task.id, f.id, editingFollowupText.trim(), f.lineAnnotations),
+                                "已更新排队追问",
+                              ).then(() => setEditingFollowupId(null));
+                            } else if (e.key === "Escape") {
+                              setEditingFollowupId(null);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn primary small-btn"
+                          disabled={acting || !editingFollowupText.trim()}
+                          onClick={() =>
+                            void runAction(
+                              () => api.taskQueueUpdate(task.id, f.id, editingFollowupText.trim(), f.lineAnnotations),
+                              "已更新排队追问",
+                            ).then(() => setEditingFollowupId(null))
+                          }
+                        >
+                          保存
+                        </button>
+                        <button type="button" className="btn subtle small-btn" onClick={() => setEditingFollowupId(null)}>
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="ellipsis grow small">{f.message}</span>
+                        {f.lineAnnotations.length > 0 && (
+                          <span className="muted small">+{f.lineAnnotations.length} 处代码批注</span>
+                        )}
+                        <button
+                          type="button"
+                          className="btn subtle icon small-icon"
+                          title="编辑此条排队追问"
+                          onClick={() => {
+                            setEditingFollowupId(f.id);
+                            setEditingFollowupText(f.message);
+                          }}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn subtle icon small-icon"
+                          title="移除此条排队追问"
+                          onClick={() => void runAction(() => api.taskQueueRemove(task.id, f.id), "已移除排队追问")}
+                        >
+                          <X size={12} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {pendingAnnotations.length > 0 && (
+              <div className="composer-chips">
+                {pendingAnnotations.map((ann, idx) => (
+                  <span key={`${ann.file}-${ann.newLine}-${idx}`} className="composer-chip">
+                    <code>{ann.file}:L{ann.newLine ?? ann.oldLine ?? 1}</code>
+                    <span className="ellipsis">{ann.comment}</span>
+                    <button
+                      type="button"
+                      className="chip-remove"
+                      onClick={() => setPendingAnnotations((prev) => prev.filter((_, i) => i !== idx))}
+                      aria-label="移除批注"
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <textarea
+              rows={2}
+              className="workbench-composer-input"
+              value={composerText}
+              placeholder="随时输入指令补充上下文、要求修改或让 Agent 修复报错（⌘Enter 实时引导当前轮，⇧⌘Enter 加入下一轮排队）…"
+              onChange={(e) => setComposerText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (e.shiftKey) void handleQueueInput();
+                  else void handleSteer();
+                }
+              }}
+            />
+
+            <div className="workbench-composer-bar">
+              <button
+                type="button"
+                className={`composer-pill${interactionMode === "plan" ? " warn" : ""}`}
+                disabled={acting}
+                title="在只读规划模式与代码构建模式间实时切换"
+                onClick={() => {
+                  const nextMode: InteractionMode = interactionMode === "build" ? "plan" : "build";
+                  void runAction(
+                    () => api.taskSwitchModes(task.id, nextMode, permissionMode, null),
+                    `已切换为${INTERACTION_MODE_LABELS[nextMode]}`,
+                  );
+                }}
+              >
+                {INTERACTION_MODE_LABELS[interactionMode]}
+              </button>
+
+              <select
+                className="composer-select"
+                aria-label="运行中权限门禁"
+                value={permissionMode}
+                disabled={acting}
+                onChange={(e) => {
+                  const nextPerm = e.target.value as PermissionMode;
+                  void runAction(
+                    () => api.taskSwitchModes(task.id, interactionMode, nextPerm, null),
+                    `已切换为${PERMISSION_MODE_LABELS[nextPerm]}`,
+                  );
+                }}
+              >
+                {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((m) => (
+                  <option key={m} value={m}>{PERMISSION_MODE_LABELS[m]}</option>
+                ))}
+              </select>
+
+              {profiles.length > 0 && (
+                <label className="composer-profile-select" title="跨 Provider 热切换执行 Agent（自动注入进度摘要与工作区状态）">
+                  <Bot size={12} className="muted" />
+                  <select
+                    aria-label="切换执行 Agent"
+                    value={activeProfileId}
+                    disabled={acting}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      if (!nextId) return;
+                      void runAction(
+                        () => api.taskSwitchProfile(task.id, nextId, null),
+                        "已切换执行 Agent 并生成跨会话交接摘要",
+                      );
+                    }}
+                  >
+                    <option value="">默认合规 Agent</option>
+                    {profiles.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {usage && (
+                <span className="muted small nowrap" title="累计 Token 与费用遥测">
+                  {usage.inputTokens + usage.outputTokens > 0
+                    ? `${(usage.inputTokens + usage.outputTokens).toLocaleString()} tok`
+                    : ""}
+                  {usage.costUsdMicros > 0
+                    ? ` · $${(usage.costUsdMicros / 1_000_000).toFixed(4)}`
+                    : usage.costUnknown
+                      ? " · CLI 计费未知"
+                      : ""}
+                </span>
+              )}
+
+              <span className="spacer" />
+
+              <button
+                type="button"
+                className="btn small-btn"
+                disabled={acting || (!composerText.trim() && pendingAnnotations.length === 0)}
+                title="不打断当前轮次，排入下一轮自动执行（⇧⌘Enter）"
+                onClick={() => void handleQueueInput()}
+              >
+                <ListOrdered size={13} /> 排队追问
+              </button>
+
+              <button
+                type="button"
+                className="btn primary small-btn"
+                disabled={acting || (!composerText.trim() && pendingAnnotations.length === 0)}
+                title="立即引导当前会话或启动新一轮修改（⌘Enter）"
+                onClick={() => void handleSteer()}
+              >
+                <Send size={13} /> 实时引导 ⌘↵
+              </button>
+            </div>
+          </footer>
+        </div>
+
+        {/* 右栏：四合一检查器（三态 Diff / D-10 独立验收 / 工作区与 DAG 拓扑 / 上下文与交付物） */}
+        {inspectorOpen && (
+          <aside className="workbench-inspector" aria-label="任务检查器">
+            <div className="inspector-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "diff"}
+                className={inspectorTab === "diff" ? "active" : ""}
+                onClick={() => setInspectorTab("diff")}
+              >
+                Diff {diffView && diffView.files.length > 0 ? <span className="seg-count">{diffView.files.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "validation"}
+                className={inspectorTab === "validation" ? "active" : ""}
+                onClick={() => setInspectorTab("validation")}
+              >
+                验收 {latestValidation ? <span className="seg-count">{latestValidation.checks.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "workspace"}
+                className={inspectorTab === "workspace" ? "active" : ""}
+                onClick={() => setInspectorTab("workspace")}
+              >
+                工作区 {checkpoints.length > 0 ? <span className="seg-count">{checkpoints.length}</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === "context"}
+                className={inspectorTab === "context" ? "active" : ""}
+                onClick={() => setInspectorTab("context")}
+              >
+                上下文 {artifacts.length + links.length > 0 ? <span className="seg-count">{artifacts.length + links.length}</span> : null}
+              </button>
+            </div>
+
+            <div className="inspector-body">
+              {inspectorTab === "diff" && (
+                <div className="inspector-section">
+                  <div className="inspector-toolbar">
+                    <div className="segmented">
+                      <button
+                        type="button"
+                        className={diffScope === "branch" ? "active" : ""}
+                        onClick={() => setDiffScope("branch")}
+                      >
+                        整分支
+                      </button>
+                      <button
+                        type="button"
+                        className={diffScope === "unstaged" ? "active" : ""}
+                        onClick={() => setDiffScope("unstaged")}
+                      >
+                        未暂存
+                      </button>
+                      <button
+                        type="button"
+                        className={diffScope === "turn" ? "active" : ""}
+                        disabled={checkpoints.length === 0}
+                        onClick={() => {
+                          setDiffScope("turn");
+                          if (diffTurnSeq === null && checkpoints.length > 0) {
+                            setDiffTurnSeq(checkpoints[checkpoints.length - 1].turnSeq);
+                          }
+                        }}
+                      >
+                        按轮次
+                      </button>
+                    </div>
+                    {diffScope === "turn" && checkpoints.length > 0 && (
+                      <select
+                        className="composer-select"
+                        aria-label="选择检查点轮次"
+                        value={diffTurnSeq ?? checkpoints[checkpoints.length - 1].turnSeq}
+                        onChange={(e) => setDiffTurnSeq(Number(e.target.value))}
+                      >
+                        {checkpoints.map((cp) => (
+                          <option key={cp.turnSeq} value={cp.turnSeq}>
+                            Turn #{cp.turnSeq}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn subtle icon small-icon"
+                      title="刷新 Diff"
+                      disabled={diffLoading}
+                      onClick={() => void loadDiff(diffScope, diffTurnSeq)}
+                    >
+                      <RefreshCw size={13} className={diffLoading ? "spin" : ""} />
+                    </button>
+                  </div>
+
+                  {diffError && <ErrorBox message={diffError} compact onRetry={() => void loadDiff(diffScope, diffTurnSeq)} />}
+                  {diffLoading && !diffView && <Skeleton lines={5} />}
+
+                  {!hasWorkspace && (
+                    <p className="muted small">任务尚未初始化本地或临时沙箱工作区，提交执行后将在此实时显示三态代码改动，并支持点击任意代码行添加批注修正。</p>
+                  )}
+
+                  {diffView && (
+                    <>
+                      <div className="diff-summary-bar muted small">
+                        <span>{diffView.files.length} 个文件变动</span>
+                        <span className="ok-text">+{diffView.totalAdditions}</span>
+                        <span className="error-text">-{diffView.totalDeletions}</span>
+                        <span className="spacer" />
+                        <span>点击任意行可批注</span>
+                      </div>
+                      {diffView.files.length === 0 ? (
+                        <p className="muted small">当前比较范围（{diffView.fromRef} → {diffView.toRef}）暂无文件差异。</p>
+                      ) : (
+                        <div className="wb-diff-files">
+                          {diffView.files.map((file) => (
+                            <details key={file.path} className="wb-diff-file" open>
+                              <summary className="wb-diff-file-head">
+                                <code className="ellipsis grow" title={file.path}>{file.path}</code>
+                                <span className="ok-text small">+{file.additions}</span>
+                                <span className="error-text small">-{file.deletions}</span>
+                              </summary>
+                              <div className="wb-diff-hunks">
+                                {file.hunks.map((hunk, hi) => (
+                                  <div key={hi} className="wb-diff-hunk">
+                                    <div className="wb-diff-hunk-header">{hunk.header}</div>
+                                    {hunk.lines.map((line, li) => {
+                                      const isAnnotating =
+                                        annotatingLine?.file === file.path &&
+                                        annotatingLine?.oldLine === line.oldLine &&
+                                        annotatingLine?.newLine === line.newLine;
+                                      const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+                                      return (
+                                        <div key={li}>
+                                          <div
+                                            className={`wb-diff-line kind-${line.kind}`}
+                                            role="button"
+                                            tabIndex={0}
+                                            title="点击为此行添加评审批注"
+                                            onClick={() => {
+                                              setAnnotatingLine({
+                                                file: file.path,
+                                                oldLine: line.oldLine,
+                                                newLine: line.newLine,
+                                              });
+                                              setAnnotationDraft("");
+                                            }}
+                                            onKeyDown={(e) => {
+                                              if (e.key === "Enter" || e.key === " ") {
+                                                e.preventDefault();
+                                                setAnnotatingLine({
+                                                  file: file.path,
+                                                  oldLine: line.oldLine,
+                                                  newLine: line.newLine,
+                                                });
+                                                setAnnotationDraft("");
+                                              }
+                                            }}
+                                          >
+                                            <span className="wb-ln">{line.oldLine ?? ""}</span>
+                                            <span className="wb-ln">{line.newLine ?? ""}</span>
+                                            <span className="wb-prefix">{prefix}</span>
+                                            <span className="wb-code">{line.content}</span>
+                                            <span className="wb-ann-trigger" aria-hidden>
+                                              <MessageSquarePlus size={11} />
+                                            </span>
+                                          </div>
+                                          {isAnnotating && (
+                                            <div className="wb-inline-annotator">
+                                              <input
+                                                autoFocus
+                                                value={annotationDraft}
+                                                placeholder={`针对 ${file.path}:L${line.newLine ?? line.oldLine ?? 1} 输入修改意见…`}
+                                                onChange={(e) => setAnnotationDraft(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                  if (e.key === "Escape") {
+                                                    setAnnotatingLine(null);
+                                                  } else if (e.key === "Enter" && annotationDraft.trim()) {
+                                                    e.preventDefault();
+                                                    const ann: LineAnnotation = {
+                                                      file: file.path,
+                                                      oldLine: line.oldLine,
+                                                      newLine: line.newLine,
+                                                      comment: annotationDraft.trim(),
+                                                    };
+                                                    setPendingAnnotations((prev) => [...prev, ann]);
+                                                    setAnnotatingLine(null);
+                                                    setAnnotationDraft("");
+                                                  }
+                                                }}
+                                              />
+                                              <div className="row-actions">
+                                                <button
+                                                  type="button"
+                                                  className="btn subtle small-btn"
+                                                  onClick={() => setAnnotatingLine(null)}
+                                                >
+                                                  取消
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  className="btn small-btn"
+                                                  disabled={!annotationDraft.trim()}
+                                                  onClick={() => {
+                                                    const ann: LineAnnotation = {
+                                                      file: file.path,
+                                                      oldLine: line.oldLine,
+                                                      newLine: line.newLine,
+                                                      comment: annotationDraft.trim(),
+                                                    };
+                                                    setPendingAnnotations((prev) => [...prev, ann]);
+                                                    setAnnotatingLine(null);
+                                                    setAnnotationDraft("");
+                                                  }}
+                                                >
+                                                  加入待发托盘
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  className="btn primary small-btn"
+                                                  disabled={acting || !annotationDraft.trim()}
+                                                  onClick={() => {
+                                                    const ann: LineAnnotation = {
+                                                      file: file.path,
+                                                      oldLine: line.oldLine,
+                                                      newLine: line.newLine,
+                                                      comment: annotationDraft.trim(),
+                                                    };
+                                                    setAnnotatingLine(null);
+                                                    setAnnotationDraft("");
+                                                    void handleSteer("请根据代码行级批注修正实现并确保测试通过。", [ann]);
+                                                  }}
+                                                >
+                                                  <CornerDownLeft size={12} /> 立即发给 Agent 修正
+                                                </button>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                ))}
+                              </div>
+                            </details>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {inspectorTab === "validation" && (
+                <div className="inspector-section">
+                  <div className="inspector-toolbar">
+                    <strong>D-10 平台独立验收</strong>
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn primary small-btn"
+                      disabled={acting || !hasWorkspace}
+                      onClick={() => void runAction(() => api.taskValidate(task.id), "已完成独立验收检查")}
+                    >
+                      <ShieldCheck size={13} /> 重新运行验收
+                    </button>
+                  </div>
+
+                  <p className="muted small">
+                    所有检查均由 Seevon 宿主在 Agent 会话外独立执行，绑定当前候选树哈希 <code>{shortHash(candidateHash)}</code>，任何新改动自动使旧结果失效。
+                  </p>
+
+                  {!latestValidation ? (
+                    <p className="muted small">尚未生成独立验收记录。任务执行轮次完成后将自动运行，也可点击上方按钮手动触发。</p>
+                  ) : (
+                    <div className="validation-report">
+                      <div className="validation-meta small">
+                        <div>候选哈希：<code>{shortHash(latestValidation.candidateHash)}</code></div>
+                        <div>证据哈希：<code>{shortHash(latestValidation.evidenceHash)}</code></div>
+                        <div>时间：{formatTime(new Date(latestValidation.validatedAt).toISOString())}</div>
+                      </div>
+
+                      {validationFailed && (
+                        <button
+                          type="button"
+                          className="btn small-btn"
+                          disabled={acting}
+                          onClick={() => {
+                            const failedLogs = latestValidation.checks
+                              .filter((c) => !c.passed)
+                              .map((c) => `[${c.checkId}] ${c.command ?? ""}\n${c.outputExcerpt}`)
+                              .join("\n\n");
+                            void handleSteer(`独立验收未通过，请分析以下客观检查失败输出并修复：\n\n${failedLogs}`);
+                          }}
+                        >
+                          <Send size={12} /> 将失败日志发给 Agent 自动修复
+                        </button>
+                      )}
+
+                      <ul className="validation-check-list">
+                        {latestValidation.checks.map((chk) => (
+                          <li key={chk.checkId} className="validation-check-item">
+                            <div className="validation-check-head">
+                              {chk.passed ? <CheckCircle2 size={14} className="ok-text" /> : <XCircle size={14} className="error-text" />}
+                              <strong className="ellipsis">{chk.checkId}</strong>
+                              <span className="pill small">{chk.required ? "必选" : "可选"}</span>
+                              <span className="spacer" />
+                              <span className="muted small">{chk.durationMs}ms</span>
+                            </div>
+                            <div className="muted small">{chk.summary}</div>
+                            {chk.command && <code className="path-code">{chk.command}</code>}
+                            {chk.outputExcerpt && (
+                              <pre className="validation-excerpt">{chk.outputExcerpt}</pre>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {inspectorTab === "workspace" && (
+                <div className="inspector-section">
+                  <div className="inspector-toolbar">
+                    <strong>隔离工作区与人工接管</strong>
+                    <span className="spacer" />
+                    {hasWorkspace && (
+                      <button
+                        type="button"
+                        className="btn small-btn"
+                        disabled={acting}
+                        onClick={() => void runAction(() => api.taskOpenTerminal(task.id), "已在系统终端打开工作区")}
+                      >
+                        <Terminal size={13} /> 在终端接管
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="workspace-kv-list small">
+                    <div><span className="muted">检出模式：</span>{CHECKOUT_MODE_LABELS[checkoutMode]}</div>
+                    <div><span className="muted">源仓库：</span><code>{task.spec.execution.workspacePath || "未绑定（临时沙箱）"}</code></div>
+                    {latestRun?.worktreePath && (
+                      <div><span className="muted">隔离路径：</span><code className="path-code">{latestRun.worktreePath}</code></div>
+                    )}
+                    {latestRun?.branchName && (
+                      <div><span className="muted">任务分支：</span><code>{latestRun.branchName}</code></div>
+                    )}
+                    {latestRun?.baseCommit && (
+                      <div><span className="muted">基线 Commit：</span><code>{shortHash(latestRun.baseCommit)}</code></div>
+                    )}
+                    {latestRun && (
+                      <div><span className="muted">租约令牌：</span>Fencing #{latestRun.fencingToken}</div>
+                    )}
+                  </div>
+
+                  {/* 多角色治理 DAG 节点拓扑状态 */}
+                  {(task.plan || nodeAttempts.length > 0) && (
+                    <div className="inspector-subblock">
+                      <h4><GitBranch size={13} /> 治理 DAG 节点拓扑</h4>
+                      <ul className="dag-node-list">
+                        {(task.plan?.nodes ?? []).map((node) => {
+                          const attempt = [...nodeAttempts]
+                            .reverse()
+                            .find((a) => a.nodeId === node.id);
+                          return (
+                            <li key={node.id} className="dag-node-item">
+                              <div className="dag-node-head">
+                                <strong>{node.title}</strong>
+                                <span className="pill small">{ROLE_LABELS[node.role] ?? node.role}</span>
+                                <span className="spacer" />
+                                <span className={`tone-chip ${attempt?.status === "succeeded" ? "ok" : attempt?.status === "failed" ? "error" : attempt ? "info" : ""}`}>
+                                  {attempt?.status ?? "待调度"}
+                                </span>
+                              </div>
+                              {node.dependsOn.length > 0 && (
+                                <div className="muted small">依赖：{node.dependsOn.join("、")}</div>
+                              )}
+                              {attempt?.branchName && (
+                                <div className="muted small">分支：<code>{attempt.branchName}</code></div>
+                              )}
+                              {attempt?.summary && (
+                                <div className="muted small ellipsis">{attempt.summary}</div>
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* 每轮 Git 检查点历史 */}
+                  <div className="inspector-subblock">
+                    <h4><History size={13} /> 每轮检查点历史（{checkpoints.length}）</h4>
+                    {checkpoints.length === 0 ? (
+                      <p className="muted small">每轮对话结束后会自动在 refs/seevon/checkpoints 下生成无损快照，不污染业务分支历史。</p>
+                    ) : (
+                      <ul className="checkpoint-list">
+                        {[...checkpoints].reverse().map((cp) => (
+                          <li key={cp.turnSeq} className="checkpoint-item">
+                            <div className="grow">
+                              <div>
+                                <strong>Turn #{cp.turnSeq}</strong>{" "}
+                                <span className="muted small">· {cp.filesChanged} 个文件 · <code>{shortHash(cp.treeHash)}</code></span>
+                              </div>
+                              <div className="muted small">{formatTime(new Date(cp.createdAt).toISOString())}</div>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn subtle small-btn"
+                              disabled={acting}
+                              onClick={() => void handleRevertCheckpoint(cp)}
+                            >
+                              <Undo2 size={12} /> 回退
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {inspectorTab === "context" && (
+                <div className="inspector-section">
+                  {/* 已产出的交付物 */}
+                  <div className="inspector-subblock">
+                    <h4><PackageCheck size={13} /> 任务交付物（{artifacts.length}）</h4>
+                    {artifacts.length === 0 ? (
+                      <p className="muted small">验收通过并执行交付后，补丁、测试报告、知识库文档与 MR 会归档在此。</p>
+                    ) : (
+                      <ul className="checkpoint-list">
+                        {artifacts.map((a) => (
+                          <li key={a.id} className="checkpoint-item">
+                            <div className="grow ellipsis">
+                              <div>
+                                <strong>{a.title}</strong>{" "}
+                                <span className="pill small">{ARTIFACT_KIND_LABELS[a.kind] ?? a.kind}</span>
+                              </div>
+                              {a.summary && <div className="muted small ellipsis">{a.summary}</div>}
+                            </div>
+                            {a.externalUrl && (
+                              <button
+                                type="button"
+                                className="btn subtle icon small-icon"
+                                title="打开交付链接"
+                                onClick={() => {
+                                  if (a.externalUrl!.startsWith("ws://doc/")) {
+                                    navigate({ page: "kb", docId: a.externalUrl!.slice("ws://doc/".length) });
+                                  } else {
+                                    void openLink(a.externalUrl!, baseUrl, navigate);
+                                  }
+                                }}
+                              >
+                                <ExternalLink size={13} />
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* 关联工作对象 */}
+                  <div className="inspector-subblock">
+                    <h4><Link2 size={13} /> 关联工作对象（{links.length}）</h4>
+                    {links.length === 0 ? (
+                      <p className="muted small">暂无跨系统关联对象。</p>
+                    ) : (
+                      <ul className="links">
+                        {links.map((l) => {
+                          const isSource = l.sourceType === "task" && l.sourceId === task.id;
+                          const peerType = isSource ? l.targetType : l.sourceType;
+                          const peerId = isSource ? l.targetId : l.sourceId;
+                          const title = task.spec.source.refId === peerId ? task.spec.source.refTitle || peerId : peerId;
+                          return (
+                            <li key={`${l.sourceType}:${l.sourceId}:${l.targetType}:${l.targetId}:${l.relation}`}>
+                              <span className="pill small">{LINK_LABEL[peerType] ?? peerType}</span>
+                              <button className="link grow ellipsis" onClick={() => void openObjectLink(peerType, peerId)}>
+                                {title}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* 冻结上下文快照（SEC-02 不可信外部数据边界） */}
+                  {aggregate.contextSnapshot && (
+                    <div className="inspector-subblock">
+                      <h4><FolderGit2 size={13} /> 冻结上下文快照</h4>
+                      <div className="muted small" style={{ marginBottom: 6 }}>
+                        快照哈希：<code>{shortHash(aggregate.contextSnapshot.contentHash)}</code>
+                      </div>
+                      <ul className="checkpoint-list">
+                        {aggregate.contextSnapshot.items.map((item) => (
+                          <li key={`${item.kind}:${item.id}`} className="checkpoint-item">
+                            <div className="grow ellipsis">
+                              <div>
+                                <span className="pill small">{item.kind}</span>{" "}
+                                <span className="small">{item.title}</span>
+                              </div>
+                              <div className="muted small">版本/SHA: <code>{shortHash(item.versionOrSha)}</code></div>
+                            </div>
+                            {item.untrustedExternal && (
+                              <span className="tone-chip warn" title="来自外部评论或网页内容，已作为只读不可信数据隔离封装（SEC-02）">
+                                外部数据隔离
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {mrModalOpen && (
+        <CreateTaskMrModal
+          task={task}
+          onClose={() => setMrModalOpen(false)}
+          onDelivered={async () => {
+            setMrModalOpen(false);
+            await loadWorkbench();
+            onTaskMutated();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function ProposedPlanCard({
+  plan,
+  acting,
+  onExecutePlan,
+}: {
+  plan: ProposedPlan;
+  acting: boolean;
+  onExecutePlan: () => void;
+}) {
+  return (
+    <div className="inline-action-card plan-card">
+      <div className="inline-card-header">
+        <GitBranch size={15} />
+        <strong>结构化实施计划（v{plan.version}）</strong>
+        <span className="spacer" />
+        <button type="button" className="btn primary small-btn" disabled={acting} onClick={onExecutePlan}>
+          <Check size={13} /> 批准方案并开始构建
+        </button>
+      </div>
+      <p className="small pre-wrap">{plan.summary}</p>
+      {plan.steps.length > 0 && (
+        <ol className="small task-bullets">
+          {plan.steps.map((s, idx) => (
+            <li key={idx}>{s}</li>
+          ))}
+        </ol>
+      )}
+      {plan.affectedPaths.length > 0 && (
+        <div className="composer-chips">
+          {plan.affectedPaths.map((path) => (
+            <code key={path} className="pill small">{path}</code>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InlineApprovalCard({
+  approval,
+  note,
+  onNoteChange,
+  acting,
+  onDecide,
+}: {
+  approval: Approval;
+  note: string;
+  onNoteChange: (val: string) => void;
+  acting: boolean;
+  onDecide: (approved: boolean) => void;
+}) {
+  return (
+    <div className="inline-action-card approval-card">
+      <div className="inline-card-header">
+        <AlertTriangle size={15} className="warn-text" />
+        <strong>{APPROVAL_SUBJECT_LABELS[approval.subjectType] ?? approval.subjectType}</strong>
+        <span className="pill small">v{approval.subjectVersion}</span>
+      </div>
+      <p className="small pre-wrap">{approval.requestedAction}</p>
+      {approval.payloadJson && (
+        <pre className="validation-excerpt">{approval.payloadJson}</pre>
+      )}
+      <div className="row-actions">
+        <input
+          className="grow"
+          value={note}
+          placeholder="审批意见（可选，驳回时将作为反馈注入 Agent）…"
+          onChange={(e) => onNoteChange(e.target.value)}
+        />
+        <button type="button" className="btn small-btn" disabled={acting} onClick={() => onDecide(false)}>
+          驳回
+        </button>
+        <button type="button" className="btn primary small-btn" disabled={acting} onClick={() => onDecide(true)}>
+          <Check size={13} /> 批准继续
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function InlineQuestionsCard({
+  questions,
+  answers,
+  onAnswerChange,
+  acting,
+  onSubmit,
+}: {
+  questions: UserQuestion[];
+  answers: Record<string, string>;
+  onAnswerChange: (id: string, val: string) => void;
+  acting: boolean;
+  onSubmit: () => void;
+}) {
+  const effectiveQuestions: UserQuestion[] =
+    questions.length > 0
+      ? questions
+      : [
+          {
+            id: "default",
+            header: "补充信息",
+            question: "Agent 请求补充业务约束或澄清细节后继续执行：",
+            options: [],
+            multiSelect: false,
+          },
+        ];
+
+  return (
+    <div className="inline-action-card question-card">
+      <div className="inline-card-header">
+        <HelpCircle size={15} className="warn-text" />
+        <strong>待你澄清关键问题</strong>
+      </div>
+      {effectiveQuestions.map((q) => (
+        <div key={q.id} className="question-block">
+          <div className="small">
+            {q.header && <span className="pill small" style={{ marginRight: 6 }}>{q.header}</span>}
+            <strong>{q.question}</strong>
+          </div>
+          {q.options.length > 0 && (
+            <div className="composer-chips" style={{ marginTop: 6 }}>
+              {q.options.map((opt) => {
+                const current = answers[q.id] ?? "";
+                const selected = q.multiSelect
+                  ? current.split("；").filter(Boolean).includes(opt.label)
+                  : current === opt.label;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    className={`composer-pill${selected ? " active" : ""}`}
+                    title={opt.description ?? undefined}
+                    onClick={() => {
+                      if (q.multiSelect) {
+                        const parts = current.split("；").filter(Boolean);
+                        const next = parts.includes(opt.label)
+                          ? parts.filter((x) => x !== opt.label)
+                          : [...parts, opt.label];
+                        onAnswerChange(q.id, next.join("；"));
+                      } else {
+                        onAnswerChange(q.id, opt.label);
+                      }
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <input
+            style={{ marginTop: 6 }}
+            value={answers[q.id] ?? ""}
+            placeholder="点击上方选项，或直接输入补充回答…"
+            onChange={(e) => onAnswerChange(q.id, e.target.value)}
+          />
+        </div>
+      ))}
+      <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+        <button type="button" className="btn primary small-btn" disabled={acting} onClick={onSubmit}>
+          <Send size={13} /> 提交回答并继续
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CreateTaskMrModal({
+  task,
+  onClose,
+  onDelivered,
+}: {
+  task: Task;
+  onClose: () => void;
+  onDelivered: () => Promise<void>;
+}) {
+  const [gitlabProject, setGitlabProject] = useState(task.spec.execution.repositoryRef ?? "");
+  const [targetBranch, setTargetBranch] = useState(task.spec.execution.targetBranch ?? "main");
+  const [mrTitle, setMrTitle] = useState(task.title);
+  const [mrDescription, setMrDescription] = useState(task.objective);
+  const [syncJira, setSyncJira] = useState(true);
+  const [completeTask, setCompleteTask] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!gitlabProject.trim() || !targetBranch.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.taskLandDeliverables(task.id, {
+        deliverables: ["patch", "test_report", "merge_request"],
+        gitlabProject: gitlabProject.trim(),
+        targetBranch: targetBranch.trim(),
+        mrTitle: mrTitle.trim() || task.title,
+        mrDescription: mrDescription.trim() || null,
+        syncJiraComment: syncJira,
+        completeTask,
+      });
+      toast("已推送分支并幂等创建 GitLab Merge Request");
+      await onDelivered();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="创建 GitLab Merge Request"
+      icon={<GitPullRequest size={18} />}
+      onClose={onClose}
+      busy={busy}
+      notice={error && <ErrorBox message={error} />}
+      footer={
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+          <button type="submit" form="create-task-mr-form" className="btn primary" disabled={busy || !gitlabProject.trim() || !targetBranch.trim()}>
+            {busy ? <Loader2 size={14} className="spin" /> : <GitPullRequest size={14} />}
+            {busy ? "正在推送与创建…" : "推送候选分支并创建 MR"}
+          </button>
+        </>
+      }
+    >
+      <form id="create-task-mr-form" className="delegate-form" onSubmit={submit}>
+        <p className="muted small">
+          平台使用一次性临时凭据推送独立任务分支并幂等创建 MR，<strong>绝不修改你的 .git/config，也绝不自动调用合并接口（L3 禁用）</strong>。
+        </p>
+        <div className="delegate-field-grid">
+          <label className="form-field">
+            <span>GitLab 项目路径或 ID *</span>
+            <input
+              required
+              value={gitlabProject}
+              placeholder="例如：group/project"
+              onChange={(e) => setGitlabProject(e.target.value)}
+            />
+          </label>
+          <label className="form-field">
+            <span>目标分支 *</span>
+            <input
+              required
+              value={targetBranch}
+              placeholder="例如：main"
+              onChange={(e) => setTargetBranch(e.target.value)}
+            />
+          </label>
+        </div>
+        <label className="form-field">
+          <span>MR 标题</span>
+          <input value={mrTitle} onChange={(e) => setMrTitle(e.target.value)} />
+        </label>
+        <label className="form-field">
+          <span>MR 说明</span>
+          <textarea rows={3} value={mrDescription} onChange={(e) => setMrDescription(e.target.value)} />
+        </label>
+        <label className="checkbox small">
+          <input type="checkbox" checked={syncJira} onChange={(e) => setSyncJira(e.target.checked)} />
+          若任务关联了 Jira 问题，幂等同步一条交付链接评论
+        </label>
+        <label className="checkbox small">
+          <input type="checkbox" checked={completeTask} onChange={(e) => setCompleteTask(e.target.checked)} />
+          MR 创建成功后将任务标记为「已交付」
+        </label>
+      </form>
+    </Modal>
+  );
+}

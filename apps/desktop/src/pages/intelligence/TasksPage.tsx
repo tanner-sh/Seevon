@@ -1,41 +1,44 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ListPlus, Pencil, Plus, RotateCcw, Search, Sparkles, Trash2, XCircle } from "lucide-react";
-import { api, errorMessage, TASKS_EVENT, type ObjectLink, type Task } from "../../api";
+import { GitBranch, Plus, Search, Sparkles } from "lucide-react";
+import { api, errorMessage, TASKS_EVENT, type AgentProfile, type Task } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
+import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { toast } from "../../components/Toast";
 import { formatTime } from "../../lib/format";
 import { useNav } from "../../state/nav";
-import { backlinkTarget } from "../workspace/Backlinks";
-import { gitlabRefTarget } from "../workspace/todoMenu";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
-import { STATUS_LABEL, TASK_QUEUE_HINT } from "./taskPresentation";
+import { FastThreadComposer } from "./FastThreadComposer";
+import { STATUS_LABEL, TASK_QUEUE_HINT, TRACK_LABELS } from "./taskPresentation";
 import { TaskStatusPill } from "./TaskStatusPill";
+import { TaskWorkbench } from "./TaskWorkbench";
 
 const FINISHED = new Set<Task["status"]>(["DELIVERED", "FAILED", "CANCELLED"]);
-const LINK_LABEL: Record<string, string> = { todo: "待办", doc: "文档", jira: "Jira", wiki: "Wiki", gitlab: "GitLab", task: "自主任务" };
-type LinkResult = { taskId: string; links: ObjectLink[] } | { taskId: string; error: string };
+const ATTENTION = new Set<Task["status"]>(["NEEDS_INPUT", "AWAITING_APPROVAL", "FAILED"]);
 
-/** 自主任务列表与详情页（PRD §4.2 / §6.1 / TK-01）。 */
+/** 自主任务三栏执行工作台（PRD §4.2 / §5.1 / §6.1 / TK-01）。 */
 export function TasksPage() {
-  const { current, navigate } = useNav();
+  const { current } = useNav();
   const [tasks, setTasks] = useState<Task[] | null>(null);
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(current.taskId ?? null);
-  const [linkResult, setLinkResult] = useState<LinkResult | null>(null);
   const [filter, setFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "done">("all");
-  const [editor, setEditor] = useState<{ draft?: Task } | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "attention" | "done">("all");
+  const [editor, setEditor] = useState<{ draft?: Task; seed?: DelegateSeed } | null>(null);
   const [deleting, setDeleting] = useState<Task | null>(null);
-  const [acting, setActing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const listRequest = useRef(0);
 
   const load = useCallback(async () => {
     const requestId = ++listRequest.current;
     try {
-      const list = await api.taskList();
+      const [list, profs] = await Promise.all([
+        api.taskList(),
+        api.agentProfiles().catch((): AgentProfile[] => []),
+      ]);
       if (requestId !== listRequest.current) return;
       setTasks(list);
+      setProfiles(profs.filter((p) => p.enabled));
       setError(null);
       setSelectedId((prev) => (prev && list.some((t) => t.id === prev) ? prev : list[0]?.id ?? null));
     } catch (e) {
@@ -57,243 +60,169 @@ export function TasksPage() {
   }, [current]);
 
   const selected = useMemo(() => tasks?.find((t) => t.id === selectedId) ?? null, [tasks, selectedId]);
-  const taskId = selected?.id;
-  const currentLinks = taskId && linkResult?.taskId === taskId ? linkResult : null;
-  const links = currentLinks && "links" in currentLinks ? currentLinks.links : [];
-
-  useEffect(() => {
-    if (!taskId) return;
-    let active = true;
-    api.objectLinksFor("task", taskId).then(
-      (links) => { if (active) setLinkResult({ taskId, links }); },
-      (e) => { if (active) setLinkResult({ taskId, error: errorMessage(e) }); },
-    );
-    return () => { active = false; };
-  }, [taskId]);
+  const attentionCount = useMemo(
+    () => (tasks ?? []).filter((t) => ATTENTION.has(t.status)).length,
+    [tasks],
+  );
 
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
     return (tasks ?? []).filter((t) => {
       if (statusFilter === "active" && FINISHED.has(t.status)) return false;
+      if (statusFilter === "attention" && !ATTENTION.has(t.status)) return false;
       if (statusFilter === "done" && !FINISHED.has(t.status)) return false;
       return !q || `${t.title} ${t.objective} ${STATUS_LABEL[t.status]} ${t.status}`.toLowerCase().includes(q);
     });
   }, [tasks, filter, statusFilter]);
 
-  const runAction = async (action: () => Promise<Task>) => {
-    setActing(true);
-    try {
-      await action();
-      await load();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setActing(false);
-    }
-  };
-
-  const openLink = async (peerType: string, peerId: string) => {
-    try {
-      if (peerType === "doc") {
-        const doc = await api.wsDoc(peerId);
-        if (!doc) throw new Error("关联文档已删除或不可用");
-        navigate(backlinkTarget({ itemType: "doc", id: doc.id, kind: doc.kind }));
-      } else if (peerType === "todo") {
-        navigate({ page: "todos", todoId: peerId });
-      } else if (peerType === "jira") {
-        navigate({ page: "jira", issueKey: peerId });
-      } else if (peerType === "wiki") {
-        navigate({ page: "wiki", wikiPage: peerId });
-      } else if (peerType === "gitlab") {
-        navigate(gitlabRefTarget(peerId));
-      } else if (peerType === "task") {
-        navigate({ page: "tasks", taskId: peerId });
-      }
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  };
-
   return (
-    <ResizableSplit paneKey="tasks" label="自主任务列表" list={<>
-        <div className="list-toolbar">
-          <div className="list-meta">
-            <div className="segmented">
-              <button className={statusFilter === "all" ? "active" : ""} onClick={() => setStatusFilter("all")}>
-                全部 {tasks ? <span className="seg-count">{tasks.length}</span> : null}
-              </button>
-              <button className={statusFilter === "active" ? "active" : ""} onClick={() => setStatusFilter("active")}>
-                进行中
-              </button>
-              <button className={statusFilter === "done" ? "active" : ""} onClick={() => setStatusFilter("done")}>
-                已结束
-              </button>
-            </div>
-            <span className="spacer" />
-            <button className="btn primary icon" title="新建自主任务" onClick={() => setEditor({})}>
-              <Plus size={16} />
-            </button>
-          </div>
-          <div className="input-icon">
-            <Search size={14} />
-            <input value={filter} placeholder="筛选自主任务" onChange={(e) => setFilter(e.target.value)} />
-          </div>
-        </div>
-
-        {error && <ErrorBox message={error} onRetry={load} />}
-        {!tasks && !error && <div className="list-skeleton"><Skeleton lines={5} /></div>}
-
-        <ul className="doc-list">
-          {visible.map((t) => (
-            <li key={t.id}>
-              <button className={`doc-item${selected?.id === t.id ? " selected" : ""}`} onClick={() => setSelectedId(t.id)}>
-                <span className="doc-item-title">
-                  <Sparkles size={13} className="muted" />
-                  <span className="ellipsis grow">{t.title}</span>
-                  <TaskStatusPill status={t.status} small />
-                </span>
-                <span className="doc-item-excerpt muted small">{t.objective}</span>
-                <span className="muted small">
-                  {t.spec.workflowId} · v{t.revision} · {formatTime(new Date(t.updatedAt).toISOString())}
-                </span>
-              </button>
-            </li>
-          ))}
-          {tasks && visible.length === 0 && (
-            <li className="muted list-empty">
-              还没有自主任务。可直接手工创建，或在待办、笔记、知识库中点击“交给 Seevon 执行”。
-            </li>
-          )}
-        </ul>
-      </>}>
-
-      <section className="detail-pane">
-        {!selected ? (
-          <div className="detail-body empty-center task-empty">
-            <Sparkles size={28} className="muted" />
-            <h2>自主任务工作台</h2>
-            <p className="muted small">
-              可以直接创建任务并保存草稿。{TASK_QUEUE_HINT}
-            </p>
-            <button className="btn primary" onClick={() => setEditor({})}>
-              <Plus size={15} /> 新建自主任务
-            </button>
-          </div>
-        ) : (
-          <div className="detail-body task-detail">
-            <header className="page-header task-header">
-              <div>
-                <div className="task-title-row">
-                  <h1>{selected.title}</h1>
-                  <TaskStatusPill status={selected.status} />
-                  <span className="muted small">rev.{selected.revision}</span>
-                </div>
-                <p className="muted small">
-                  工作流：{selected.spec.workflowId} · 运行形态：{selected.spec.execution.runtime} · 更新于 {formatTime(new Date(selected.updatedAt).toISOString())}
-                </p>
-              </div>
-              <div className="row-actions">
-                {selected.status === "DRAFT" && (
-                  <button className="btn" disabled={acting} onClick={() => setEditor({ draft: selected })}>
-                    <Pencil size={14} /> 编辑草稿
-                  </button>
-                )}
-                {(selected.status === "DRAFT" || selected.status === "FAILED" || selected.status === "CANCELLED") && (
-                  <button className="btn primary" aria-describedby="task-queue-hint" disabled={acting} onClick={() => void runAction(() => api.taskTransitionStatus(selected.id, "QUEUED", selected.revision))}>
-                    {selected.status === "DRAFT" ? <ListPlus size={14} /> : <RotateCcw size={14} />}
-                    {selected.status === "DRAFT" ? "加入待处理队列" : "重新加入队列"}
-                  </button>
-                )}
-                {!FINISHED.has(selected.status) && selected.status !== "CANCELLING" && (
-                  <button className="btn" disabled={acting} onClick={() => void runAction(() => api.taskCancel(selected.id, selected.revision))}>
-                    <XCircle size={14} /> 取消任务
-                  </button>
-                )}
-                <button className="btn subtle icon" title="删除任务" aria-label="删除任务" disabled={acting} onClick={() => setDeleting(selected)}>
-                  <Trash2 size={15} />
+    <ResizableSplit
+      paneKey="tasks"
+      label="自主任务列表"
+      list={
+        <>
+          <div className="list-toolbar">
+            <div className="list-meta">
+              <div className="segmented">
+                <button className={statusFilter === "all" ? "active" : ""} onClick={() => setStatusFilter("all")}>
+                  全部 {tasks ? <span className="seg-count">{tasks.length}</span> : null}
+                </button>
+                <button className={statusFilter === "active" ? "active" : ""} onClick={() => setStatusFilter("active")}>
+                  运行中
+                </button>
+                <button className={statusFilter === "attention" ? "active" : ""} onClick={() => setStatusFilter("attention")}>
+                  待处理 {attentionCount > 0 ? <span className="seg-count">{attentionCount}</span> : null}
+                </button>
+                <button className={statusFilter === "done" ? "active" : ""} onClick={() => setStatusFilter("done")}>
+                  已结束
                 </button>
               </div>
-            </header>
-            <p id="task-queue-hint" className="muted small">{TASK_QUEUE_HINT}</p>
-
-            <div className="card">
-              <h3>任务目标</h3>
-              <p className="pre-wrap">{selected.objective}</p>
+              <span className="spacer" />
+              <button className="btn primary icon" title="高级委托配置弹窗" onClick={() => setEditor({})}>
+                <Plus size={16} />
+              </button>
             </div>
 
-            <div className="card task-policy-grid">
-              <div>
-                <h3>审批与交付策略</h3>
-                <ul className="muted small task-bullets">
-                  <li>方案审批：{selected.spec.approval.planRequired ? "必须人工审批" : "按项目默认策略"}</li>
-                  <li>交付审批：{selected.spec.approval.deliveryRequired ? "必须人工确认（禁止自动合并保护分支）" : "自动交付"}</li>
-                  <li>期望交付物：{selected.spec.deliverables.join("、") || "执行摘要"}</li>
-                </ul>
-              </div>
-              <div>
-                <h3>执行边界</h3>
-                <ul className="muted small task-bullets">
-                  <li>工作区：{selected.spec.execution.workspacePath || "尚未绑定（自动执行启用后可选择本机目录）"}</li>
-                  <li>最大并行节点：{selected.spec.execution.maxParallelNodes} · 最大修复尝试：{selected.spec.execution.maxRepairAttempts}</li>
-                  <li>超时上限：{Math.round(selected.spec.execution.maxDurationSeconds / 60)} 分钟</li>
-                </ul>
-              </div>
+            <FastThreadComposer
+              compact
+              onCreated={(task) => {
+                setSelectedId(task.id);
+                void load();
+              }}
+              onOpenAdvanced={(seed) => setEditor({ seed })}
+            />
+
+            <div className="input-icon">
+              <Search size={14} />
+              <input value={filter} placeholder="搜索自主任务" onChange={(e) => setFilter(e.target.value)} />
             </div>
-
-            {selected.spec.acceptanceCriteria.length > 0 && (
-              <div className="card">
-                <h3>验收标准</h3>
-                <ul className="task-bullets">
-                  {selected.spec.acceptanceCriteria.map((c, idx) => (
-                    <li key={idx}>{c}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {currentLinks && "error" in currentLinks && <ErrorBox message={currentLinks.error} />}
-            {links.length > 0 && (
-              <div className="card">
-                <h3>关联工作对象</h3>
-                <ul className="links">
-                  {links.map((l) => {
-                    const isSource = l.sourceType === "task" && l.sourceId === selected.id;
-                    const peerType = isSource ? l.targetType : l.sourceType;
-                    const peerId = isSource ? l.targetId : l.sourceId;
-                    const source = selected.spec.source;
-                    const title = source.refId === peerId ? source.refTitle || peerId : peerId;
-                    const navigable = ["todo", "doc", "jira", "wiki", "gitlab", "task"].includes(peerType);
-                    return (
-                      <li key={`${l.sourceType}:${l.sourceId}:${l.targetType}:${l.targetId}:${l.relation}`}>
-                        <span className="pill small">{LINK_LABEL[peerType] ?? peerType}</span>
-                        {navigable
-                          ? <button className="link grow ellipsis" onClick={() => void openLink(peerType, peerId)}>{title}</button>
-                          : <span className="grow ellipsis">{title}</span>}
-                        <span className="muted small">{l.relation === "delegated_to" ? "任务来源" : l.relation}</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
-
           </div>
-        )}
-      </section>
 
-      {editor && <DelegateTaskDialog draft={editor.draft} onClose={() => setEditor(null)} onSaved={(task) => {
-        setSelectedId(task.id);
-        void load();
-      }} />}
-      {deleting && <DeleteTaskDialog task={deleting} onClose={() => setDeleting(null)} onDeleted={() => {
-        setDeleting(null);
-        void load();
-      }} />}
+          {error && <ErrorBox message={error} onRetry={load} />}
+          {!tasks && !error && (
+            <div className="list-skeleton">
+              <Skeleton lines={5} />
+            </div>
+          )}
+
+          <ul className="doc-list">
+            {visible.map((t) => {
+              const track = t.spec.track ?? "fast_thread";
+              return (
+                <li key={t.id}>
+                  <button
+                    className={`doc-item${selected?.id === t.id ? " selected" : ""}`}
+                    onClick={() => setSelectedId(t.id)}
+                  >
+                    <span className="doc-item-title">
+                      {track === "governed_workflow" ? (
+                        <GitBranch size={13} className="muted" />
+                      ) : (
+                        <Sparkles size={13} className="muted" />
+                      )}
+                      <span className="ellipsis grow">{t.title}</span>
+                      <TaskStatusPill status={t.status} small />
+                    </span>
+                    <span className="doc-item-excerpt muted small">{t.objective}</span>
+                    <span className="muted small">
+                      {TRACK_LABELS[track]} · v{t.revision} · {formatTime(new Date(t.updatedAt).toISOString())}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {tasks && visible.length === 0 && (
+              <li className="muted list-empty">
+                当前筛选下没有自主任务。可在上方输入框直接按 ⌘Enter 启动快轨会话，或在待办、文档、Jira、GitLab MR 中点击“交给 Seevon 执行”。
+              </li>
+            )}
+          </ul>
+        </>
+      }
+    >
+      {selected ? (
+        <TaskWorkbench
+          key={selected.id}
+          taskId={selected.id}
+          profiles={profiles}
+          onEditDraft={(draft) => setEditor({ draft })}
+          onDeleteTask={(target) => setDeleting(target)}
+          onTaskMutated={() => void load()}
+        />
+      ) : (
+        <section className="detail-pane">
+          <div className="detail-body empty-center task-empty">
+            <Sparkles size={28} className="muted" />
+            <h2>自主执行工作台</h2>
+            <p className="muted small">{TASK_QUEUE_HINT}</p>
+            <div style={{ width: "min(560px, 100%)", textAlign: "left" }}>
+              <FastThreadComposer
+                onCreated={(task) => {
+                  setSelectedId(task.id);
+                  void load();
+                }}
+                onOpenAdvanced={(seed) => setEditor({ seed })}
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {editor && (
+        <DelegateTaskDialog
+          draft={editor.draft}
+          seed={editor.seed}
+          onClose={() => setEditor(null)}
+          onSaved={(task) => {
+            setSelectedId(task.id);
+            void load();
+          }}
+        />
+      )}
+
+      {deleting && (
+        <DeleteTaskDialog
+          task={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setDeleting(null);
+            void load();
+          }}
+        />
+      )}
     </ResizableSplit>
   );
 }
 
-function DeleteTaskDialog({ task, onClose, onDeleted }: { task: Task; onClose: () => void; onDeleted: () => void }) {
+function DeleteTaskDialog({
+  task,
+  onClose,
+  onDeleted,
+}: {
+  task: Task;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
   const [impact, setImpact] = useState<{ links: number; approvals: number; artifacts: number } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [loadingError, setLoadingError] = useState<string | null>(null);
@@ -303,13 +232,21 @@ function DeleteTaskDialog({ task, onClose, onDeleted }: { task: Task; onClose: (
   useEffect(() => {
     let active = true;
     setLoadingError(null);
-    Promise.all([api.objectLinksFor("task", task.id), api.taskApprovals(task.id), api.artifactList(task.id)]).then(
+    Promise.all([
+      api.objectLinksFor("task", task.id),
+      api.taskApprovals(task.id),
+      api.artifactList(task.id),
+    ]).then(
       ([links, approvals, artifacts]) => {
         if (active) setImpact({ links: links.length, approvals: approvals.length, artifacts: artifacts.length });
       },
-      (e) => { if (active) setLoadingError(errorMessage(e)); },
+      (e) => {
+        if (active) setLoadingError(errorMessage(e));
+      },
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [task.id, attempt]);
 
   const confirmDelete = async () => {
@@ -318,7 +255,7 @@ function DeleteTaskDialog({ task, onClose, onDeleted }: { task: Task; onClose: (
     setError(null);
     try {
       await api.taskDelete(task.id);
-      toast("已删除任务");
+      toast("已删除任务并回收隔离工作区与检查点");
       onDeleted();
     } catch (e) {
       setError(errorMessage(e));
@@ -341,8 +278,12 @@ function DeleteTaskDialog({ task, onClose, onDeleted }: { task: Task; onClose: (
         </>
       }
     >
-      <p>将永久删除「<strong>{task.title}</strong>」及其相关记录。</p>
-      {impact && <p className="muted">同时删除 {impact.links} 条关联、{impact.approvals} 条审批记录和 {impact.artifacts} 条交付物记录。</p>}
+      <p>将永久删除「<strong>{task.title}</strong>」及其事件流、隔离 Worktree 和 Git 检查点。</p>
+      {impact && (
+        <p className="muted">
+          同时清理 {impact.links} 条关联记录、{impact.approvals} 条审批记录和 {impact.artifacts} 条交付物归档。
+        </p>
+      )}
       {loadingError && <ErrorBox message={loadingError} onRetry={() => setAttempt((n) => n + 1)} />}
       {!impact && !loadingError && <Skeleton lines={2} />}
     </Modal>

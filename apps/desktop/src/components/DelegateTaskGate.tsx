@@ -1,5 +1,13 @@
 import { lazy, Suspense } from "react";
-import type { Task, TaskSource, TaskStatus } from "../api";
+import type {
+  CheckoutMode,
+  ExecutionTrack,
+  InteractionMode,
+  PermissionMode,
+  Task,
+  TaskSource,
+  TaskStatus,
+} from "../api";
 
 export interface DelegateSeed {
   title?: string;
@@ -7,6 +15,12 @@ export interface DelegateSeed {
   source?: TaskSource;
   workflowId?: string;
   contextRefs?: string[];
+  track?: ExecutionTrack;
+  interactionMode?: InteractionMode;
+  permissionMode?: PermissionMode;
+  checkoutMode?: CheckoutMode;
+  workspacePath?: string;
+  defaultProfileId?: string | null;
 }
 
 export interface DelegateTaskDialogProps {

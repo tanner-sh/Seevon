@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, errorMessage, type ChecklistItem, type IssueChoice, type Repeat, type Todo } from "../../api";
+import { api, errorMessage, TASKS_EVENT, type ChecklistItem, type IssueChoice, type Repeat, type Task, type Todo } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
 import { useContextMenu } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
@@ -38,7 +38,7 @@ import {
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
-import { DelegateTaskGate } from "../../components/DelegateTaskGate";
+import { DelegateTaskGate, TaskStatusPillGate } from "../../components/DelegateTaskGate";
 import { Picker } from "../jira/fieldForm";
 import { Backlinks } from "./Backlinks";
 import { NoteEditor } from "./editor/NoteEditor";
@@ -88,6 +88,7 @@ export function TodoPage() {
   const contextMenu = useContextMenu();
   const [promoting, setPromoting] = useState<Todo | null>(null);
   const [delegating, setDelegating] = useState<Todo | null>(null);
+  const [delegatedTasks, setDelegatedTasks] = useState<Map<string, Task>>(() => new Map());
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [deletedTodos, setDeletedTodos] = useState<Todo[]>([]);
   const [showTrash, setShowTrash] = useState(false);
@@ -122,6 +123,35 @@ export function TodoPage() {
     );
   }, [load]);
   useWorkspaceRefresh(load);
+
+  useEffect(() => {
+    if (!__SEEVON_INTELLIGENCE__) return;
+    let active = true;
+    const loadDelegated = () => {
+      api.taskList().then(
+        (list) => {
+          if (!active) return;
+          const next = new Map<string, Task>();
+          for (const task of list) {
+            if (task.spec.source.kind === "todo_delegation" && task.spec.source.refId) {
+              const prev = next.get(task.spec.source.refId);
+              if (!prev || task.updatedAt >= prev.updatedAt) {
+                next.set(task.spec.source.refId, task);
+              }
+            }
+          }
+          setDelegatedTasks(next);
+        },
+        () => {},
+      );
+    };
+    loadDelegated();
+    const unsub = api.subscribe(TASKS_EVENT, loadDelegated);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (current.page === "todos" && current.todoId) {
@@ -274,6 +304,8 @@ export function TodoPage() {
                 day={day}
                 selected={todo.id === selected}
                 menuOpen={contextMenu.target === todo.id}
+                delegatedTask={__SEEVON_INTELLIGENCE__ ? delegatedTasks.get(todo.id) : undefined}
+                onOpenTask={__SEEVON_INTELLIGENCE__ ? (taskId) => navigate({ page: "tasks", taskId }) : undefined}
                 onSelect={() => setSelected(todo.id)}
                 onToggle={() => toggle(todo)}
                 onPlan={view === "unscheduled" ? (due) => plan(todo, due) : undefined}
@@ -312,6 +344,7 @@ export function TodoPage() {
           <TodoDetail
             key={selectedTodo.id}
             todo={selectedTodo}
+            delegatedTask={__SEEVON_INTELLIGENCE__ ? delegatedTasks.get(selectedTodo.id) : undefined}
             onSaved={replace}
             onDeleted={() => {
               removeLocal(selectedTodo);
@@ -408,12 +441,14 @@ function TodoRow(props: {
   day: string;
   selected: boolean;
   menuOpen: boolean;
+  delegatedTask?: Task;
+  onOpenTask?: (taskId: string) => void;
   onSelect: () => void;
   onToggle: () => void;
   onPlan?: (due: string) => void;
   onContextMenu: (e: React.MouseEvent) => void;
 }) {
-  const { todo, day, selected, menuOpen, onSelect, onToggle } = props;
+  const { todo, day, selected, menuOpen, delegatedTask, onOpenTask, onSelect, onToggle } = props;
   const overdue = !todo.done && todo.due !== null && todo.due < day;
   return (
     <li className={`todo-row${selected ? " selected" : ""}${menuOpen ? " menu-target" : ""}${todo.done ? " done" : ""}`} onClick={onSelect} onContextMenu={props.onContextMenu}>
@@ -429,8 +464,28 @@ function TodoRow(props: {
       </button>
       <div className="todo-main">
         <div className="todo-title">{todo.title || <span className="muted">无标题</span>}</div>
-        {(todo.due || todo.refKey || todo.notes || todo.priority > 0 || todo.remindAt || todo.repeat || todo.checklist.length > 0 || todo.attachments.length > 0) && (
+        {(todo.due || todo.refKey || todo.notes || todo.priority > 0 || todo.remindAt || todo.repeat || todo.checklist.length > 0 || todo.attachments.length > 0 || (__SEEVON_INTELLIGENCE__ && delegatedTask)) && (
           <div className="todo-meta">
+            {__SEEVON_INTELLIGENCE__ && delegatedTask && (
+              <span
+                className="todo-task-chip"
+                role="button"
+                tabIndex={0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenTask?.(delegatedTask.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onOpenTask?.(delegatedTask.id);
+                  }
+                }}
+              >
+                <TaskStatusPillGate status={delegatedTask.status} small />
+              </span>
+            )}
             {todo.due && <span className={`due-chip${overdue ? " overdue" : todo.due === day ? " today" : ""}`}>{formatDay(todo.due)}</span>}
             {todo.remindAt && !todo.done && (
               <span className={`meta-chip${todo.remindAt < Date.now() ? " overdue" : ""}`} title="提醒时间">
@@ -498,7 +553,7 @@ function TodoRow(props: {
   );
 }
 
-function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: Todo) => void; onDeleted: () => void }) {
+function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; delegatedTask?: Task; onSaved: (todo: Todo) => void; onDeleted: () => void }) {
   const { navigate } = useNav();
   const { isReady } = useSettings();
   const [draft, setDraft] = useState(todo);
@@ -722,6 +777,19 @@ function TodoDetail({ todo, onSaved, onDeleted }: { todo: Todo; onSaved: (todo: 
             )}
           </div>
         </div>
+        {__SEEVON_INTELLIGENCE__ && delegatedTask && (
+          <div className="prop-row">
+            <span className="field-name">委托执行</span>
+            <div className="prop-value grow">
+              <span className="linked-issue">
+                <TaskStatusPillGate status={delegatedTask.status} small />
+                <button className="link ellipsis" onClick={() => navigate({ page: "tasks", taskId: delegatedTask.id })}>
+                  {delegatedTask.title}
+                </button>
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       <Checklist items={draft.checklist} onChange={(checklist, debounce) => update({ checklist }, debounce)} />

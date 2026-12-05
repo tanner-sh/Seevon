@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
 import { BookOpen, CircleDot, FolderGit2, Globe, NotebookPen, type LucideProps } from "lucide-react";
 import { api, errorMessage, type ConnectionInfo, type Service, type Settings, type WebAccess } from "../api";
 import { useSettings } from "../state/settings";
@@ -7,6 +7,14 @@ import { JiraToolsSettingsCard } from "./jira/JiraToolsSettingsCard";
 import { WikiToolsSettingsCard } from "./wiki/WikiToolsSettingsCard";
 import { CliMcpSettingsCard } from "./settings/CliMcpSettingsCard";
 import { ErrorBox } from "../components/common";
+
+const LazyIntelligenceSettingsCard = __SEEVON_INTELLIGENCE__
+  ? lazy(() =>
+      import("./settings/IntelligenceSettingsCard").then((m) => ({
+        default: m.IntelligenceSettingsCard,
+      })),
+    )
+  : null;
 
 type TestState =
   | { status: "idle" }
@@ -155,6 +163,7 @@ export function SettingsPage() {
   const wikiConnected = Boolean(settings?.services.some((s) => s.service === "confluence" && s.baseUrl && s.hasToken));
   const sections = [
     { id: "settings-workspace", group: "常规", label: "工作空间" },
+    ...(__SEEVON_INTELLIGENCE__ ? [{ id: "settings-intelligence", group: "常规", label: "守护进程与沙箱" }] : []),
     { id: "settings-cli-mcp", group: "常规", label: "命令行与 MCP" },
     ...(jiraConnected ? [{ id: "settings-jira-tools", group: "常规", label: "Jira 本机问题库" }] : []),
     ...(wikiConnected ? [{ id: "settings-wiki-tools", group: "常规", label: "Wiki 本机库" }] : []),
@@ -206,6 +215,13 @@ export function SettingsPage() {
           <div id="settings-workspace">
             <WorkspaceSettingsCard />
           </div>
+          {__SEEVON_INTELLIGENCE__ && LazyIntelligenceSettingsCard && (
+            <div id="settings-intelligence">
+              <Suspense fallback={null}>
+                <LazyIntelligenceSettingsCard />
+              </Suspense>
+            </div>
+          )}
           <div id="settings-cli-mcp">
             <CliMcpSettingsCard />
           </div>

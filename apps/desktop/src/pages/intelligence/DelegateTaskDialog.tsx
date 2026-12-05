@@ -1,32 +1,47 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowRight, ChevronDown, Link2, Loader2, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ArrowRight, ChevronDown, Link2, Loader2, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import {
   api,
   errorMessage,
+  type AgentProfile,
+  type CheckoutMode,
   type CreateTaskInput,
   type DeliverableKind,
+  type ExecutionTrack,
+  type InteractionMode,
+  type PermissionMode,
   type WorkflowTemplate,
 } from "../../api";
 import { ErrorBox, Modal } from "../../components/common";
 import type { DelegateSeed, DelegateTaskDialogProps } from "../../components/DelegateTaskGate";
 import { toast } from "../../components/Toast";
 import { useNav } from "../../state/nav";
-import { TASK_QUEUE_HINT } from "./taskPresentation";
+import {
+  CHECKOUT_MODE_LABELS,
+  DELIVERABLE_LABELS,
+  INTERACTION_MODE_LABELS,
+  PERMISSION_MODE_LABELS,
+  TASK_QUEUE_HINT,
+  TRACK_LABELS,
+} from "./taskPresentation";
 
 export type { DelegateSeed };
 
-const DELIVERABLE_LABELS: Record<DeliverableKind, string> = {
-  patch: "本地补丁 / 分支",
-  test_report: "独立测试报告",
-  merge_request: "GitLab MR",
-  document: "知识库文档",
-  summary: "执行摘要",
-};
 const OBJECTIVE_ERROR = "请填写任务目标";
-const DEFAULT_WORKFLOW = "software-delivery-v1";
+const DEFAULT_FAST_WORKFLOW = "fast-thread-v1";
+const DEFAULT_GOVERNED_WORKFLOW = "software-delivery-v1";
 
-/** 统一“交给 Seevon 执行”委托弹窗（PRD §5.2 / TK-01：无需配置 Jira 即可创建自主任务）。 */
+function parseCommandLines(text: string): string[][] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => line.split(/\s+/).filter(Boolean))
+    .filter((parts) => parts.length > 0);
+}
+
+/** 统一“交给 Seevon 执行”委托弹窗（PRD §5.2 / TK-01：覆盖极速快轨与多角色治理工作流）。 */
 export function DelegateTaskDialog({
   seed,
   draft,
@@ -36,40 +51,88 @@ export function DelegateTaskDialog({
   const { navigate } = useNav();
   const id = useId();
   const objectiveInput = useRef<HTMLTextAreaElement>(null);
+
+  const initialTrack: ExecutionTrack =
+    draft?.spec.track ??
+    seed?.track ??
+    (seed?.workflowId && seed.workflowId !== DEFAULT_FAST_WORKFLOW && seed.workflowId !== "code-review-v1"
+      ? "governed_workflow"
+      : "fast_thread");
+
+  const initialWorkflow =
+    draft?.spec.workflowId ??
+    seed?.workflowId ??
+    (initialTrack === "governed_workflow" ? DEFAULT_GOVERNED_WORKFLOW : DEFAULT_FAST_WORKFLOW);
+
   const initial = useRef({
     objective: draft?.objective ?? seed?.objective ?? "",
     title: draft?.title ?? seed?.title ?? "",
-    workflowId: draft?.spec.workflowId ?? seed?.workflowId ?? DEFAULT_WORKFLOW,
-    workspacePath: draft?.spec.execution.workspacePath ?? "",
+    track: initialTrack,
+    interactionMode: (draft?.spec.interactionMode ?? seed?.interactionMode ?? "build") as InteractionMode,
+    permissionMode: (draft?.spec.permissionMode ?? seed?.permissionMode ?? "auto_edit") as PermissionMode,
+    checkoutMode: (draft?.spec.checkoutMode ?? seed?.checkoutMode ?? "isolated_worktree") as CheckoutMode,
+    workflowId: initialWorkflow,
+    defaultProfileId: draft?.spec.defaultProfileId ?? seed?.defaultProfileId ?? "",
+    workspacePath: draft?.spec.execution.workspacePath ?? seed?.workspacePath ?? "",
+    repositoryRef: draft?.spec.execution.repositoryRef ?? "",
+    targetBranch: draft?.spec.execution.targetBranch ?? "",
+    validationText: (draft?.spec.execution.validationCommands ?? []).map((cmd) => cmd.join(" ")).join("\n"),
     criteriaText: draft?.spec.acceptanceCriteria.join("\n") ?? "",
-    planRequired: draft?.spec.approval.planRequired ?? true,
+    contextRefs: draft?.spec.contextRefs ?? seed?.contextRefs ?? [],
+    planRequired: draft?.spec.approval.planRequired ?? initialTrack === "governed_workflow",
     deliveryRequired: draft?.spec.approval.deliveryRequired ?? true,
     deliverables: draft?.spec.deliverables ?? (["patch", "test_report"] as DeliverableKind[]),
   });
-  const deliverablesTouched = useRef(false);
+
+  const deliverablesTouched = useRef(Boolean(draft));
+  const planTouched = useRef(Boolean(draft));
+
   const [templates, setTemplates] = useState<WorkflowTemplate[] | null>(null);
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [templateAttempt, setTemplateAttempt] = useState(0);
+
   const [objective, setObjective] = useState(initial.current.objective);
   const [title, setTitle] = useState(initial.current.title);
+  const [track, setTrack] = useState<ExecutionTrack>(initial.current.track);
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>(initial.current.interactionMode);
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>(initial.current.permissionMode);
+  const [checkoutMode, setCheckoutMode] = useState<CheckoutMode>(initial.current.checkoutMode);
   const [workflowId, setWorkflowId] = useState(initial.current.workflowId);
+  const [defaultProfileId, setDefaultProfileId] = useState(initial.current.defaultProfileId ?? "");
   const [workspacePath, setWorkspacePath] = useState(initial.current.workspacePath);
+  const [repositoryRef, setRepositoryRef] = useState(initial.current.repositoryRef);
+  const [targetBranch, setTargetBranch] = useState(initial.current.targetBranch);
+  const [validationText, setValidationText] = useState(initial.current.validationText);
   const [criteriaText, setCriteriaText] = useState(initial.current.criteriaText);
+  const [contextRefs, setContextRefs] = useState<string[]>(initial.current.contextRefs);
+  const [newContextRef, setNewContextRef] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [planRequired, setPlanRequired] = useState(initial.current.planRequired);
   const [deliveryRequired, setDeliveryRequired] = useState(initial.current.deliveryRequired);
   const [deliverables, setDeliverables] = useState(initial.current.deliverables);
   const [submitting, setSubmitting] = useState<"draft" | "queue" | null>(null);
   const [error, setError] = useState<string | null>(null);
+
   const objectiveInvalid = error === OBJECTIVE_ERROR;
   const source = draft?.spec.source ?? seed?.source;
   const missingTemplate = Boolean(templates?.length && !templates.some((template) => template.id === workflowId));
+
   const dirty =
     objective !== initial.current.objective ||
     title !== initial.current.title ||
+    track !== initial.current.track ||
+    interactionMode !== initial.current.interactionMode ||
+    permissionMode !== initial.current.permissionMode ||
+    checkoutMode !== initial.current.checkoutMode ||
     workflowId !== initial.current.workflowId ||
+    defaultProfileId !== (initial.current.defaultProfileId ?? "") ||
     workspacePath !== initial.current.workspacePath ||
+    repositoryRef !== initial.current.repositoryRef ||
+    targetBranch !== initial.current.targetBranch ||
+    validationText !== initial.current.validationText ||
     criteriaText !== initial.current.criteriaText ||
+    contextRefs.join(",") !== initial.current.contextRefs.join(",") ||
     planRequired !== initial.current.planRequired ||
     deliveryRequired !== initial.current.deliveryRequired ||
     deliverables.length !== initial.current.deliverables.length ||
@@ -78,33 +141,99 @@ export function DelegateTaskDialog({
   useEffect(() => {
     let active = true;
     setTemplatesError(null);
-    api.workflowTemplates().then(
-      (list) => {
+    Promise.all([
+      api.workflowTemplates(),
+      api.agentProfiles().catch((): AgentProfile[] => []),
+      draft ? Promise.resolve(null) : api.intelligenceGetSettings().catch(() => null),
+    ]).then(
+      ([list, profs, settingsView]) => {
         if (!active) return;
         setTemplates(list);
+        setProfiles(profs.filter((p) => p.enabled));
+        if (settingsView && !draft) {
+          const cfg = settingsView.config;
+          if (!initial.current.workspacePath && cfg.defaultWorkspacePath) {
+            initial.current.workspacePath = cfg.defaultWorkspacePath;
+            setWorkspacePath(cfg.defaultWorkspacePath);
+          }
+          if (!seed?.checkoutMode && (cfg.defaultCheckoutMode === "isolated_worktree" || cfg.defaultCheckoutMode === "in_place_local" || cfg.defaultCheckoutMode === "scratch_workspace")) {
+            initial.current.checkoutMode = cfg.defaultCheckoutMode;
+            setCheckoutMode(cfg.defaultCheckoutMode);
+          }
+          if (!seed?.permissionMode && (cfg.defaultPermissionMode === "auto_edit" || cfg.defaultPermissionMode === "supervised" || cfg.defaultPermissionMode === "auto")) {
+            initial.current.permissionMode = cfg.defaultPermissionMode;
+            setPermissionMode(cfg.defaultPermissionMode);
+          }
+        }
         if (draft) return;
-        const selected = list.find((t) => t.id === (seed?.workflowId ?? DEFAULT_WORKFLOW)) ?? list[0];
+        const selected = list.find((t) => t.id === initial.current.workflowId) ?? list[0];
         if (selected) {
+          const tplTrack = selected.track ?? "fast_thread";
           initial.current.workflowId = selected.id;
+          initial.current.track = tplTrack;
           initial.current.deliverables = selected.defaultDeliverables;
+          initial.current.planRequired = tplTrack === "governed_workflow";
           setWorkflowId(selected.id);
+          setTrack(tplTrack);
           if (!deliverablesTouched.current) setDeliverables(selected.defaultDeliverables);
+          if (!planTouched.current) setPlanRequired(tplTrack === "governed_workflow");
         }
       },
-      (e) => { if (active) setTemplatesError(errorMessage(e)); },
+      (e) => {
+        if (active) setTemplatesError(errorMessage(e));
+      },
     );
-    return () => { active = false; };
-  }, [draft, seed?.workflowId, templateAttempt]);
+    return () => {
+      active = false;
+    };
+  }, [draft, seed?.checkoutMode, seed?.permissionMode, templateAttempt]);
 
   const toggleDeliverable = (kind: DeliverableKind) => {
     deliverablesTouched.current = true;
     setDeliverables((prev) => (prev.includes(kind) ? prev.filter((k) => k !== kind) : [...prev, kind]));
   };
 
+  const handleSelectWorkflow = (nextId: string) => {
+    const selected = templates?.find((t) => t.id === nextId);
+    if (!selected) return;
+    setWorkflowId(selected.id);
+    const nextTrack = selected.track ?? (selected.id === DEFAULT_FAST_WORKFLOW ? "fast_thread" : "governed_workflow");
+    setTrack(nextTrack);
+    setDeliverables(selected.defaultDeliverables);
+    if (!planTouched.current) {
+      setPlanRequired(nextTrack === "governed_workflow");
+    }
+  };
+
+  const handleSelectTrack = (nextTrack: ExecutionTrack) => {
+    setTrack(nextTrack);
+    if (!planTouched.current) {
+      setPlanRequired(nextTrack === "governed_workflow");
+    }
+    if (templates?.length) {
+      const currentTpl = templates.find((t) => t.id === workflowId);
+      if (currentTpl && (currentTpl.track ?? "fast_thread") !== nextTrack) {
+        const match = templates.find((t) => (t.track ?? "fast_thread") === nextTrack);
+        if (match) {
+          setWorkflowId(match.id);
+          if (!deliverablesTouched.current) setDeliverables(match.defaultDeliverables);
+        }
+      }
+    }
+  };
+
   const close = async () => {
     if (submitting) return;
     try {
-      if (!dirty || await confirmDialog("要放弃尚未保存的任务修改吗？", { title: "放弃修改", kind: "warning", okLabel: "放弃", cancelLabel: "继续编辑" })) {
+      if (
+        !dirty ||
+        (await confirmDialog("要放弃尚未保存的任务修改吗？", {
+          title: "放弃修改",
+          kind: "warning",
+          okLabel: "放弃",
+          cancelLabel: "继续编辑",
+        }))
+      ) {
         onClose();
       }
     } catch (e) {
@@ -122,37 +251,46 @@ export function DelegateTaskDialog({
     setSubmitting(submit ? "queue" : "draft");
     setError(null);
     try {
+      const trimmedWorkspace = workspacePath.trim();
+      const effectiveCheckout: CheckoutMode = trimmedWorkspace ? checkoutMode : "scratch_workspace";
+      const validationCommands = parseCommandLines(validationText);
       const input: CreateTaskInput = {
         title: title.trim() || null,
         submit,
         spec: {
-          schemaVersion: draft?.spec.schemaVersion ?? 1,
+          schemaVersion: 2,
           source: source ?? { kind: "manual" },
           objective: objective.trim(),
+          track,
+          interactionMode,
+          permissionMode,
+          checkoutMode: effectiveCheckout,
           projectId: draft?.spec.projectId ?? null,
           workflowId,
+          defaultProfileId: defaultProfileId || null,
           roleProfiles: draft?.spec.roleProfiles ?? {},
           acceptanceCriteria: criteriaText
             .split("\n")
             .map((l) => l.trim())
             .filter(Boolean),
-          contextRefs: draft?.spec.contextRefs ?? seed?.contextRefs ?? [],
+          contextRefs,
           approval: { planRequired, deliveryRequired },
           execution: {
-            runtime: "local",
-            repositoryRef: null,
-            targetBranch: null,
-            maxParallelNodes: 2,
+            runtime: "local_daemon",
+            maxParallelNodes: track === "governed_workflow" ? 2 : 1,
             maxDurationSeconds: 3600,
             maxRepairAttempts: 2,
             ...draft?.spec.execution,
-            workspacePath: workspacePath.trim() || null,
+            workspacePath: trimmedWorkspace || null,
+            repositoryRef: repositoryRef.trim() || null,
+            targetBranch: targetBranch.trim() || null,
+            validationCommands: validationCommands.length > 0 ? validationCommands : draft?.spec.execution.validationCommands,
           },
-          deliverables,
+          deliverables: deliverables.length > 0 ? deliverables : ["summary"],
         },
       };
       const task = draft ? await api.taskUpdateDraft(draft.id, input, draft.revision) : await api.taskCreate(input);
-      toast(submit ? "任务已加入待处理队列" : "已保存草稿");
+      toast(submit ? "任务已提交并开始自主执行" : "已保存任务草稿");
       onSaved?.(task);
       onClose();
       navigate({ page: "tasks", taskId: task.id });
@@ -166,6 +304,7 @@ export function DelegateTaskDialog({
   return (
     <Modal
       className="delegate-dialog"
+      wide
       title={draft ? "编辑任务草稿" : "交给 Seevon 执行"}
       icon={<Sparkles size={19} strokeWidth={1.75} />}
       onClose={() => void close()}
@@ -184,7 +323,7 @@ export function DelegateTaskDialog({
               {submitting === "draft" ? "保存中…" : draft ? "保存草稿" : "存为草稿"}
             </button>
             <button type="submit" className="btn primary" form={id} disabled={Boolean(submitting)} aria-describedby={`${id}-queue-hint`}>
-              {submitting === "queue" ? "提交中…" : "加入待处理队列"}
+              {submitting === "queue" ? "启动中…" : "立即启动执行"}
               {submitting === "queue" ? <Loader2 className="spin" size={14} /> : <ArrowRight size={15} />}
             </button>
           </div>
@@ -221,83 +360,233 @@ export function DelegateTaskDialog({
 
         <div className="delegate-field-grid">
           <label className="form-field">
-            <span>标题 <small className="muted">可选</small></span>
-            <input value={title} placeholder="留空则根据任务目标生成" onChange={(e) => setTitle(e.target.value)} />
+            <span>执行轨道</span>
+            <select value={track} onChange={(e) => handleSelectTrack(e.target.value as ExecutionTrack)}>
+              {(Object.keys(TRACK_LABELS) as ExecutionTrack[]).map((k) => (
+                <option key={k} value={k}>
+                  {TRACK_LABELS[k]}
+                </option>
+              ))}
+            </select>
           </label>
           <label className="form-field">
             <span>工作流模板</span>
-            <select value={templates?.length ? workflowId : ""} disabled={!templates?.length} onChange={(e) => {
-              const selected = templates?.find((template) => template.id === e.target.value);
-              if (selected) {
-                setWorkflowId(selected.id);
-                setDeliverables(selected.defaultDeliverables);
-              }
-            }}>
+            <select
+              value={templates?.length ? workflowId : ""}
+              disabled={!templates?.length}
+              onChange={(e) => handleSelectWorkflow(e.target.value)}
+            >
               {!templates?.length && <option value="">{templatesError ? "模板读取失败" : templates ? "暂无可用模板" : "正在加载模板…"}</option>}
               {missingTemplate && <option value={workflowId}>{workflowId}（原模板）</option>}
-              {templates?.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+              {templates?.map((template) => (
+                <option key={template.id} value={template.id}>
+                  {template.name}
+                </option>
+              ))}
             </select>
           </label>
         </div>
+
+        <div className="delegate-field-grid">
+          <label className="form-field">
+            <span>标题 <small className="muted">可选</small></span>
+            <input value={title} placeholder="留空则根据任务目标自动生成" onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <label className="form-field">
+            <span>执行 Agent <small className="muted">可选</small></span>
+            <select value={defaultProfileId} onChange={(e) => setDefaultProfileId(e.target.value)}>
+              <option value="">自动选择本机已授权合规 Agent</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}（{p.providerType}）
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="form-field">
+          <label htmlFor={`${id}-workspace`}>授权工作区 <small className="muted">留空则在临时隔离沙箱运行</small></label>
+          <div className="row-actions">
+            <input
+              id={`${id}-workspace`}
+              className="grow"
+              value={workspacePath}
+              placeholder="/path/to/repo"
+              onChange={(e) => setWorkspacePath(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn"
+              disabled={Boolean(submitting)}
+              onClick={async () => {
+                try {
+                  const dir = await openDialog({ directory: true, multiple: false, title: "选择授权工作区目录" });
+                  if (typeof dir === "string" && dir) setWorkspacePath(dir);
+                } catch (e) {
+                  setError(errorMessage(e));
+                }
+              }}
+            >
+              选择目录…
+            </button>
+          </div>
+        </div>
+
         {templatesError && <ErrorBox message={templatesError} onRetry={() => setTemplateAttempt((n) => n + 1)} />}
 
         <section className="delegate-options">
-          <button type="button" className="delegate-disclosure" aria-expanded={showAdvanced} aria-controls={`${id}-advanced`} onClick={() => setShowAdvanced((v) => !v)}>
+          <button
+            type="button"
+            className="delegate-disclosure"
+            aria-expanded={showAdvanced}
+            aria-controls={`${id}-advanced`}
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
             <span className="delegate-disclosure-icon"><SlidersHorizontal size={15} /></span>
             <span className="delegate-disclosure-label">
-              <strong>高级配置</strong>
-              <small>工作区、验收标准、审批与交付物</small>
+              <strong>高级隔离、验收与交付策略</strong>
+              <small>检出模式、权限门禁、上下文引用、GitLab 目标分支与独立验证命令</small>
             </span>
             <ChevronDown size={16} className="delegate-chevron" />
           </button>
 
           <div id={`${id}-advanced`} className="delegate-advanced" hidden={!showAdvanced}>
+            <div className="delegate-field-grid">
+              <label className="form-field">
+                <span>交互模式</span>
+                <select value={interactionMode} onChange={(e) => setInteractionMode(e.target.value as InteractionMode)}>
+                  {(Object.keys(INTERACTION_MODE_LABELS) as InteractionMode[]).map((k) => (
+                    <option key={k} value={k}>{INTERACTION_MODE_LABELS[k]}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                <span>权限门禁</span>
+                <select value={permissionMode} onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}>
+                  {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((k) => (
+                    <option key={k} value={k}>{PERMISSION_MODE_LABELS[k]}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="delegate-field-grid">
+              <label className="form-field">
+                <span>工作区检出策略</span>
+                <select value={checkoutMode} onChange={(e) => setCheckoutMode(e.target.value as CheckoutMode)}>
+                  {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[]).map((k) => (
+                    <option key={k} value={k}>{CHECKOUT_MODE_LABELS[k]}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="form-field">
+                <span>GitLab 项目路径 <small className="muted">用于创建 MR</small></span>
+                <input
+                  value={repositoryRef}
+                  placeholder="例如：group/project"
+                  onChange={(e) => setRepositoryRef(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label className="form-field">
+              <span>MR 目标基线分支 <small className="muted">可选，默认仓库主分支（禁止直接合并保护分支）</small></span>
+              <input
+                value={targetBranch}
+                placeholder="例如：main 或 develop"
+                onChange={(e) => setTargetBranch(e.target.value)}
+              />
+            </label>
+
             <div className="form-field">
-              <label htmlFor={`${id}-workspace`}>授权工作区 <small className="muted">本地目录</small></label>
+              <span>显式上下文引用 <small className="muted">例如 todo:id、doc:id、jira:KEY-1、wiki:12345</small></span>
+              {contextRefs.length > 0 && (
+                <div className="composer-chips" style={{ marginBottom: 6 }}>
+                  {contextRefs.map((ref) => (
+                    <span key={ref} className="composer-chip">
+                      <code>{ref}</code>
+                      <button
+                        type="button"
+                        className="chip-remove"
+                        onClick={() => setContextRefs((prev) => prev.filter((r) => r !== ref))}
+                        aria-label={`移除 ${ref}`}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="row-actions">
                 <input
-                  id={`${id}-workspace`}
                   className="grow"
-                  value={workspacePath}
-                  placeholder="/path/to/repo"
-                  onChange={(e) => setWorkspacePath(e.target.value)}
+                  value={newContextRef}
+                  placeholder="输入引用标识后点击添加，例如 jira:PROJ-123"
+                  onChange={(e) => setNewContextRef(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && newContextRef.trim()) {
+                      e.preventDefault();
+                      const v = newContextRef.trim();
+                      setContextRefs((prev) => (prev.includes(v) ? prev : [...prev, v]));
+                      setNewContextRef("");
+                    }
+                  }}
                 />
                 <button
                   type="button"
                   className="btn"
-                  disabled={Boolean(submitting)}
-                  onClick={async () => {
-                    try {
-                      const dir = await openDialog({ directory: true, multiple: false, title: "选择授权工作区目录" });
-                      if (typeof dir === "string" && dir) setWorkspacePath(dir);
-                    } catch (e) {
-                      setError(errorMessage(e));
-                    }
+                  disabled={!newContextRef.trim()}
+                  onClick={() => {
+                    const v = newContextRef.trim();
+                    if (!v) return;
+                    setContextRefs((prev) => (prev.includes(v) ? prev : [...prev, v]));
+                    setNewContextRef("");
                   }}
                 >
-                  选择目录…
+                  <Plus size={14} /> 添加
                 </button>
               </div>
             </div>
+
+            <label className="form-field">
+              <span>独立验证命令（D-10） <small className="muted">每行一条，留空则按项目类型自动探测编译与测试命令</small></span>
+              <textarea
+                rows={2}
+                value={validationText}
+                placeholder="例如：cargo test --workspace"
+                onChange={(e) => setValidationText(e.target.value)}
+              />
+            </label>
+
             <label className="form-field">
               <span>验收标准 <small className="muted">每行一条</small></span>
-              <textarea rows={3} value={criteriaText} placeholder="例如：所有单元测试通过" onChange={(e) => setCriteriaText(e.target.value)} />
+              <textarea rows={3} value={criteriaText} placeholder="例如：所有单元测试通过，且不改动公开接口" onChange={(e) => setCriteriaText(e.target.value)} />
             </label>
+
             <fieldset className="delegate-choice-group">
-              <legend>审批</legend>
+              <legend>审批门禁</legend>
               <div className="delegate-checks">
                 <label className="checkbox small">
-                  <input type="checkbox" checked={planRequired} onChange={(e) => setPlanRequired(e.target.checked)} />
-                  执行前审批技术方案
+                  <input
+                    type="checkbox"
+                    checked={planRequired}
+                    onChange={(e) => {
+                      planTouched.current = true;
+                      setPlanRequired(e.target.checked);
+                    }}
+                  />
+                  执行前审批技术方案（快轨默认关闭，治理工作流默认开启）
                 </label>
                 <label className="checkbox small">
                   <input type="checkbox" checked={deliveryRequired} onChange={(e) => setDeliveryRequired(e.target.checked)} />
-                  交付前人工审批（默认禁止自动合并保护分支）
+                  交付前人工确认（始终禁止自动合并保护分支）
                 </label>
               </div>
             </fieldset>
+
             <fieldset className="delegate-choice-group">
-              <legend>交付物</legend>
+              <legend>期望交付物</legend>
               <div className="delegate-checks">
                 {(Object.keys(DELIVERABLE_LABELS) as DeliverableKind[]).map((kind) => (
                   <label key={kind} className="checkbox small">
