@@ -91,7 +91,7 @@ pub async fn daily_worklog(ctx: &AppContext, day: &str) -> Result<WorkLog> {
                 system: "task".into(),
                 kind: "delivered".into(),
                 title: format!("[Agent 协同] {}", task.title),
-                key: Some(task.id[..8.min(task.id.len())].to_string()),
+                key: Some(task.id),
                 detail: task.objective,
                 project_id: None,
             });

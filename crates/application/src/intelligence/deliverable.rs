@@ -360,8 +360,8 @@ pub async fn land_deliverables(
                         .filter(|s| !s.is_empty())
                     {
                         let (storage, _) =
-                            crate::wiki_ops::clean_or_upload_kb_storage(ctx, &saved_doc.content, None).await?;
-                        let published = crate::wiki_ops::ws_publish_to_wiki(
+                            Box::pin(crate::wiki_ops::clean_or_upload_kb_storage(ctx, &saved_doc.content, None)).await?;
+                        let published = Box::pin(crate::wiki_ops::ws_publish_to_wiki(
                             ctx,
                             Some(saved_doc.id.clone()),
                             Some("create".into()),
@@ -369,7 +369,7 @@ pub async fn land_deliverables(
                             saved_doc.title.clone(),
                             storage,
                             Vec::new(),
-                        )
+                        ))
                         .await?;
                         external_url = Some(published.url);
                     }

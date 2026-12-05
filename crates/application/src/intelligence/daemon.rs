@@ -44,6 +44,7 @@ pub async fn daemon_status(ctx: &Arc<AppContext>) -> Result<DaemonStatus> {
     }
 
     if let Some(meta) = probe_daemon_ipc(&ctx.paths).await {
+        ctx.set_external_daemon_online(meta.pid != std::process::id());
         let active_tasks = match try_call_daemon_ipc_detailed(
             &ctx.paths,
             &CallerInfo::desktop(),
@@ -65,6 +66,7 @@ pub async fn daemon_status(ctx: &Arc<AppContext>) -> Result<DaemonStatus> {
         });
     }
 
+    ctx.set_external_daemon_online(false);
     let in_proc_active = ctx.intelligence().active_session_count().await;
     Ok(DaemonStatus {
         online: false,
@@ -174,6 +176,7 @@ pub fn spawn_daemon_event_bridge(ctx: Arc<AppContext>) -> tokio::sync::watch::Se
                 break;
             }
             if probe_daemon_ipc(&ctx.paths).await.is_some() {
+                ctx.set_external_daemon_online(true);
                 let endpoint = ctx.paths.daemon_meta_file();
                 let bridge_ctx = ctx.clone();
                 if let Ok(next_seq) = subscribe_endpoint_events(
@@ -191,6 +194,9 @@ pub fn spawn_daemon_event_bridge(ctx: Arc<AppContext>) -> tokio::sync::watch::Se
                 {
                     cursor = cursor.max(next_seq);
                 }
+                ctx.set_external_daemon_online(probe_daemon_ipc(&ctx.paths).await.is_some());
+            } else {
+                ctx.set_external_daemon_online(false);
             }
             tokio::select! {
                 _ = stop_rx.changed() => {

@@ -136,6 +136,8 @@ pub struct AppContext {
     intelligence: std::sync::OnceLock<Arc<crate::intelligence::IntelligenceRuntime>>,
     #[cfg(feature = "intelligence")]
     daemon_host: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "intelligence")]
+    external_daemon_online: std::sync::atomic::AtomicBool,
 }
 
 impl AppContext {
@@ -178,6 +180,8 @@ impl AppContext {
             intelligence: std::sync::OnceLock::new(),
             #[cfg(feature = "intelligence")]
             daemon_host: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "intelligence")]
+            external_daemon_online: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -206,6 +210,18 @@ impl AppContext {
     #[cfg(feature = "intelligence")]
     pub fn is_daemon_host(&self) -> bool {
         self.daemon_host.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn set_external_daemon_online(&self, online: bool) {
+        self.external_daemon_online
+            .store(online, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn is_external_daemon_online(&self) -> bool {
+        self.external_daemon_online
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     #[cfg(feature = "intelligence")]

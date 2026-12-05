@@ -1147,7 +1147,7 @@ impl IntelligenceRuntime {
             .load_or_reconstruct_workspace(&ctx, task_id)
             .await?
             .ok_or_else(|| Error::Other("任务工作区不存在，无法导出或交付产物".into()))?;
-        land_deliverables(&ctx, caller, task_id, &ws, input).await
+        Box::pin(land_deliverables(&ctx, caller, task_id, &ws, input)).await
     }
 
     pub async fn apply_task_patch(
@@ -1216,7 +1216,7 @@ impl IntelligenceRuntime {
 
         let runtime = self.clone();
         tokio::spawn(async move {
-            let outcome = runtime.drive_task_lifecycle(&task_id, &run_id, &ctl).await;
+            let outcome = Box::pin(runtime.drive_task_lifecycle(&task_id, &run_id, &ctl)).await;
             runtime.active.lock().await.remove(&task_id);
             if let Err(err) = outcome {
                 if let Ok(ctx) = runtime.upgrade_ctx() {
@@ -1368,9 +1368,10 @@ impl IntelligenceRuntime {
         };
         save_run(&ctx, &wf_run).await?;
 
-        let exec_res = self
-            .execute_dual_track(&ctx, &mut task, &mut agg, &mut wf_run, &prepared_ws, ctl)
-            .await;
+        let exec_res = Box::pin(
+            self.execute_dual_track(&ctx, &mut task, &mut agg, &mut wf_run, &prepared_ws, ctl),
+        )
+        .await;
 
         let _ = hb_stop_tx.send(true);
         let rel_wk = lease.workspace_key.clone();
@@ -1481,12 +1482,27 @@ impl IntelligenceRuntime {
         // 阶段 C：按双轨路由进入 FastThread 或 GovernedWorkflow 执行器
         match task.spec.track {
             ExecutionTrack::FastThread => {
-                self.run_fast_thread_loop(ctx, task, agg, wf_run, ws, &built_ctx.prompt_bundle, ctl)
-                    .await
+                Box::pin(self.run_fast_thread_loop(
+                    ctx,
+                    task,
+                    agg,
+                    wf_run,
+                    ws,
+                    &built_ctx.prompt_bundle,
+                    ctl,
+                ))
+                .await
             }
             ExecutionTrack::GovernedWorkflow => {
-                self.run_governed_workflow_dag(ctx, task, wf_run, ws, &built_ctx.prompt_bundle, ctl)
-                    .await
+                Box::pin(self.run_governed_workflow_dag(
+                    ctx,
+                    task,
+                    wf_run,
+                    ws,
+                    &built_ctx.prompt_bundle,
+                    ctl,
+                ))
+                .await
             }
         }
     }

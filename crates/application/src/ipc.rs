@@ -919,6 +919,15 @@ impl HybridBackend {
         method: &str,
         params: Value,
     ) -> Result<(Value, &'static str)> {
+        Box::pin(self.call_with_route_inner(caller, method, params)).await
+    }
+
+    async fn call_with_route_inner(
+        &self,
+        caller: &CallerInfo,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, &'static str)> {
         match self.mode {
             ExecutionMode::IpcOnly => match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
                 IpcCallOutcome::Completed(res) => res.map(|v| (v, "desktop-ipc")),

@@ -58,6 +58,10 @@ export type TaskStatus =
   | "CANCELLED";
 
 export type TaskSourceKind = "manual" | "todo_delegation" | "doc_delegation" | "jira" | "gitlab" | "api_webhook";
+export type ExecutionTrack = "fast_thread" | "governed_workflow";
+export type InteractionMode = "build" | "plan";
+export type PermissionMode = "auto_edit" | "supervised" | "auto";
+export type CheckoutMode = "isolated_worktree" | "in_place_local" | "scratch_workspace";
 
 export interface TaskSource {
   kind: TaskSourceKind;
@@ -77,6 +81,11 @@ export interface TaskExecutionConfig {
   workspacePath?: string | null;
   repositoryRef?: string | null;
   targetBranch?: string | null;
+  baseCommit?: string | null;
+  worktreeRecipe?: string | null;
+  allowedPaths?: string[];
+  allowedDomains?: string[];
+  validationCommands?: string[][];
   maxParallelNodes: number;
   maxDurationSeconds: number;
   maxRepairAttempts: number;
@@ -86,8 +95,13 @@ export interface TaskSpec {
   schemaVersion: number;
   source: TaskSource;
   objective: string;
+  track?: ExecutionTrack;
+  interactionMode?: InteractionMode;
+  permissionMode?: PermissionMode;
+  checkoutMode?: CheckoutMode;
   projectId?: string | null;
   workflowId: string;
+  defaultProfileId?: string | null;
   roleProfiles: Record<string, string>;
   acceptanceCriteria: string[];
   contextRefs: string[];
@@ -101,9 +115,13 @@ export type RoleKind = "context" | "planner" | "developer" | "qa" | "reviewer" |
 export interface PlanNode {
   id: string;
   title: string;
+  objective?: string;
   role: RoleKind;
   dependsOn: string[];
+  inputs?: string[];
+  outputs?: string[];
   allowedPaths: string[];
+  writePaths?: string[];
   maxAttempts: number;
   timeoutSeconds: number;
 }
@@ -139,6 +157,7 @@ export interface WorkflowStepTemplate {
   title: string;
   role: RoleKind;
   description: string;
+  dependsOn?: string[];
   requiresApproval: boolean;
 }
 
@@ -146,6 +165,7 @@ export interface WorkflowTemplate {
   id: string;
   name: string;
   version: number;
+  track?: ExecutionTrack;
   description: string;
   defaultDeliverables: DeliverableKind[];
   steps: WorkflowStepTemplate[];
@@ -182,6 +202,10 @@ export interface AgentProfile {
   roleDefault: string | null;
   model: string | null;
   executablePath: string | null;
+  defaultInteractionMode?: InteractionMode;
+  defaultPermissionMode?: PermissionMode;
+  customArgs?: string[];
+  hasApiKey?: boolean;
   enabled: boolean;
   updatedAt: number;
 }
@@ -193,6 +217,11 @@ export interface SaveAgentProfileInput {
   roleDefault?: string | null;
   model?: string | null;
   executablePath?: string | null;
+  defaultInteractionMode?: InteractionMode;
+  defaultPermissionMode?: PermissionMode;
+  customArgs?: string[];
+  apiKey?: string | null;
+  clearApiKey?: boolean;
   enabled?: boolean;
 }
 
@@ -202,10 +231,14 @@ export interface Approval {
   id: string;
   taskId: string;
   subjectType: string;
+  subjectId?: string | null;
   subjectVersion: number;
   requestedAction: string;
   status: ApprovalStatus;
+  actor?: string | null;
   decisionNote: string | null;
+  payloadJson?: string | null;
+  expiresAt?: number | null;
   createdAt: number;
   decidedAt: number | null;
 }
@@ -220,6 +253,9 @@ export interface Artifact {
   summary: string;
   storageRef: string | null;
   externalUrl: string | null;
+  candidateHash?: string | null;
+  idempotencyKey?: string | null;
+  receiptJson?: string | null;
   verified: boolean;
   createdAt: number;
 }
@@ -231,6 +267,313 @@ export interface ObjectLink {
   targetId: string;
   relation: string;
   createdAt: number;
+}
+
+export interface LineAnnotation {
+  file: string;
+  oldLine?: number | null;
+  newLine?: number | null;
+  comment: string;
+}
+
+export interface ProposedPlan {
+  version: number;
+  summary: string;
+  steps: string[];
+  affectedPaths: string[];
+  acceptanceCriteria: string[];
+}
+
+export interface UserQuestionOption {
+  label: string;
+  description?: string | null;
+}
+
+export interface UserQuestion {
+  id: string;
+  header?: string | null;
+  question: string;
+  options: UserQuestionOption[];
+  multiSelect: boolean;
+}
+
+export interface ContextSnapshotItem {
+  kind: string;
+  id: string;
+  title: string;
+  versionOrSha: string;
+  contentHash: string;
+  untrustedExternal: boolean;
+}
+
+export interface ContextSnapshot {
+  taskId: string;
+  baseCommit?: string | null;
+  contentHash: string;
+  items: ContextSnapshotItem[];
+  createdAt: number;
+}
+
+export interface TaskCheckpoint {
+  taskId: string;
+  turnSeq: number;
+  gitRef: string;
+  commitHash: string;
+  treeHash: string;
+  summary: string;
+  filesChanged: number;
+  createdAt: number;
+}
+
+export type QueuedFollowupStatus = "queued" | "dispatched" | "cancelled";
+
+export interface QueuedFollowup {
+  id: string;
+  taskId: string;
+  seq: number;
+  message: string;
+  lineAnnotations: LineAnnotation[];
+  status: QueuedFollowupStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WorkflowRun {
+  id: string;
+  taskId: string;
+  attempt: number;
+  runtime: string;
+  status: string;
+  checkoutMode: CheckoutMode;
+  worktreePath: string | null;
+  branchName: string | null;
+  baseCommit: string | null;
+  externalSessionId: string | null;
+  activeProfileId: string | null;
+  activeTurnId: string | null;
+  activeTurnSeq: number;
+  candidateHash: string | null;
+  leaseId: string | null;
+  fencingToken: number;
+  error: string | null;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface NodeAttempt {
+  id: string;
+  runId: string;
+  taskId: string;
+  nodeId: string;
+  role: string;
+  attempt: number;
+  status: string;
+  profileId: string | null;
+  worktreePath: string | null;
+  branchName: string | null;
+  externalSessionId: string | null;
+  outputHash: string | null;
+  summary: string;
+  error: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface ValidationCheckResult {
+  checkId: string;
+  passed: boolean;
+  required: boolean;
+  summary: string;
+  command: string | null;
+  exitCode: number | null;
+  durationMs: number;
+  outputExcerpt: string;
+}
+
+export interface ValidationResult {
+  contractVersion: number;
+  candidateHash: string;
+  evidenceHash: string;
+  checks: ValidationCheckResult[];
+  validatedAt: number;
+}
+
+export interface TaskAggregate {
+  task: Task | null;
+  contextSnapshot: ContextSnapshot | null;
+  proposedPlan: ProposedPlan | null;
+  pendingQuestions: UserQuestion[];
+  checkpoints: TaskCheckpoint[];
+  queuedFollowups: QueuedFollowup[];
+  approvals: Approval[];
+  latestValidation: ValidationResult | null;
+  artifacts: Artifact[];
+  activeRunId: string | null;
+  activeTurnId: string | null;
+  activeTurnSeq: number;
+  candidateHash: string | null;
+  resumeTargetStatus: TaskStatus | null;
+}
+
+export interface TaskEventEnvelope {
+  schemaVersion: number;
+  seq: number;
+  eventId: string;
+  taskId: string;
+  runId?: string | null;
+  aggregateKind: string;
+  type: string;
+  payload: Record<string, unknown>;
+  timestamp: number;
+}
+
+export type DiffScopeKind = "turn" | "unstaged" | "branch";
+
+export interface TaskDiffLine {
+  kind: "context" | "add" | "del";
+  oldLine: number | null;
+  newLine: number | null;
+  content: string;
+}
+
+export interface TaskDiffHunk {
+  header: string;
+  lines: TaskDiffLine[];
+}
+
+export interface TaskDiffFile {
+  path: string;
+  oldPath: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  hunks: TaskDiffHunk[];
+}
+
+export interface TaskDiffView {
+  scope: DiffScopeKind;
+  turnSeq: number | null;
+  fromRef: string;
+  toRef: string;
+  files: TaskDiffFile[];
+  rawPatch: string;
+  totalAdditions: number;
+  totalDeletions: number;
+}
+
+export interface AgentCapabilities {
+  protocol: string;
+  statefulSession: boolean;
+  resumeSession: boolean;
+  liveSteer: boolean;
+  turnInterrupt: boolean;
+  planModeSwitch: boolean;
+  structuredUserInput: boolean;
+  toolApprovalCallback: boolean;
+  usageTelemetry: boolean;
+}
+
+export interface DiscoveredProvider {
+  providerType: ProviderType;
+  displayName: string;
+  installed: boolean;
+  executablePath: string | null;
+  version: string | null;
+  authKind: AuthKind;
+  authDetail: string;
+  automatedAllowed: PolicyDecision;
+  complianceReason: string;
+  capabilities: AgentCapabilities;
+}
+
+export interface ComplianceCheckReport {
+  provider: ProviderType;
+  checkpoint: string;
+  authKind: AuthKind;
+  decision: PolicyDecision;
+  allowed: boolean;
+  reason: string;
+  termsUrl: string;
+}
+
+export interface ProviderProbeResult {
+  healthy: boolean;
+  providerType: ProviderType;
+  executablePath: string | null;
+  version: string | null;
+  authKind: AuthKind;
+  authDetail: string;
+  compliance: ComplianceCheckReport;
+  capabilities: AgentCapabilities;
+  latencyMs: number;
+  error: string | null;
+}
+
+export interface SteerOutcome {
+  mode: "steered" | "queued";
+  turnId: string | null;
+  followupId: string | null;
+  task: Task;
+}
+
+export interface LandDeliverablesInput {
+  deliverables?: DeliverableKind[];
+  applyPatchToRepo?: boolean;
+  targetRepoPath?: string | null;
+  gitlabProject?: string | null;
+  targetBranch?: string | null;
+  mrTitle?: string | null;
+  mrDescription?: string | null;
+  docId?: string | null;
+  docTitle?: string | null;
+  publishWikiParentId?: string | null;
+  syncJiraComment?: boolean;
+  completeTask?: boolean;
+}
+
+export interface LandDeliverablesOutput {
+  task: Task;
+  artifacts: Artifact[];
+  appliedPatchTarget: string | null;
+  jiraCommentSynced: string | null;
+  sourceTodoCompleted: string | null;
+}
+
+export interface DaemonStatus {
+  online: boolean;
+  enabled: boolean;
+  pid: number | null;
+  startedAt: number | null;
+  transport: string | null;
+  activeTasks: number;
+}
+
+export interface IntelligenceConfig {
+  daemonEnabled: boolean;
+  defaultWorkspacePath: string;
+  defaultCheckoutMode: CheckoutMode | string;
+  defaultPermissionMode: PermissionMode | string;
+  autoCompleteSourceTodo: boolean;
+  approvedValidationCommands: string[][];
+}
+
+export interface IntelligenceSettingsView {
+  config: IntelligenceConfig;
+  daemon: DaemonStatus;
+}
+
+export interface TaskWorkbenchView {
+  task: Task;
+  aggregate: TaskAggregate;
+  latestRun: WorkflowRun | null;
+  nodeAttempts: NodeAttempt[];
+  checkpoints: TaskCheckpoint[];
+  queuedFollowups: QueuedFollowup[];
+  approvals: Approval[];
+  latestValidation: ValidationResult | null;
+  artifacts: Artifact[];
+  links: ObjectLink[];
+  sessionLive: boolean;
 }
 
 // ---------- Today 页实时关注项（无 Inbox 表） ----------
@@ -995,7 +1338,7 @@ export interface TodoInput {
 
 export interface WorkEvent {
   at: number;
-  system: "jira" | "gitlab" | "wiki" | "todo";
+  system: "jira" | "gitlab" | "wiki" | "todo" | "task";
   kind: string;
   title: string;
   key: string | null;

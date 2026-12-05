@@ -23,6 +23,9 @@ import type {
   ConnectionInfo,
   CreateProject,
   CreateTaskInput,
+  DaemonStatus,
+  DiffScopeKind,
+  DiscoveredProvider,
   Discussion,
   Doc,
   DocInput,
@@ -38,6 +41,9 @@ import type {
   HistoryEntry,
   IndexQuery,
   IndexStatus,
+  IntelligenceConfig,
+  IntelligenceSettingsView,
+  InteractionMode,
   IssueDetail,
   IssueHit,
   IssueRef,
@@ -48,6 +54,9 @@ import type {
   JiraTodoSync,
   JiraToolsSettings,
   KbPublishResult,
+  LandDeliverablesInput,
+  LandDeliverablesOutput,
+  LineAnnotation,
   LinkType,
   McpAccessConfig,
   MergeRequest,
@@ -57,11 +66,13 @@ import type {
   NotePosition,
   ObjectLink,
   OutlineItem,
+  PermissionMode,
   Pipeline,
   PipelineJob,
   Priority,
   Project,
   ProviderCompliancePolicy,
+  ProviderProbeResult,
   RelatedIssue,
   ReminderIssueChange,
   Reminders,
@@ -74,15 +85,20 @@ import type {
   Settings,
   SettingsInput,
   SimilarIssues,
+  SteerOutcome,
   SyncReport,
   TEMPLATE_KIND,
   Task,
+  TaskDiffView,
+  TaskEventEnvelope,
   TaskStatus,
+  TaskWorkbenchView,
   Todo,
   TodoInput,
   Transition,
   TreeEntry,
   UserRef,
+  ValidationResult,
   Votes,
   Watchers,
   WebAccess,
@@ -124,6 +140,7 @@ export const DETAIL_LOCATION_EVENT = "detail-window-location";
 export const WIKI_PAGE_CHANGED_EVENT = "wiki-page-changed";
 export const ATTENTION_EVENT = "attention-changed";
 export const TASKS_EVENT = "tasks-changed";
+export const TASK_STREAM_EVENT = "task-event-stream";
 export const WEB_SESSION_EVENT = "web-session";
 export const JIRA_INDEX_EVENT = "jira-index-changed";
 export const WIKI_INDEX_EVENT = "wiki-index-changed";
@@ -174,23 +191,82 @@ export function createSeevonClient(transport: SeevonTransport) {
     // ---------- Today 实时关注（无 Inbox 表） ----------
     todayAttention: () => call<AttentionView>("today_attention"),
 
-    // ---------- 智能工作（M1 领域骨架） ----------
+    // ---------- 智能工作（双轨编排、流式工作台、独立验收、交付与守护进程） ----------
     taskList: () => call<Task[]>("task_list"),
     taskGet: (id: string) => call<Task | null>("task_get", { id }),
+    taskWorkbench: (id: string) => call<TaskWorkbenchView>("task_workbench", { id }),
+    taskEvents: (taskId: string | null = null, afterSeq = 0, limit = 500) =>
+      call<TaskEventEnvelope[]>("task_events", { taskId, afterSeq, limit }),
+    taskDiff: (id: string, scope: DiffScopeKind = "branch", turnSeq: number | null = null) =>
+      call<TaskDiffView>("task_diff", { id, scope, turnSeq }),
     taskCreate: (input: CreateTaskInput) => call<Task>("task_create", { input }),
     taskUpdateDraft: (id: string, input: CreateTaskInput, expectedRevision: number) =>
       call<Task>("task_update_draft", { id, input, expectedRevision }),
+    taskSubmit: (id: string, expectedRevision: number | null = null) =>
+      call<Task>("task_submit", { id, expectedRevision }),
     taskTransitionStatus: (id: string, status: TaskStatus, expectedRevision?: number | null) =>
       call<Task>("task_transition_status", { id, status, expectedRevision: expectedRevision ?? null }),
-    taskCancel: (id: string, expectedRevision: number) => call<Task>("task_cancel", { id, expectedRevision }),
+    taskSteer: (id: string, message: string, lineAnnotations: LineAnnotation[] = []) =>
+      call<SteerOutcome>("task_steer", { id, message, lineAnnotations }),
+    taskQueueInput: (id: string, message: string, lineAnnotations: LineAnnotation[] = []) =>
+      call<Task>("task_queue_input", { id, message, lineAnnotations }),
+    taskQueueUpdate: (id: string, followupId: string, message: string, lineAnnotations: LineAnnotation[] = []) =>
+      call<Task>("task_queue_update", { id, followupId, message, lineAnnotations }),
+    taskQueueRemove: (id: string, followupId: string) =>
+      call<Task>("task_queue_remove", { id, followupId }),
+    taskInterrupt: (id: string, reason: string | null = null) =>
+      call<Task>("task_interrupt", { id, reason }),
+    taskRevertCheckpoint: (id: string, turnSeq: number, expectedRevision: number | null = null) =>
+      call<Task>("task_revert_checkpoint", { id, turnSeq, expectedRevision }),
+    taskSwitchModes: (
+      id: string,
+      interactionMode: InteractionMode,
+      permissionMode: PermissionMode,
+      expectedRevision: number | null = null,
+    ) => call<Task>("task_switch_modes", { id, interactionMode, permissionMode, expectedRevision }),
+    taskSwitchProfile: (id: string, profileId: string, expectedRevision: number | null = null) =>
+      call<Task>("task_switch_profile", { id, profileId, expectedRevision }),
+    taskProvideInput: (id: string, answers: Record<string, string>, expectedRevision: number | null = null) =>
+      call<Task>("task_provide_input", { id, answers, expectedRevision }),
+    taskDecideApproval: (
+      id: string,
+      approvalId: string,
+      approved: boolean,
+      note: string | null = null,
+      subjectVersion: number | null = null,
+      expectedRevision: number | null = null,
+    ) => call<Task>("task_decide_approval", { id, approvalId, approved, note, subjectVersion, expectedRevision }),
+    taskPause: (id: string, expectedRevision: number | null = null) =>
+      call<Task>("task_pause", { id, expectedRevision }),
+    taskResume: (id: string, expectedRevision: number | null = null) =>
+      call<Task>("task_resume", { id, expectedRevision }),
+    taskRetry: (id: string, expectedRevision: number | null = null) =>
+      call<Task>("task_retry", { id, expectedRevision }),
+    taskCancel: (id: string, expectedRevision: number | null = null) =>
+      call<Task>("task_cancel", { id, expectedRevision }),
     taskDelete: (id: string) => call<void>("task_delete", { id }),
+    taskValidate: (id: string) => call<ValidationResult>("task_run_validation", { id }),
+    taskLandDeliverables: (id: string, input: LandDeliverablesInput = {}) =>
+      call<LandDeliverablesOutput>("task_land_deliverables", { id, input }),
+    taskApplyPatch: (id: string, targetRepoPath: string | null = null) =>
+      call<{ appliedTarget: string }>("task_apply_patch", { id, targetRepoPath }),
+    taskOpenTerminal: (id: string) => call<{ workspacePath: string }>("task_open_terminal", { id }),
     workflowTemplates: () => call<WorkflowTemplate[]>("workflow_templates"),
     providerPolicies: () => call<ProviderCompliancePolicy[]>("provider_policies"),
+    agentProvidersDiscover: () => call<DiscoveredProvider[]>("agent_providers_discover"),
     agentProfiles: () => call<AgentProfile[]>("agent_profiles"),
+    agentProfileProbe: (id: string) => call<ProviderProbeResult>("agent_profile_probe", { id }),
     agentProfileSave: (input: SaveAgentProfileInput) => call<AgentProfile>("agent_profile_save", { input }),
     agentProfileDelete: (id: string) => call<void>("agent_profile_delete", { id }),
     taskApprovals: (taskId: string | null = null) => call<Approval[]>("task_approvals", { taskId }),
     artifactList: (taskId: string | null = null) => call<Artifact[]>("artifact_list", { taskId }),
+    artifactGet: (id: string) => call<Artifact | null>("artifact_get", { id }),
+    intelligenceGetSettings: () => call<IntelligenceSettingsView>("intelligence_get_settings"),
+    intelligenceSaveSettings: (config: IntelligenceConfig) =>
+      call<IntelligenceSettingsView>("intelligence_save_settings", { config }),
+    daemonStatus: () => call<DaemonStatus>("daemon_status"),
+    daemonStart: () => call<DaemonStatus>("daemon_start"),
+    daemonStop: () => call<DaemonStatus>("daemon_stop"),
     objectLinksFor: (objectType: string, objectId: string) => call<ObjectLink[]>("object_links_for", { objectType, objectId }),
 
     // ---------- Jira ----------

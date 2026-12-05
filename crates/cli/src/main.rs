@@ -13,7 +13,7 @@ use serde_json::json;
 
 use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
 #[cfg(feature = "intelligence")]
-use commands_ws::TaskCmd;
+use commands_ws::{DaemonCmd, TaskCmd};
 use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TodoCmd, WeeklyCmd};
 
 #[derive(Parser, Debug)]
@@ -120,6 +120,12 @@ enum Commands {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
+    /// 本机智能工作守护进程（保障窗口关闭或重启期间任务不中断）
+    #[cfg(feature = "intelligence")]
+    Daemon {
+        #[command(subcommand)]
+        cmd: DaemonCmd,
+    },
     /// 立即触发一次 Seevon/v1/ 多设备文件夹同步
     Sync,
     /// 将本地工作空间 SQLite 数据库与资产一致备份至指定路径
@@ -173,6 +179,11 @@ async fn execute(cli: Cli) -> Result<()> {
     if let Commands::Completions { shell } = &cli.command {
         return commands_ext::print_completions(shell);
     }
+    #[cfg(feature = "intelligence")]
+    if let Commands::Daemon { cmd: DaemonCmd::Serve } = &cli.command {
+        let ctx = seevon_application::AppContext::open_standalone(cli.profile.as_deref())?;
+        return seevon_application::intelligence::run_daemon_serve(ctx).await;
+    }
 
     let mode = if cli.standalone {
         ExecutionMode::Standalone
@@ -206,6 +217,8 @@ async fn execute(cli: Cli) -> Result<()> {
         Commands::Coderef { cmd } => commands_ext::run_coderef(&backend, &caller, cmd).await,
         #[cfg(feature = "intelligence")]
         Commands::Task { cmd } => commands_ws::run_task(&backend, &caller, cmd, json_mode).await,
+        #[cfg(feature = "intelligence")]
+        Commands::Daemon { cmd } => commands_ws::run_daemon(&backend, &caller, cmd, json_mode).await,
         Commands::Sync => {
             let v = backend.call(&caller, "ws_sync", json!({})).await?;
             output::print_json(&v);
@@ -313,8 +326,18 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["seevon", "daily"]).is_err());
         #[cfg(feature = "intelligence")]
-        assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());
+        {
+            assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());
+            assert!(Cli::try_parse_from(["seevon", "task", "steer", "t1", "fix test"]).is_ok());
+            assert!(Cli::try_parse_from(["seevon", "task", "events", "--task-id", "t1", "--follow"]).is_ok());
+            assert!(Cli::try_parse_from(["seevon", "daemon", "serve"]).is_ok());
+            assert!(Cli::try_parse_from(["seevon", "daemon", "status"]).is_ok());
+            assert!(Cli::try_parse_from(["seevon", "daemon", "stop"]).is_ok());
+        }
         #[cfg(not(feature = "intelligence"))]
-        assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_err());
+        {
+            assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_err());
+            assert!(Cli::try_parse_from(["seevon", "daemon", "status"]).is_err());
+        }
     }
 }

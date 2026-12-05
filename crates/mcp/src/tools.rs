@@ -624,13 +624,17 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "task_query",
             toolset: "tasks",
             risk: RiskLevel::ReadOnly,
-            description: "查询 Seevon 智能空间自主任务列表、任务详情、内置工作流模板、Provider 合规策略、审批记录与交付物清单。",
+            description: "查询 Seevon 智能空间自主任务列表、详情、工作台聚合视图、事件流、三态 Diff、本机可用 Provider、工作流模板、合规策略、审批记录与交付物清单。",
             input_schema: json!({
                 "type": "object",
                 "required": ["mode"],
                 "properties": {
-                    "mode": { "type": "string", "enum": ["list", "get", "workflows", "policies", "profiles", "approvals", "artifacts"] },
-                    "task_id": { "type": "string" }
+                    "mode": { "type": "string", "enum": ["list", "get", "workbench", "events", "diff", "providers", "workflows", "policies", "profiles", "approvals", "artifacts"] },
+                    "task_id": { "type": "string" },
+                    "after_seq": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1 },
+                    "diff_scope": { "type": "string", "enum": ["branch", "turn", "unstaged"] },
+                    "turn_seq": { "type": "integer", "minimum": 1 }
                 }
             }),
         },
@@ -638,22 +642,34 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "task_delegate",
             toolset: "tasks",
             risk: RiskLevel::WorkspaceWrite,
-            description: "在 Seevon 智能空间中创建自主任务草稿或提交进入待执行队列，以及更新草稿或取消任务。",
+            description: "在 Seevon 智能空间创建或更新自主任务、提交编排、实时引导（Steer）、排队追问、中断轮次、检查点回退、回答澄清问题、审批决策与触发独立验收。",
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["create", "update_draft", "cancel"] },
-                    "task_id": { "type": "string", "description": "update_draft / cancel 时必填" },
-                    "expected_revision": { "type": "integer", "minimum": 1, "description": "update_draft / cancel 时可选的乐观并发版本号（省略则自动按当前版本更新）" },
+                    "action": { "type": "string", "enum": ["create", "update_draft", "submit", "steer", "queue_input", "interrupt", "revert_checkpoint", "provide_input", "decide_approval", "validate", "pause", "resume", "retry", "cancel"] },
+                    "task_id": { "type": "string", "description": "除 create 外必填" },
+                    "expected_revision": { "type": "integer", "minimum": 1 },
                     "title": { "type": "string" },
                     "objective": { "type": "string", "description": "create 时必填（update_draft 时可选更新）：明确的任务目标描述" },
-                    "workflow_id": { "type": "string", "description": "默认 software-delivery-v1" },
-                    "project_id": { "type": "string", "description": "本地工作区目录或项目标识" },
+                    "track": { "type": "string", "enum": ["fast_thread", "governed_workflow"] },
+                    "interaction_mode": { "type": "string", "enum": ["build", "plan"] },
+                    "permission_mode": { "type": "string", "enum": ["auto_edit", "supervised", "auto"] },
+                    "checkout_mode": { "type": "string", "enum": ["isolated_worktree", "in_place_local", "scratch_workspace"] },
+                    "workspace_path": { "type": "string", "description": "本地仓库或目录路径" },
+                    "workflow_id": { "type": "string", "description": "默认 fast-thread-v1" },
+                    "project_id": { "type": "string" },
                     "acceptance_criteria": { "type": "array", "items": { "type": "string" } },
+                    "context_refs": { "type": "array", "items": { "type": "string" } },
                     "source_kind": { "type": "string", "enum": ["manual", "todo_delegation", "doc_delegation", "jira", "gitlab"] },
                     "source_ref_id": { "type": "string" },
-                    "submit": { "type": "boolean", "description": "true 则进入 QUEUED 队列，默认 false 保存为 DRAFT 草稿" }
+                    "submit": { "type": "boolean", "description": "true 则进入 QUEUED 队列，默认 false 保存为 DRAFT 草稿" },
+                    "message": { "type": "string", "description": "steer / queue_input 指令文本" },
+                    "turn_seq": { "type": "integer", "minimum": 1, "description": "revert_checkpoint 目标轮次" },
+                    "approval_id": { "type": "string", "description": "decide_approval 审批单 ID" },
+                    "approved": { "type": "boolean", "description": "decide_approval 是否通过" },
+                    "note": { "type": "string" },
+                    "answers": { "type": "object", "additionalProperties": { "type": "string" } }
                 }
             }),
         },
@@ -1679,121 +1695,9 @@ async fn execute_tool_inner(
 
         // ---------- tasks ----------
         #[cfg(feature = "intelligence")]
-        "task_query" => {
-            let mode = req_str("mode")?;
-            let v = match mode.as_str() {
-                "list" => backend.call(caller, "task_list", json!({})).await?,
-                "get" => backend.call(caller, "task_get", json!({ "id": req_str("task_id")? })).await?,
-                "workflows" => backend.call(caller, "workflow_templates", json!({})).await?,
-                "policies" => backend.call(caller, "provider_policies", json!({})).await?,
-                "profiles" => backend.call(caller, "agent_profiles", json!({})).await?,
-                "approvals" => backend.call(caller, "task_approvals", json!({ "taskId": str_arg("task_id") })).await?,
-                "artifacts" => backend.call(caller, "artifact_list", json!({ "taskId": str_arg("task_id") })).await?,
-                other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
-            };
-            (v, None)
-        }
+        "task_query" => (Box::pin(exec_mcp_task_query(backend, caller, &args)).await?, None),
         #[cfg(feature = "intelligence")]
-        "task_delegate" => {
-            let action = req_str("action")?;
-            let v = match action.as_str() {
-                "create" => {
-                    let kind = match str_arg("source_kind").as_deref() {
-                        Some("todo_delegation") => TaskSourceKind::TodoDelegation,
-                        Some("doc_delegation") => TaskSourceKind::DocDelegation,
-                        Some("jira") => TaskSourceKind::Jira,
-                        Some("gitlab") => TaskSourceKind::Gitlab,
-                        _ => TaskSourceKind::Manual,
-                    };
-                    let criteria: Vec<String> = args
-                        .get("acceptance_criteria")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value(v).ok())
-                        .unwrap_or_default();
-                    let spec = TaskSpec {
-                        source: TaskSource {
-                            kind,
-                            ref_id: str_arg("source_ref_id"),
-                            ref_title: None,
-                        },
-                        objective: req_str("objective")?,
-                        project_id: str_arg("project_id"),
-                        workflow_id: str_arg("workflow_id").unwrap_or_else(|| "fast-thread-v1".into()),
-                        acceptance_criteria: criteria,
-                        ..Default::default()
-                    };
-                    backend
-                        .call(
-                            caller,
-                            "task_create",
-                            json!({
-                                "input": {
-                                    "title": str_arg("title"),
-                                    "spec": spec,
-                                    "submit": args.get("submit").and_then(Value::as_bool).unwrap_or(false)
-                                }
-                            }),
-                        )
-                        .await?
-                }
-                "update_draft" => {
-                    let task_id = req_str("task_id")?;
-                    let existing = backend
-                        .call(caller, "task_get", json!({ "id": task_id }))
-                        .await?;
-                    if existing.is_null() {
-                        return Err(Error::Other(format!("自主任务不存在：{task_id}")));
-                    }
-                    let mut spec: TaskSpec = serde_json::from_value(existing["spec"].clone())?;
-                    if let Some(obj) = str_arg("objective") {
-                        spec.objective = obj;
-                    }
-                    if args.get("project_id").is_some() {
-                        spec.project_id = str_arg("project_id").filter(|s| !s.is_empty());
-                    }
-                    if let Some(wf) = str_arg("workflow_id") {
-                        spec.workflow_id = wf;
-                    }
-                    if let Some(ac) = args.get("acceptance_criteria")
-                        && !ac.is_null()
-                    {
-                        spec.acceptance_criteria = serde_json::from_value(ac.clone())?;
-                    }
-                    let expected_rev = args
-                        .get("expected_revision")
-                        .and_then(Value::as_u64)
-                        .or_else(|| existing.get("revision").and_then(Value::as_u64))
-                        .unwrap_or(1);
-                    let title = str_arg("title").or_else(|| {
-                        existing.get("title").and_then(Value::as_str).map(str::to_string)
-                    });
-                    backend
-                        .call(
-                            caller,
-                            "task_update_draft",
-                            json!({
-                                "id": task_id,
-                                "expectedRevision": expected_rev,
-                                "input": {
-                                    "title": title,
-                                    "spec": spec,
-                                    "submit": args.get("submit").and_then(Value::as_bool).unwrap_or(false)
-                                }
-                            }),
-                        )
-                        .await?
-                }
-                "cancel" => {
-                    let mut payload = json!({ "id": req_str("task_id")? });
-                    if let Some(rev) = args.get("expected_revision").and_then(Value::as_u64) {
-                        payload["expectedRevision"] = json!(rev);
-                    }
-                    backend.call(caller, "task_cancel", payload).await?
-                }
-                other => return Err(Error::Other(format!("不支持的 action：{other}"))),
-            };
-            (v, None)
-        }
+        "task_delegate" => (Box::pin(exec_mcp_task_delegate(backend, caller, &args)).await?, None),
         #[cfg(feature = "intelligence")]
         "object_links_query" => (
             backend
@@ -1813,6 +1717,306 @@ async fn execute_tool_inner(
     };
 
     Ok(format_json_result(&result, untrusted_src.as_deref(), max_chars))
+}
+
+#[cfg(feature = "intelligence")]
+async fn exec_mcp_task_query(
+    backend: &HybridBackend,
+    caller: &CallerInfo,
+    args: &Value,
+) -> Result<Value> {
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+    let req_str = |k: &str| str_arg(k).ok_or_else(|| Error::Other(format!("缺少必填参数：{k}")));
+    let mode = req_str("mode")?;
+    match mode.as_str() {
+        "list" => backend.call(caller, "task_list", json!({})).await,
+        "get" => backend.call(caller, "task_get", json!({ "id": req_str("task_id")? })).await,
+        "workbench" => backend.call(caller, "task_workbench", json!({ "id": req_str("task_id")? })).await,
+        "events" => {
+            backend
+                .call(
+                    caller,
+                    "task_events",
+                    json!({
+                        "taskId": str_arg("task_id"),
+                        "afterSeq": args.get("after_seq").and_then(Value::as_u64).unwrap_or(0),
+                        "limit": args.get("limit").and_then(Value::as_u64).unwrap_or(200),
+                    }),
+                )
+                .await
+        }
+        "diff" => {
+            backend
+                .call(
+                    caller,
+                    "task_diff",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "scope": str_arg("diff_scope").unwrap_or_else(|| "branch".into()),
+                        "turnSeq": args.get("turn_seq").and_then(Value::as_u64),
+                    }),
+                )
+                .await
+        }
+        "providers" => backend.call(caller, "agent_providers_discover", json!({})).await,
+        "workflows" => backend.call(caller, "workflow_templates", json!({})).await,
+        "policies" => backend.call(caller, "provider_policies", json!({})).await,
+        "profiles" => backend.call(caller, "agent_profiles", json!({})).await,
+        "approvals" => backend.call(caller, "task_approvals", json!({ "taskId": str_arg("task_id") })).await,
+        "artifacts" => backend.call(caller, "artifact_list", json!({ "taskId": str_arg("task_id") })).await,
+        other => Err(Error::Other(format!("不支持的 mode：{other}"))),
+    }
+}
+
+#[cfg(feature = "intelligence")]
+async fn exec_mcp_task_delegate(
+    backend: &HybridBackend,
+    caller: &CallerInfo,
+    args: &Value,
+) -> Result<Value> {
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+    let req_str = |k: &str| str_arg(k).ok_or_else(|| Error::Other(format!("缺少必填参数：{k}")));
+    let action = req_str("action")?;
+    match action.as_str() {
+        "create" => {
+            let kind = match str_arg("source_kind").as_deref() {
+                Some("todo_delegation") => TaskSourceKind::TodoDelegation,
+                Some("doc_delegation") => TaskSourceKind::DocDelegation,
+                Some("jira") => TaskSourceKind::Jira,
+                Some("gitlab") => TaskSourceKind::Gitlab,
+                _ => TaskSourceKind::Manual,
+            };
+            let criteria: Vec<String> = args
+                .get("acceptance_criteria")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let ctx_refs: Vec<String> = args
+                .get("context_refs")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let mut spec = TaskSpec {
+                source: TaskSource {
+                    kind,
+                    ref_id: str_arg("source_ref_id"),
+                    ref_title: None,
+                },
+                objective: req_str("objective")?,
+                project_id: str_arg("project_id"),
+                workflow_id: str_arg("workflow_id").unwrap_or_else(|| "fast-thread-v1".into()),
+                acceptance_criteria: criteria,
+                context_refs: ctx_refs,
+                ..Default::default()
+            };
+            if let Some(tr) = str_arg("track") {
+                spec.track = if tr == "governed_workflow" {
+                    seevon_domain::ExecutionTrack::GovernedWorkflow
+                } else {
+                    seevon_domain::ExecutionTrack::FastThread
+                };
+            }
+            if let Some(im) = str_arg("interaction_mode") {
+                spec.interaction_mode = if im == "plan" {
+                    seevon_domain::InteractionMode::Plan
+                } else {
+                    seevon_domain::InteractionMode::Build
+                };
+            }
+            if let Some(pm) = str_arg("permission_mode") {
+                spec.permission_mode = match pm.as_str() {
+                    "supervised" => seevon_domain::PermissionMode::Supervised,
+                    "auto" => seevon_domain::PermissionMode::Auto,
+                    _ => seevon_domain::PermissionMode::AutoEdit,
+                };
+            }
+            if let Some(cm) = str_arg("checkout_mode") {
+                spec.checkout_mode = match cm.as_str() {
+                    "in_place_local" => seevon_domain::CheckoutMode::InPlaceLocal,
+                    "scratch_workspace" => seevon_domain::CheckoutMode::ScratchWorkspace,
+                    _ => seevon_domain::CheckoutMode::IsolatedWorktree,
+                };
+            }
+            if let Some(wp) = str_arg("workspace_path") {
+                spec.execution.workspace_path = Some(wp);
+            }
+            backend
+                .call(
+                    caller,
+                    "task_create",
+                    json!({
+                        "input": {
+                            "title": str_arg("title"),
+                            "spec": spec,
+                            "submit": args.get("submit").and_then(Value::as_bool).unwrap_or(false)
+                        }
+                    }),
+                )
+                .await
+        }
+        "update_draft" => {
+            let task_id = req_str("task_id")?;
+            let existing = backend
+                .call(caller, "task_get", json!({ "id": task_id }))
+                .await?;
+            if existing.is_null() {
+                return Err(Error::Other(format!("自主任务不存在：{task_id}")));
+            }
+            let mut spec: TaskSpec = serde_json::from_value(existing["spec"].clone())?;
+            if let Some(obj) = str_arg("objective") {
+                spec.objective = obj;
+            }
+            if args.get("project_id").is_some() {
+                spec.project_id = str_arg("project_id").filter(|s| !s.is_empty());
+            }
+            if let Some(wf) = str_arg("workflow_id") {
+                spec.workflow_id = wf;
+            }
+            if let Some(ac) = args.get("acceptance_criteria")
+                && !ac.is_null()
+            {
+                spec.acceptance_criteria = serde_json::from_value(ac.clone())?;
+            }
+            let expected_rev = args
+                .get("expected_revision")
+                .and_then(Value::as_u64)
+                .or_else(|| existing.get("revision").and_then(Value::as_u64))
+                .unwrap_or(1);
+            let title = str_arg("title").or_else(|| {
+                existing.get("title").and_then(Value::as_str).map(str::to_string)
+            });
+            backend
+                .call(
+                    caller,
+                    "task_update_draft",
+                    json!({
+                        "id": task_id,
+                        "expectedRevision": expected_rev,
+                        "input": {
+                            "title": title,
+                            "spec": spec,
+                            "submit": args.get("submit").and_then(Value::as_bool).unwrap_or(false)
+                        }
+                    }),
+                )
+                .await
+        }
+        "submit" => {
+            backend
+                .call(
+                    caller,
+                    "task_submit",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "expectedRevision": args.get("expected_revision").and_then(Value::as_u64),
+                    }),
+                )
+                .await
+        }
+        "steer" => {
+            backend
+                .call(
+                    caller,
+                    "task_steer",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "message": req_str("message")?,
+                    }),
+                )
+                .await
+        }
+        "queue_input" => {
+            backend
+                .call(
+                    caller,
+                    "task_queue_input",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "message": req_str("message")?,
+                    }),
+                )
+                .await
+        }
+        "interrupt" => {
+            backend
+                .call(
+                    caller,
+                    "task_interrupt",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "reason": str_arg("note"),
+                    }),
+                )
+                .await
+        }
+        "revert_checkpoint" => {
+            let seq = args
+                .get("turn_seq")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Other("缺少 turn_seq".into()))?;
+            backend
+                .call(
+                    caller,
+                    "task_revert_checkpoint",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "turnSeq": seq,
+                        "expectedRevision": args.get("expected_revision").and_then(Value::as_u64),
+                    }),
+                )
+                .await
+        }
+        "provide_input" => {
+            let ans = args
+                .get("answers")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            backend
+                .call(
+                    caller,
+                    "task_provide_input",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "answers": ans,
+                    }),
+                )
+                .await
+        }
+        "decide_approval" => {
+            let approved = args
+                .get("approved")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| Error::Other("缺少布尔参数 approved".into()))?;
+            backend
+                .call(
+                    caller,
+                    "task_decide_approval",
+                    json!({
+                        "id": req_str("task_id")?,
+                        "approvalId": req_str("approval_id")?,
+                        "approved": approved,
+                        "note": str_arg("note"),
+                    }),
+                )
+                .await
+        }
+        "validate" => {
+            backend
+                .call(caller, "task_run_validation", json!({ "id": req_str("task_id")? }))
+                .await
+        }
+        "pause" => backend.call(caller, "task_pause", json!({ "id": req_str("task_id")? })).await,
+        "resume" => backend.call(caller, "task_resume", json!({ "id": req_str("task_id")? })).await,
+        "retry" => backend.call(caller, "task_retry", json!({ "id": req_str("task_id")? })).await,
+        "cancel" => {
+            let mut payload = json!({ "id": req_str("task_id")? });
+            if let Some(rev) = args.get("expected_revision").and_then(Value::as_u64) {
+                payload["expectedRevision"] = json!(rev);
+            }
+            backend.call(caller, "task_cancel", payload).await
+        }
+        other => Err(Error::Other(format!("不支持的 action：{other}"))),
+    }
 }
 
 #[cfg(test)]

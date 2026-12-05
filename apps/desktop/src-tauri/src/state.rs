@@ -22,6 +22,8 @@ impl EventSink for TauriEventSink {
 pub struct AppState {
     pub ctx: Arc<AppContext>,
     ipc: Mutex<Option<IpcServerHandle>>,
+    #[cfg(feature = "intelligence")]
+    daemon_bridge_stop: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl AppState {
@@ -38,6 +40,8 @@ impl AppState {
         Ok(Self {
             ctx,
             ipc: Mutex::new(None),
+            #[cfg(feature = "intelligence")]
+            daemon_bridge_stop: Mutex::new(None),
         })
     }
 
@@ -49,6 +53,21 @@ impl AppState {
             Err(e) => {
                 eprintln!("启动本机 IPC 通道失败（不影响桌面端独立使用）：{e}");
             }
+        }
+        #[cfg(feature = "intelligence")]
+        {
+            if self.ctx.config().intelligence.daemon_enabled {
+                if seevon_application::intelligence::ensure_daemon_started(&self.ctx, None)
+                    .await
+                    .is_err()
+                {
+                    let _ = self.ctx.intelligence().recover_unfinished_runs().await;
+                }
+            } else {
+                let _ = self.ctx.intelligence().recover_unfinished_runs().await;
+            }
+            let stop_tx = seevon_application::intelligence::spawn_daemon_event_bridge(self.ctx.clone());
+            *self.daemon_bridge_stop.lock().unwrap() = Some(stop_tx);
         }
     }
 }

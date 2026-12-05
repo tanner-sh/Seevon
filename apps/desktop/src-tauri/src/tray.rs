@@ -41,6 +41,10 @@ pub fn active_running_task_count(app: &AppHandle) -> usize {
     let Some(state) = app.try_state::<crate::state::AppState>() else {
         return 0;
     };
+    // 当独立 `seevon daemon serve` 守护进程在线托管时，退出桌面端不会中断后台任务（PRD §16）
+    if state.ctx.is_external_daemon_online() {
+        return 0;
+    }
     state
         .ctx
         .workspace

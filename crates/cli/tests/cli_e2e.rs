@@ -429,13 +429,117 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
     assert!(meta.is_file() && !meta.file_type().is_symlink(), "AppImage 环境必须复制实体二进制而非软链");
 }
 
+#[cfg(feature = "intelligence")]
+#[test]
+fn cli_daemon_lifecycle_and_task_workbench_commands_work_end_to_end() {
+    let home = tempfile::tempdir().unwrap();
+    let creds_file = home.path().join("beta-creds.json");
+
+    // 1. 初始守护进程状态为离线，随后执行 `seevon daemon start` 独立后台拉起并验证在线
+    let st0: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(["--json", "daemon", "status"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(st0["online"], false);
+
+    let started: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(["--json", "daemon", "start"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(started["online"], true);
+    assert!(started["pid"].as_u64().unwrap() > 0);
+
+    // 2. 通过 CLI 创建草稿任务、查询 `task workbench`、`task events` 与 `task providers`
+    let created: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args([
+                "--json",
+                "task",
+                "create",
+                "验证守护进程与 CLI 工作台联动",
+                "--title",
+                "CLI E2E 任务",
+                "--track",
+                "fast_thread",
+            ])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let tid = created["id"].as_str().unwrap().to_string();
+
+    let wb: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(["--json", "task", "workbench", &tid])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(wb["task"]["id"], tid);
+
+    let events: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(["--json", "task", "events", "--task-id", &tid])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert!(!events.as_array().unwrap().is_empty());
+
+    let providers: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(["--json", "task", "providers"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(providers.as_array().unwrap().len(), 5);
+
+    // 3. 优雅停止后台守护进程并确认下线
+    let stopped: Value = serde_json::from_slice(
+        &Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(["--json", "daemon", "stop"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(stopped["online"], false);
+}
+
 #[cfg(not(feature = "intelligence"))]
 #[test]
 fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {
     let home = tempfile::tempdir().unwrap();
     let creds_file = home.path().join("stable-creds.json");
 
-    // 1. 正式版执行 `seevon task list` 必须作为未知子命令以非零退出码失败
+    // 1. 正式版执行 `seevon task list` 与 `seevon daemon status` 必须作为未知子命令以非零退出码失败
     let unknown_task = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .env("SEEVON_CREDENTIALS_FILE", &creds_file)
@@ -447,7 +551,18 @@ fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {
         "正式版二进制不应识别 task 子命令"
     );
 
-    // 2. Shell 补全脚本不应包含 `task`
+    let unknown_daemon = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["daemon", "status"])
+        .output()
+        .unwrap();
+    assert!(
+        !unknown_daemon.status.success(),
+        "正式版二进制不应识别 daemon 子命令"
+    );
+
+    // 2. Shell 补全脚本不应包含 `task` 或 `daemon`
     let comp = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .args(["completions", "zsh"])
@@ -456,8 +571,10 @@ fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {
     assert!(comp.status.success());
     let comp_stdout = String::from_utf8_lossy(&comp.stdout);
     assert!(
-        !comp_stdout.split_whitespace().any(|w| w == "task" || w == "(task)"),
-        "正式版补全词表不应包含 task: {comp_stdout}"
+        !comp_stdout
+            .split_whitespace()
+            .any(|w| matches!(w, "task" | "(task)" | "daemon" | "(daemon)")),
+        "正式版补全词表不应包含 task 或 daemon: {comp_stdout}"
     );
 
     // 3. `seevon todo` 与 `seevon doctor --json`（edition == "stable"）正常工作

@@ -6,7 +6,10 @@ use clap::Subcommand;
 use seevon_application::{CallerInfo, HybridBackend};
 use seevon_core::Result;
 #[cfg(feature = "intelligence")]
-use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
+use seevon_domain::{
+    CheckoutMode, ExecutionTrack, InteractionMode, PermissionMode, TaskExecutionConfig, TaskSource,
+    TaskSourceKind, TaskSpec,
+};
 use serde_json::{Value, json};
 
 #[cfg(feature = "intelligence")]
@@ -237,20 +240,47 @@ pub enum WeeklyCmd {
 
 #[cfg(feature = "intelligence")]
 #[derive(Subcommand, Debug)]
+pub enum DaemonCmd {
+    /// 在前台运行独立智能工作守护进程（监听 daemon.sock）
+    Serve,
+    /// 查看守护进程在线状态与活跃任务数
+    Status,
+    /// 启动后台独立守护进程
+    Start,
+    /// 优雅停止在线守护进程
+    Stop,
+}
+
+#[cfg(feature = "intelligence")]
+#[derive(Subcommand, Debug)]
 pub enum TaskCmd {
     /// 列出全部自主任务
     List,
     /// 查看自主任务详情
     Get { id: String },
-    /// 创建自主任务草稿或提交进入本机队列
+    /// 查看自主任务完整工作台聚合视图
+    Workbench { id: String },
+    /// 创建自主任务草稿或提交进入本机编排队列
     Create {
         objective: String,
         #[arg(long)]
         title: Option<String>,
-        #[arg(long, default_value = "software-delivery-v1")]
+        #[arg(long, default_value = "fast-thread-v1")]
         workflow: String,
+        #[arg(long, default_value = "fast_thread")]
+        track: String,
+        #[arg(long, default_value = "build")]
+        mode: String,
+        #[arg(long, default_value = "auto_edit")]
+        permission: String,
+        #[arg(long, default_value = "isolated_worktree")]
+        checkout: String,
+        #[arg(long)]
+        workspace: Option<String>,
         #[arg(long)]
         project: Option<String>,
+        #[arg(long)]
+        profile_id: Option<String>,
         #[arg(long)]
         submit: bool,
         #[arg(long, value_delimiter = ';')]
@@ -260,16 +290,86 @@ pub enum TaskCmd {
         #[arg(long)]
         from_jira: Option<String>,
     },
+    /// 将草稿任务提交进入编排队列
+    Submit { id: String },
+    /// 向运行中会话注入实时引导（Steer；不支持时自动排队）
+    Steer { id: String, message: String },
+    /// 追加持久化排队追问（当前轮次完成后自动派发）
+    Queue { id: String, message: String },
+    /// 中断当前执行轮次
+    Interrupt {
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// 一键回退工作区至指定轮次隐藏检查点
+    Revert { id: String, turn_seq: u32 },
+    /// 查看任务三态结构化 Diff（branch / turn / unstaged）
+    Diff {
+        id: String,
+        #[arg(long, default_value = "branch")]
+        scope: String,
+        #[arg(long)]
+        turn_seq: Option<u32>,
+    },
+    /// 拉取或实时跟随（--follow）任务事件流
+    Events {
+        #[arg(long)]
+        task_id: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        after_seq: u64,
+        #[arg(long, default_value_t = 200)]
+        limit: u64,
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// 批准或拒绝挂起的审批请求
+    Approve {
+        id: String,
+        approval_id: String,
+        #[arg(long)]
+        reject: bool,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// 提交结构化澄清问题回答（JSON Map）
+    Input {
+        id: String,
+        #[arg(long)]
+        answers_json: String,
+    },
+    /// 运行 D-10 非 Agent 独立验收门禁
+    Validate { id: String },
+    /// 幂等落地已验证交付产物
+    Deliver {
+        id: String,
+        #[arg(long)]
+        apply_patch: bool,
+        #[arg(long)]
+        gitlab_project: Option<String>,
+        #[arg(long)]
+        target_branch: Option<String>,
+    },
+    /// 暂停任务
+    Pause { id: String },
+    /// 恢复任务
+    Resume { id: String },
+    /// 重试终态失败或已取消的任务
+    Retry { id: String },
     /// 取消任务
     Cancel { id: String },
-    /// 删除任务记录
+    /// 删除任务及隔离工作区与检查点引用
     Rm { id: String },
     /// 查看内置工作流模板
     Workflows,
     /// 查看 Provider 合规策略
     Policies,
+    /// 自动探测本机已安装的 Agent CLI 与合规状态
+    Providers,
     /// 查看已配置的 Agent Profiles
     Profiles,
+    /// 对指定 Agent Profile 执行连接与合规健康探测
+    Probe { id: String },
     /// 查看任务审批记录
     Approvals { task_id: Option<String> },
     /// 查看交付物记录
@@ -689,6 +789,44 @@ pub async fn run_weekly(b: &HybridBackend, c: &CallerInfo, cmd: WeeklyCmd, json_
 }
 
 #[cfg(feature = "intelligence")]
+pub async fn run_daemon(b: &HybridBackend, c: &CallerInfo, cmd: DaemonCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        DaemonCmd::Serve => unreachable!("handled directly in main"),
+        DaemonCmd::Status => {
+            let v = b.call(c, "daemon_status", json!({})).await?;
+            if json_mode {
+                print_json(&v);
+            } else {
+                println!(
+                    "守护进程：{}（启用={} · PID={} · 活跃任务={}）",
+                    if v["online"].as_bool().unwrap_or(false) { "在线" } else { "离线" },
+                    v["enabled"].as_bool().unwrap_or(false),
+                    v["pid"].as_u64().map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
+                    v["activeTasks"].as_u64().unwrap_or(0),
+                );
+            }
+        }
+        DaemonCmd::Start => {
+            let v = b.call(c, "daemon_start", json!({})).await?;
+            if json_mode {
+                print_json(&v);
+            } else {
+                println!("✓ 后台守护进程已就绪（PID={}）", v["pid"].as_u64().unwrap_or(0));
+            }
+        }
+        DaemonCmd::Stop => {
+            let v = b.call(c, "daemon_stop", json!({})).await?;
+            if json_mode {
+                print_json(&v);
+            } else {
+                println!("✓ 已停止后台守护进程");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "intelligence")]
 pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode: bool) -> Result<()> {
     match cmd {
         TaskCmd::List => {
@@ -699,11 +837,21 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
             let v = b.call(c, "task_get", json!({ "id": id })).await?;
             print_json(&v);
         }
+        TaskCmd::Workbench { id } => {
+            let v = b.call(c, "task_workbench", json!({ "id": id })).await?;
+            print_json(&v);
+        }
         TaskCmd::Create {
             objective,
             title,
             workflow,
+            track,
+            mode,
+            permission,
+            checkout,
+            workspace,
             project,
+            profile_id,
             submit,
             accept,
             from_todo,
@@ -716,12 +864,41 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
             } else {
                 TaskSource::default()
             };
+            let parsed_track = if track == "governed_workflow" {
+                ExecutionTrack::GovernedWorkflow
+            } else {
+                ExecutionTrack::FastThread
+            };
+            let parsed_mode = if mode == "plan" {
+                InteractionMode::Plan
+            } else {
+                InteractionMode::Build
+            };
+            let parsed_perm = match permission.as_str() {
+                "supervised" => PermissionMode::Supervised,
+                "auto" => PermissionMode::Auto,
+                _ => PermissionMode::AutoEdit,
+            };
+            let parsed_checkout = match checkout.as_str() {
+                "in_place_local" => CheckoutMode::InPlaceLocal,
+                "scratch_workspace" => CheckoutMode::ScratchWorkspace,
+                _ => CheckoutMode::IsolatedWorktree,
+            };
             let spec = TaskSpec {
                 source,
                 objective,
+                track: parsed_track,
+                interaction_mode: parsed_mode,
+                permission_mode: parsed_perm,
+                checkout_mode: parsed_checkout,
                 project_id: project,
                 workflow_id: workflow,
+                default_profile_id: profile_id,
                 acceptance_criteria: accept,
+                execution: TaskExecutionConfig {
+                    workspace_path: workspace,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let v = b
@@ -733,6 +910,171 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
                 println!("✓ 已创建自主任务 {} [{}]：{}", s(&v, "id"), s(&v, "status"), s(&v, "title"));
             }
         }
+        TaskCmd::Submit { id } => {
+            let v = b.call(c, "task_submit", json!({ "id": id })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 任务已提交进入 {}", s(&v, "status")) }
+        }
+        TaskCmd::Steer { id, message } => {
+            let v = b.call(c, "task_steer", json!({ "id": id, "message": message })).await?;
+            if json_mode {
+                print_json(&v);
+            } else {
+                println!("✓ 已发送引导指令（模式：{}）", s(&v, "mode"));
+            }
+        }
+        TaskCmd::Queue { id, message } => {
+            let v = b.call(c, "task_queue_input", json!({ "id": id, "message": message })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 已追加排队追问（任务 {}）", s(&v, "id")) }
+        }
+        TaskCmd::Interrupt { id, reason } => {
+            let v = b.call(c, "task_interrupt", json!({ "id": id, "reason": reason })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 已中断当前轮次（状态 {}）", s(&v, "status")) }
+        }
+        TaskCmd::Revert { id, turn_seq } => {
+            let v = b.call(c, "task_revert_checkpoint", json!({ "id": id, "turnSeq": turn_seq })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 已回退工作区至 Turn #{turn_seq}（状态 {}）", s(&v, "status")) }
+        }
+        TaskCmd::Diff { id, scope, turn_seq } => {
+            let v = b
+                .call(c, "task_diff", json!({ "id": id, "scope": scope, "turnSeq": turn_seq }))
+                .await?;
+            if json_mode {
+                print_json(&v);
+            } else {
+                println!("{}", s(&v, "rawPatch"));
+            }
+        }
+        TaskCmd::Events {
+            task_id,
+            after_seq,
+            limit,
+            follow,
+        } => {
+            if !follow {
+                let v = b
+                    .call(
+                        c,
+                        "task_events",
+                        json!({ "taskId": task_id, "afterSeq": after_seq, "limit": limit }),
+                    )
+                    .await?;
+                print_json(&v);
+                return Ok(());
+            }
+
+            let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+            let print_env = |env: seevon_domain::TaskEventEnvelope| -> bool {
+                if let Ok(line) = serde_json::to_string(&env) {
+                    println!("{line}");
+                }
+                true
+            };
+
+            let daemon_ep = b.paths.daemon_meta_file();
+            if daemon_ep.is_file()
+                && seevon_application::ipc::subscribe_endpoint_events(
+                    &daemon_ep,
+                    c,
+                    task_id.as_deref(),
+                    after_seq,
+                    stop_rx.clone(),
+                    print_env,
+                )
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+            let desktop_ep = b.paths.ipc_endpoint_file();
+            if desktop_ep.is_file()
+                && seevon_application::ipc::subscribe_endpoint_events(
+                    &desktop_ep,
+                    c,
+                    task_id.as_deref(),
+                    after_seq,
+                    stop_rx,
+                    print_env,
+                )
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+            let v = b
+                .call(
+                    c,
+                    "task_events",
+                    json!({ "taskId": task_id, "afterSeq": after_seq, "limit": limit }),
+                )
+                .await?;
+            print_json(&v);
+        }
+        TaskCmd::Approve {
+            id,
+            approval_id,
+            reject,
+            note,
+        } => {
+            let v = b
+                .call(
+                    c,
+                    "task_decide_approval",
+                    json!({
+                        "id": id,
+                        "approvalId": approval_id,
+                        "approved": !reject,
+                        "note": note,
+                    }),
+                )
+                .await?;
+            if json_mode { print_json(&v) } else { println!("✓ 已提交审批决策（任务状态 {}）", s(&v, "status")) }
+        }
+        TaskCmd::Input { id, answers_json } => {
+            let answers: Value = serde_json::from_str(&answers_json)?;
+            let v = b
+                .call(c, "task_provide_input", json!({ "id": id, "answers": answers }))
+                .await?;
+            if json_mode { print_json(&v) } else { println!("✓ 已提交澄清输入（任务状态 {}）", s(&v, "status")) }
+        }
+        TaskCmd::Validate { id } => {
+            let v = b.call(c, "task_run_validation", json!({ "id": id })).await?;
+            print_json(&v);
+        }
+        TaskCmd::Deliver {
+            id,
+            apply_patch,
+            gitlab_project,
+            target_branch,
+        } => {
+            let v = b
+                .call(
+                    c,
+                    "task_land_deliverables",
+                    json!({
+                        "id": id,
+                        "input": {
+                            "applyPatchToRepo": apply_patch,
+                            "gitlabProject": gitlab_project,
+                            "targetBranch": target_branch,
+                            "completeTask": true
+                        }
+                    }),
+                )
+                .await?;
+            print_json(&v);
+        }
+        TaskCmd::Pause { id } => {
+            let v = b.call(c, "task_pause", json!({ "id": id })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 任务已进入 {}", s(&v, "status")) }
+        }
+        TaskCmd::Resume { id } => {
+            let v = b.call(c, "task_resume", json!({ "id": id })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 任务已恢复至 {}", s(&v, "status")) }
+        }
+        TaskCmd::Retry { id } => {
+            let v = b.call(c, "task_retry", json!({ "id": id })).await?;
+            if json_mode { print_json(&v) } else { println!("✓ 任务已重新入队 {}", s(&v, "status")) }
+        }
         TaskCmd::Cancel { id } => {
             let v = b.call(c, "task_cancel", json!({ "id": id })).await?;
             if json_mode { print_json(&v) } else { println!("✓ 任务已进入 {}", s(&v, "status")) }
@@ -743,7 +1085,9 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
         }
         TaskCmd::Workflows => print_json(&b.call(c, "workflow_templates", json!({})).await?),
         TaskCmd::Policies => print_json(&b.call(c, "provider_policies", json!({})).await?),
+        TaskCmd::Providers => print_json(&b.call(c, "agent_providers_discover", json!({})).await?),
         TaskCmd::Profiles => print_json(&b.call(c, "agent_profiles", json!({})).await?),
+        TaskCmd::Probe { id } => print_json(&b.call(c, "agent_profile_probe", json!({ "id": id })).await?),
         TaskCmd::Approvals { task_id } => print_json(&b.call(c, "task_approvals", json!({ "taskId": task_id })).await?),
         TaskCmd::Artifacts { task_id } => print_json(&b.call(c, "artifact_list", json!({ "taskId": task_id })).await?),
         TaskCmd::Links { object_type, object_id } => {
