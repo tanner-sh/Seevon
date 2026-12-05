@@ -1185,7 +1185,7 @@ pub fn decide(
             let mut events = Vec::new();
             let mut current_status = task.status;
 
-            if current_status != TaskStatus::Delivering {
+            if current_status != TaskStatus::Delivering && current_status != TaskStatus::Delivered {
                 ensure_transition(current_status, TaskStatus::Delivering)?;
                 rev += 1;
                 events.push(TaskDomainEvent::TaskStateChanged {
@@ -1205,7 +1205,7 @@ pub fn decide(
                 revision: rev,
             });
 
-            if *complete_task {
+            if *complete_task && current_status != TaskStatus::Delivered {
                 ensure_transition(current_status, TaskStatus::Delivered)?;
                 rev += 1;
                 events.push(TaskDomainEvent::TaskStateChanged {

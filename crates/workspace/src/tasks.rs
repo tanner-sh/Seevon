@@ -434,11 +434,28 @@ impl Workspace {
             .to_string();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT OR REPLACE INTO workflow_runs (
+            "INSERT INTO workflow_runs (
                 id, task_id, attempt, runtime, status, checkout_mode, worktree_path, branch_name,
                 base_commit, external_session_id, active_profile_id, active_turn_id, active_turn_seq,
                 candidate_hash, lease_id, fencing_token, error, started_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             ON CONFLICT(id) DO UPDATE SET
+                attempt = excluded.attempt,
+                runtime = excluded.runtime,
+                status = excluded.status,
+                checkout_mode = excluded.checkout_mode,
+                worktree_path = excluded.worktree_path,
+                branch_name = excluded.branch_name,
+                base_commit = excluded.base_commit,
+                external_session_id = excluded.external_session_id,
+                active_profile_id = excluded.active_profile_id,
+                active_turn_id = excluded.active_turn_id,
+                active_turn_seq = excluded.active_turn_seq,
+                candidate_hash = excluded.candidate_hash,
+                lease_id = excluded.lease_id,
+                fencing_token = excluded.fencing_token,
+                error = excluded.error,
+                updated_at = excluded.updated_at",
             params![
                 run.id,
                 run.task_id,

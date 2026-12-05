@@ -78,6 +78,26 @@ pub async fn daily_worklog(ctx: &AppContext, day: &str) -> Result<WorkLog> {
             });
         }
     }
+
+    #[cfg(feature = "intelligence")]
+    {
+        let tasks = ctx.run_ws(|ws| ws.list_tasks()).await?;
+        for task in tasks
+            .into_iter()
+            .filter(|t| t.status == seevon_domain::TaskStatus::Delivered && within(t.updated_at))
+        {
+            events.push(WorkEvent {
+                at: task.updated_at,
+                system: "task".into(),
+                kind: "delivered".into(),
+                title: format!("[Agent 协同] {}", task.title),
+                key: Some(task.id[..8.min(task.id.len())].to_string()),
+                detail: task.objective,
+                project_id: None,
+            });
+        }
+    }
+
     events.sort_by_key(|e| e.at);
     Ok(WorkLog { day: day.to_string(), events, notes })
 }

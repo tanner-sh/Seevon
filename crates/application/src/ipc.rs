@@ -99,16 +99,33 @@ fn write_private_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// 在活跃的 Tokio 运行时上下文内启动本机安全 IPC 服务端。
+/// 在活跃的 Tokio 运行时上下文内启动本机安全 IPC 服务端（桌面宿主端点）。
 pub async fn start_ipc_server(ctx: Arc<AppContext>) -> Result<IpcServerHandle> {
-    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let endpoint_file = ctx.paths.ipc_endpoint_file();
+    let socket_path = ctx.paths.ipc_socket_path();
+    start_ipc_server_at(ctx, endpoint_file, socket_path).await
+}
+
+/// 启动独立守护进程（`seevon daemon serve`）专用的安全 IPC 端点，与桌面端 `seevon.sock` 物理分离共存。
+#[cfg(feature = "intelligence")]
+pub async fn start_daemon_ipc_server(ctx: Arc<AppContext>) -> Result<IpcServerHandle> {
+    let endpoint_file = ctx.paths.daemon_meta_file();
+    let socket_path = ctx.paths.daemon_socket_path();
+    start_ipc_server_at(ctx, endpoint_file, socket_path).await
+}
+
+async fn start_ipc_server_at(
+    ctx: Arc<AppContext>,
+    endpoint_file: PathBuf,
+    sock_path_cfg: PathBuf,
+) -> Result<IpcServerHandle> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let sock_path = ctx.paths.ipc_socket_path();
+        let sock_path = sock_path_cfg;
         if let Some(parent) = sock_path.parent() {
             std::fs::create_dir_all(parent)?;
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
@@ -166,6 +183,7 @@ pub async fn start_ipc_server(ctx: Arc<AppContext>) -> Result<IpcServerHandle> {
 
     #[cfg(not(unix))]
     {
+        let _ = sock_path_cfg;
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let addr = std_listener.local_addr()?;
@@ -317,6 +335,109 @@ where
             return Ok(());
         }
 
+        #[cfg(feature = "intelligence")]
+        if req.method == "task_events_subscribe" {
+            if let Err(err) = crate::policy::enforce_and_audit(
+                &ctx,
+                &req.caller,
+                "task_events_subscribe",
+                "tasks",
+                crate::policy::RiskLevel::ReadOnly,
+                "",
+            ) {
+                let resp = WireResponse {
+                    ok: false,
+                    result: None,
+                    error: Some(RpcErrorPayload::from_error(&err)),
+                };
+                send_wire(writer, &resp).await?;
+                continue;
+            }
+            let task_id = req
+                .params
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut cursor = req
+                .params
+                .get("afterSeq")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+
+            // 先注册内存广播订阅再读取 SQLite 历史游标，彻底杜绝历史与实时切换窗口丢帧（PRD §14.3）
+            let mut rx = ctx.subscribe_task_events();
+            let ack = WireResponse {
+                ok: true,
+                result: Some(json!({ "subscribed": true })),
+                error: None,
+            };
+            send_wire(writer, &ack).await?;
+
+            loop {
+                let tid = task_id.clone();
+                let batch = ctx
+                    .run_ws(move |ws| ws.list_task_events(tid.as_deref(), cursor, 500))
+                    .await?;
+                if batch.is_empty() {
+                    break;
+                }
+                for env in batch {
+                    cursor = env.seq;
+                    send_ndjson_item(writer, &env).await?;
+                }
+            }
+
+            loop {
+                tokio::select! {
+                    recv_res = rx.recv() => {
+                        match recv_res {
+                            Ok(env) => {
+                                if env.seq > cursor
+                                    && task_id.as_deref().is_none_or(|tid| tid == env.task_id)
+                                {
+                                    cursor = env.seq;
+                                    if send_ndjson_item(writer, &env).await.is_err() {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                loop {
+                                    let tid = task_id.clone();
+                                    let Ok(batch) = ctx
+                                        .run_ws(move |ws| ws.list_task_events(tid.as_deref(), cursor, 500))
+                                        .await
+                                    else {
+                                        return Ok(());
+                                    };
+                                    if batch.is_empty() {
+                                        break;
+                                    }
+                                    for env in batch {
+                                        cursor = env.seq;
+                                        if send_ndjson_item(writer, &env).await.is_err() {
+                                            return Ok(());
+                                        }
+                                    }
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    client_line = read_bounded_ipc_line(&mut lines, &mut line_buf, max_line_bytes) => {
+                        match client_line {
+                            Ok(None) | Err(_) => return Ok(()),
+                            Ok(Some(_)) => {}
+                        }
+                    }
+                }
+            }
+        }
+
         let resp = match rpc::dispatch(&ctx, &req.caller, &req.method, req.params).await {
             Ok(val) => WireResponse {
                 ok: true,
@@ -352,6 +473,15 @@ async fn send_wire<W: AsyncWrite + Unpin>(writer: &mut W, resp: &WireResponse) -
     Ok(())
 }
 
+#[cfg(feature = "intelligence")]
+async fn send_ndjson_item<W: AsyncWrite + Unpin, T: Serialize>(writer: &mut W, item: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec(item)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub enum IpcCallOutcome {
     /// 端点文件不存在或建立连接失败（请求尚未发出，可安全降级直连）。
@@ -369,7 +499,27 @@ pub async fn try_call_ipc_detailed(
     method: &str,
     params: &Value,
 ) -> IpcCallOutcome {
-    let Ok(meta_bytes) = std::fs::read(paths.ipc_endpoint_file()) else {
+    try_call_endpoint_detailed(&paths.ipc_endpoint_file(), caller, method, params).await
+}
+
+/// 尝试向独立守护进程（`seevon daemon serve`）发送一次本地 IPC 请求。
+#[cfg(feature = "intelligence")]
+pub async fn try_call_daemon_ipc_detailed(
+    paths: &AppPaths,
+    caller: &CallerInfo,
+    method: &str,
+    params: &Value,
+) -> IpcCallOutcome {
+    try_call_endpoint_detailed(&paths.daemon_meta_file(), caller, method, params).await
+}
+
+pub async fn try_call_endpoint_detailed(
+    endpoint_file: &Path,
+    caller: &CallerInfo,
+    method: &str,
+    params: &Value,
+) -> IpcCallOutcome {
+    let Ok(meta_bytes) = std::fs::read(endpoint_file) else {
         return IpcCallOutcome::Unavailable;
     };
     let Ok(meta) = serde_json::from_slice::<IpcEndpointMeta>(&meta_bytes) else {
@@ -493,6 +643,128 @@ pub async fn probe_desktop_ipc(paths: &AppPaths) -> Option<u32> {
 /// 真实发起一次 `ping` 探测本机 IPC 是否在线响应，供桌面宿主设置页准确判断 `ipc_online`，避免崩溃残留 endpoint 文件误报。
 pub async fn probe_ipc_alive(paths: &AppPaths) -> bool {
     probe_desktop_ipc(paths).await.is_some()
+}
+
+/// 探测独立守护进程（`seevon daemon serve`）是否在线，若在线返回其宿主 PID 与元数据。
+#[cfg(feature = "intelligence")]
+pub async fn probe_daemon_ipc(paths: &AppPaths) -> Option<IpcEndpointMeta> {
+    let meta_bytes = std::fs::read(paths.daemon_meta_file()).ok()?;
+    let meta: IpcEndpointMeta = serde_json::from_slice(&meta_bytes).ok()?;
+    match try_call_daemon_ipc_detailed(paths, &CallerInfo::cli(true), "ping", &json!({})).await {
+        IpcCallOutcome::Completed(Ok(val)) => {
+            let live_pid = val.get("pid").and_then(Value::as_u64).map(|p| p as u32)?;
+            Some(IpcEndpointMeta { pid: live_pid, ..meta })
+        }
+        _ => None,
+    }
+}
+
+/// 订阅指定 IPC 端点（守护进程或桌面宿主）的 `task_events_subscribe` NDJSON 实时事件流（支持 `after_seq` 游标续传）。
+#[cfg(feature = "intelligence")]
+pub async fn subscribe_endpoint_events<F>(
+    endpoint_file: &Path,
+    caller: &CallerInfo,
+    task_id: Option<&str>,
+    after_seq: u64,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+    mut on_event: F,
+) -> Result<u64>
+where
+    F: FnMut(seevon_domain::TaskEventEnvelope) -> bool,
+{
+    let meta_bytes = std::fs::read(endpoint_file)
+        .map_err(|_| Error::Other("本地流式 IPC 端点未在线".into()))?;
+    let meta: IpcEndpointMeta = serde_json::from_slice(&meta_bytes)?;
+    let wire_req = WireRequest {
+        token: meta.token,
+        caller: caller.clone(),
+        method: "task_events_subscribe".into(),
+        params: json!({
+            "taskId": task_id,
+            "afterSeq": after_seq,
+        }),
+    };
+    let mut payload = serde_json::to_vec(&wire_req)?;
+    payload.push(b'\n');
+
+    #[cfg(unix)]
+    if meta.transport == "unix" {
+        let stream = tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::UnixStream::connect(&meta.address))
+            .await
+            .map_err(|_| Error::Other("连接本地 IPC 超时".into()))??;
+        let (r, w) = stream.into_split();
+        return consume_event_stream(r, w, &payload, after_seq, &mut stop_rx, &mut on_event).await;
+    }
+
+    let stream = tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&meta.address))
+        .await
+        .map_err(|_| Error::Other("连接本地 IPC 超时".into()))??;
+    let (r, w) = stream.into_split();
+    consume_event_stream(r, w, &payload, after_seq, &mut stop_rx, &mut on_event).await
+}
+
+#[cfg(feature = "intelligence")]
+async fn consume_event_stream<R, W, F>(
+    reader: R,
+    mut writer: W,
+    payload: &[u8],
+    mut last_seq: u64,
+    stop_rx: &mut tokio::sync::watch::Receiver<bool>,
+    on_event: &mut F,
+) -> Result<u64>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: FnMut(seevon_domain::TaskEventEnvelope) -> bool,
+{
+    writer.write_all(payload).await?;
+    writer.flush().await?;
+
+    let mut lines = BufReader::new(reader);
+    let mut line_buf = Vec::new();
+    let ack_line = tokio::time::timeout(
+        IPC_HANDSHAKE_TIMEOUT,
+        read_bounded_ipc_line(&mut lines, &mut line_buf, MAX_IPC_LINE_BYTES),
+    )
+    .await
+    .map_err(|_| Error::Other("流式订阅握手超时".into()))??;
+    let Some(false) = ack_line else {
+        return Err(Error::Other("流式订阅握手响应异常".into()));
+    };
+    let ack: WireResponse = serde_json::from_slice(&line_buf)?;
+    if !ack.ok {
+        return Err(ack
+            .error
+            .map(RpcErrorPayload::into_error)
+            .unwrap_or_else(|| Error::Other("流式订阅被拒绝".into())));
+    }
+
+    loop {
+        if *stop_rx.borrow() {
+            return Ok(last_seq);
+        }
+        tokio::select! {
+            _ = stop_rx.changed() => {
+                if *stop_rx.borrow() {
+                    return Ok(last_seq);
+                }
+            }
+            next = read_bounded_ipc_line(&mut lines, &mut line_buf, MAX_IPC_LINE_BYTES) => {
+                match next? {
+                    None => return Ok(last_seq),
+                    Some(true) => continue,
+                    Some(false) => {
+                        if let Ok(env) = serde_json::from_slice::<seevon_domain::TaskEventEnvelope>(&line_buf) {
+                            last_seq = last_seq.max(env.seq);
+                            if !on_event(env) {
+                                return Ok(last_seq);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 pub const SESSION_EVENT: &str = "web-session";
 pub const ATTENTION_EVENT: &str = "attention-changed";
 pub const TASKS_EVENT: &str = "tasks-changed";
+pub const TASK_STREAM_EVENT: &str = "task-event-stream";
 pub const WORKSPACE_SYNCED_EVENT: &str = "workspace-synced";
 pub const JIRA_INDEX_EVENT: &str = "jira-index-changed";
 pub const WIKI_INDEX_EVENT: &str = "wiki-index-changed";
@@ -129,6 +130,12 @@ pub struct AppContext {
     pub(crate) wiki_wake: Notify,
     pub(crate) gl_project_names: Mutex<HashMap<u64, String>>,
     pub(crate) wiki_edit_tokens: Mutex<HashMap<String, CachedWikiEdit>>,
+    #[cfg(feature = "intelligence")]
+    task_event_bus: tokio::sync::broadcast::Sender<seevon_domain::TaskEventEnvelope>,
+    #[cfg(feature = "intelligence")]
+    intelligence: std::sync::OnceLock<Arc<crate::intelligence::IntelligenceRuntime>>,
+    #[cfg(feature = "intelligence")]
+    daemon_host: std::sync::atomic::AtomicBool,
 }
 
 impl AppContext {
@@ -144,6 +151,8 @@ impl AppContext {
         }
         let http = http::build_client(config.proxy.as_deref())?;
         let transfer_http = http::build_transfer_client(config.proxy.as_deref())?;
+        #[cfg(feature = "intelligence")]
+        let (task_event_bus, _) = tokio::sync::broadcast::channel(1024);
         Ok(Arc::new(Self {
             cache: Cache::new(paths.cache_dir.clone()),
             workspace: Arc::new(Workspace::open(&paths.workspace_db())?),
@@ -163,6 +172,12 @@ impl AppContext {
             wiki_wake: Notify::new(),
             gl_project_names: Mutex::new(HashMap::new()),
             wiki_edit_tokens: Mutex::new(HashMap::new()),
+            #[cfg(feature = "intelligence")]
+            task_event_bus,
+            #[cfg(feature = "intelligence")]
+            intelligence: std::sync::OnceLock::new(),
+            #[cfg(feature = "intelligence")]
+            daemon_host: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
@@ -181,6 +196,47 @@ impl AppContext {
 
     pub fn emit_empty(&self, event: &str) {
         self.events.emit(event, Value::Null);
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn mark_as_daemon_host(&self) {
+        self.daemon_host.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn is_daemon_host(&self) -> bool {
+        self.daemon_host.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn subscribe_task_events(&self) -> tokio::sync::broadcast::Receiver<seevon_domain::TaskEventEnvelope> {
+        self.task_event_bus.subscribe()
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn publish_task_events(&self, envelopes: &[seevon_domain::TaskEventEnvelope]) {
+        if envelopes.is_empty() {
+            return;
+        }
+        let mut has_lifecycle_change = false;
+        for env in envelopes {
+            if env.event_type != "agent.delta" {
+                has_lifecycle_change = true;
+            }
+            let _ = self.task_event_bus.send(env.clone());
+            self.emit(TASK_STREAM_EVENT, env);
+        }
+        if has_lifecycle_change {
+            self.emit(TASKS_EVENT, &envelopes[0].task_id);
+            self.emit_empty(ATTENTION_EVENT);
+        }
+    }
+
+    #[cfg(feature = "intelligence")]
+    pub fn intelligence(self: &Arc<Self>) -> Arc<crate::intelligence::IntelligenceRuntime> {
+        self.intelligence
+            .get_or_init(|| crate::intelligence::IntelligenceRuntime::new(Arc::downgrade(self)))
+            .clone()
     }
 
     pub async fn jira_wake_notified(&self) {
@@ -352,6 +408,22 @@ impl AppContext {
     pub fn delete_secret(&self, service: Service, kind: Secret) -> Result<()> {
         self.update_secrets(|s| s.remove(&secrets::key(service, kind)).is_some())
             .map(|_| ())
+    }
+
+    pub fn agent_secret(&self, profile_id: &str) -> Result<Option<String>> {
+        self.store.get_agent_secret(profile_id)
+    }
+
+    pub fn has_agent_secret(&self, profile_id: &str) -> Result<bool> {
+        self.store.has_agent_secret(profile_id)
+    }
+
+    pub fn set_agent_secret(&self, profile_id: &str, secret: &str) -> Result<()> {
+        self.store.set_agent_secret(profile_id, secret)
+    }
+
+    pub fn delete_agent_secret(&self, profile_id: &str) -> Result<()> {
+        self.store.delete_agent_secret(profile_id)
     }
 
     pub fn replace_web_session(&self, service: Service, previous: &str, next: Option<&str>) -> Result<()> {

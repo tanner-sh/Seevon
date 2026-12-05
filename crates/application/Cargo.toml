@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 default = ["intelligence"]
-intelligence = []
+intelligence = ["dep:seevon-agent-gateway", "dep:seevon-execution"]
 
 [dependencies]
 base64.workspace = true
@@ -14,16 +14,19 @@ chrono.workspace = true
 dirs.workspace = true
 mime_guess.workspace = true
 reqwest.workspace = true
+seevon-agent-gateway = { workspace = true, optional = true }
 seevon-confluence.workspace = true
 seevon-core.workspace = true
 seevon-document.workspace = true
 seevon-domain.workspace = true
+seevon-execution = { workspace = true, optional = true }
 seevon-gitlab.workspace = true
 seevon-jira.workspace = true
 seevon-preview.workspace = true
 seevon-workspace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 url.workspace = true
 uuid.workspace = true

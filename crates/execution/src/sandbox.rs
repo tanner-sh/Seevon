@@ -74,6 +74,7 @@ impl SandboxPolicy {
             self.app_paths.ipc_endpoint_file(),
             self.app_paths.ipc_socket_path(),
             self.app_paths.daemon_meta_file(),
+            self.app_paths.daemon_socket_path(),
             self.app_paths.config_file(),
             self.app_paths.dev_credentials_file(),
             self.app_paths.config_dir.join("credentials.json"),

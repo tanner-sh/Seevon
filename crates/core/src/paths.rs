@@ -125,6 +125,27 @@ impl AppPaths {
         self.cache_dir.join("daemon.json")
     }
 
+    /// 本地守护进程 Unix Domain Socket 路径（`<cache_dir>/run/daemon.sock`，与桌面端 `seevon.sock` 物理分离共存）。
+    pub fn daemon_socket_path(&self) -> PathBuf {
+        let preferred = self.cache_dir.join("run").join("daemon.sock");
+        if preferred.as_os_str().len() <= 96 {
+            return preferred;
+        }
+        let mut hasher = DefaultHasher::new();
+        self.data_dir.hash(&mut hasher);
+        let hash = hasher.finish();
+        let user_tag = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "user".into())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(16)
+            .collect::<String>();
+        Path::new("/tmp")
+            .join(format!("seevon-{user_tag}"))
+            .join(format!("d-{hash:012x}.sock"))
+    }
+
     /// 本地 IPC 元数据文件（包含鉴权 Token、协议端点与宿主 PID，权限 0600）。
     pub fn ipc_endpoint_file(&self) -> PathBuf {
         self.cache_dir.join("ipc-endpoint.json")

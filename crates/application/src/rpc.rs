@@ -12,11 +12,16 @@ use std::sync::Arc;
 use seevon_confluence::browse::CqlQuery;
 use seevon_confluence::index::WikiQuery;
 use seevon_core::config::{JiraToolsConfig, WikiToolsConfig};
+#[cfg(feature = "intelligence")]
+use seevon_core::IntelligenceConfig;
 use seevon_core::{Error, McpAccessConfig, Result, Service};
 #[cfg(feature = "intelligence")]
 use seevon_domain::{
-    TaskStatus, builtin_workflow_templates, default_provider_policies,
+    InteractionMode, LineAnnotation, PermissionMode, TaskStatus, builtin_workflow_templates,
+    default_provider_policies,
 };
+#[cfg(feature = "intelligence")]
+use seevon_execution::DiffScopeKind;
 use seevon_gitlab::{MergeOptions, MrQuery, MrScope, MrUpdate, NewMergeRequest, NotePosition};
 use seevon_jira::CommentVisibility;
 use seevon_jira::WorklogInput;
@@ -1365,7 +1370,7 @@ async fn dispatch_inner(
             out(code_refs::code_related_issues(ctx, target).await?)
         }
 
-        // ==================== 智能空间基线（Task / Workflow / Policy / Profile / Artifact / Link） ====================
+        // ==================== 智能空间（Task / Workbench / Steer / Checkpoint / Validator / Deliverable / Daemon） ====================
         #[cfg(feature = "intelligence")]
         "task_list" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
@@ -1378,13 +1383,41 @@ async fn dispatch_inner(
             out(ctx.run_ws(move |ws| ws.get_task(&id)).await?)
         }
         #[cfg(feature = "intelligence")]
+        "task_workbench" => {
+            guard(RiskLevel::ReadOnly, "tasks", "")?;
+            let id = req_str(&params, "id")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_workbench", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().workbench_view(&id).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_events" => {
+            guard(RiskLevel::ReadOnly, "tasks", "")?;
+            let task_id = opt_str(&params, "taskId");
+            let after_seq = opt_u64(&params, "afterSeq").unwrap_or(0);
+            let limit = opt_u64(&params, "limit").unwrap_or(500) as usize;
+            out(ctx.run_ws(move |ws| ws.list_task_events(task_id.as_deref(), after_seq, limit)).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_diff" => {
+            guard(RiskLevel::ReadOnly, "tasks", "")?;
+            let id = req_str(&params, "id")?;
+            let scope: DiffScopeKind = match params.get("scope").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())?,
+                None => DiffScopeKind::Branch,
+            };
+            let turn_seq = opt_u64(&params, "turnSeq").map(|v| v as u32);
+            out(ctx.intelligence().task_diff(&id, scope, turn_seq).await?)
+        }
+        #[cfg(feature = "intelligence")]
         "task_create" => {
             let input: CreateTaskInput = parse_field(&params, "input")?;
             guard(RiskLevel::WorkspaceWrite, "task:new", &input.spec.objective)?;
-            let task = ctx.run_ws(move |ws| ws.create_task(input)).await?;
-            ctx.emit(TASKS_EVENT, &task.id);
-            ctx.emit_empty(ATTENTION_EVENT);
-            out(task)
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_create", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().create_task(input).await?)
         }
         #[cfg(feature = "intelligence")]
         "task_update_draft" => {
@@ -1392,12 +1425,20 @@ async fn dispatch_inner(
             let input: CreateTaskInput = parse_field(&params, "input")?;
             let expected_revision = req_u64(&params, "expectedRevision")? as u32;
             guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "更新自主任务草稿")?;
-            let task = ctx
-                .run_ws(move |ws| ws.update_task_draft(&id, input, expected_revision))
-                .await?;
-            ctx.emit(TASKS_EVENT, &task.id);
-            ctx.emit_empty(ATTENTION_EVENT);
-            out(task)
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_update_draft", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().update_draft(&id, input, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_submit" => {
+            let id = req_str(&params, "id")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "提交自主任务开始编排")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_submit", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().submit_task(&id, expected_revision).await?)
         }
         #[cfg(feature = "intelligence")]
         "task_transition_status" => {
@@ -1405,40 +1446,231 @@ async fn dispatch_inner(
             let status: TaskStatus = parse_field(&params, "status")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("任务状态 -> {}", status.as_str()))?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_transition_status", &params).await {
+                return res;
+            }
+            let id_for_ws = id.clone();
             let task = ctx
-                .run_ws(move |ws| ws.transition_task_status(&id, status, expected_revision))
+                .run_ws(move |ws| ws.transition_task_status(&id_for_ws, status, expected_revision))
                 .await?;
             ctx.emit(TASKS_EVENT, &task.id);
             ctx.emit_empty(ATTENTION_EVENT);
+            if task.status == TaskStatus::Queued {
+                ctx.intelligence().spawn_task_execution(task.id.clone()).await;
+            }
             out(task)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_steer" => {
+            let id = req_str(&params, "id")?;
+            let message = opt_str(&params, "message").unwrap_or_default();
+            let line_annotations: Vec<LineAnnotation> = match params.get("lineAnnotations").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())?,
+                None => Vec::new(),
+            };
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "向任务注入实时引导指令或代码行批注")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_steer", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().steer_task(&id, message, line_annotations).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_queue_input" => {
+            let id = req_str(&params, "id")?;
+            let message = opt_str(&params, "message").unwrap_or_default();
+            let line_annotations: Vec<LineAnnotation> = match params.get("lineAnnotations").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())?,
+                None => Vec::new(),
+            };
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "追加持久化排队追问")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_queue_input", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().queue_followup(&id, message, line_annotations).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_queue_update" => {
+            let id = req_str(&params, "id")?;
+            let followup_id = req_str(&params, "followupId")?;
+            let message = req_str(&params, "message")?;
+            let line_annotations: Vec<LineAnnotation> = match params.get("lineAnnotations").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())?,
+                None => Vec::new(),
+            };
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "编辑排队追问")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_queue_update", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().update_queued_followup(&id, followup_id, message, line_annotations).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_queue_remove" => {
+            let id = req_str(&params, "id")?;
+            let followup_id = req_str(&params, "followupId")?;
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "移除排队追问")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_queue_remove", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().remove_queued_followup(&id, followup_id).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_interrupt" => {
+            let id = req_str(&params, "id")?;
+            let reason = opt_str(&params, "reason");
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "中断当前执行轮次")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_interrupt", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().interrupt_task(&id, reason).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_revert_checkpoint" => {
+            let id = req_str(&params, "id")?;
+            let turn_seq = req_u64(&params, "turnSeq")? as u32;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("回退工作区至 Turn #{turn_seq}"))?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_revert_checkpoint", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().revert_checkpoint(&id, turn_seq, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_switch_modes" => {
+            let id = req_str(&params, "id")?;
+            let interaction_mode: InteractionMode = parse_field(&params, "interactionMode")?;
+            let permission_mode: PermissionMode = parse_field(&params, "permissionMode")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "切换任务交互与权限模式")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_switch_modes", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().switch_modes(&id, interaction_mode, permission_mode, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_switch_profile" => {
+            let id = req_str(&params, "id")?;
+            let profile_id = req_str(&params, "profileId")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("热切换任务 Profile -> {profile_id}"))?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_switch_profile", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().switch_profile(&id, profile_id, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_provide_input" => {
+            let id = req_str(&params, "id")?;
+            let answers: std::collections::HashMap<String, String> = parse_field(&params, "answers")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "提交任务澄清问题回答")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_provide_input", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().provide_input(&id, answers, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_decide_approval" => {
+            let id = req_str(&params, "id")?;
+            let approval_id = req_str(&params, "approvalId")?;
+            let subject_version = opt_u64(&params, "subjectVersion").map(|v| v as u32);
+            let approved = params
+                .get("approved")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| Error::Other("缺少布尔参数 approved".into()))?;
+            let note = opt_str(&params, "note");
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("审批决策 {approval_id}={approved}"))?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_decide_approval", &params).await {
+                return res;
+            }
+            out(ctx
+                .intelligence()
+                .decide_approval(caller, &id, approval_id, subject_version, approved, note, expected_revision)
+                .await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_pause" => {
+            let id = req_str(&params, "id")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "暂停自主任务")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_pause", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().pause_task(&id, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_resume" => {
+            let id = req_str(&params, "id")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "恢复自主任务")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_resume", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().resume_task(&id, expected_revision).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_retry" => {
+            let id = req_str(&params, "id")?;
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "重试自主任务")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_retry", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().retry_task(&id, expected_revision).await?)
         }
         #[cfg(feature = "intelligence")]
         "task_cancel" => {
             let id = req_str(&params, "id")?;
-            let expected_revision = match opt_u64(&params, "expectedRevision") {
-                Some(rev) => rev as u32,
-                None => {
-                    let lookup = id.clone();
-                    ctx.run_ws(move |ws| ws.get_task(&lookup))
-                        .await?
-                        .ok_or_else(|| Error::Other("自主任务不存在".into()))?
-                        .revision
-                }
-            };
+            let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "取消自主任务")?;
-            let task = ctx.run_ws(move |ws| ws.cancel_task(&id, expected_revision)).await?;
-            ctx.emit(TASKS_EVENT, &task.id);
-            ctx.emit_empty(ATTENTION_EVENT);
-            out(task)
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_cancel", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().cancel_task(&id, expected_revision).await?)
         }
         #[cfg(feature = "intelligence")]
         "task_delete" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "删除自主任务")?;
-            ctx.run_ws(move |ws| ws.delete_task(&id)).await?;
-            ctx.emit_empty(TASKS_EVENT);
-            ctx.emit_empty(ATTENTION_EVENT);
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "删除自主任务与隔离工作区")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_delete", &params).await {
+                return res;
+            }
+            ctx.intelligence().delete_task(&id).await?;
             out(Value::Null)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_run_validation" => {
+            let id = req_str(&params, "id")?;
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "执行 D-10 非 Agent 独立验收")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_run_validation", &params).await {
+                return res;
+            }
+            out(ctx.intelligence().run_validation(&id).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_land_deliverables" => {
+            let id = req_str(&params, "id")?;
+            let input: crate::intelligence::LandDeliverablesInput = match params.get("input").filter(|v| !v.is_null()) {
+                Some(v) => serde_json::from_value(v.clone())?,
+                None => Default::default(),
+            };
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "幂等落地已验证交付产物")?;
+            out(ctx.intelligence().land_task_deliverables(caller, &id, input).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "task_apply_patch" => {
+            let id = req_str(&params, "id")?;
+            let target_repo = opt_str(&params, "targetRepoPath");
+            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "应用已验证代码补丁至本地仓库")?;
+            let applied = ctx.intelligence().apply_task_patch(&id, target_repo.as_deref()).await?;
+            out(json!({ "appliedTarget": applied }))
+        }
+        #[cfg(feature = "intelligence")]
+        "task_open_terminal" => {
+            let id = req_str(&params, "id")?;
+            guard(RiskLevel::PrivilegedAdmin, &format!("task:{id}"), "在终端中打开隔离工作区人工接管")?;
+            let path = ctx.intelligence().open_task_terminal(&id).await?;
+            out(json!({ "workspacePath": path }))
         }
         #[cfg(feature = "intelligence")]
         "workflow_templates" => {
@@ -1451,21 +1683,32 @@ async fn dispatch_inner(
             out(default_provider_policies())
         }
         #[cfg(feature = "intelligence")]
+        "agent_providers_discover" => {
+            guard(RiskLevel::ReadOnly, "profiles", "")?;
+            out(ctx.intelligence().discover_providers().await?)
+        }
+        #[cfg(feature = "intelligence")]
         "agent_profiles" => {
             guard(RiskLevel::ReadOnly, "profiles", "")?;
-            out(ctx.run_ws(|ws| ws.list_agent_profiles()).await?)
+            out(ctx.intelligence().list_profiles().await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "agent_profile_probe" => {
+            guard(RiskLevel::ReadOnly, "profiles", "")?;
+            let id = req_str(&params, "id")?;
+            out(ctx.intelligence().probe_profile(&id).await?)
         }
         #[cfg(feature = "intelligence")]
         "agent_profile_save" => {
             let input: SaveAgentProfileInput = parse_field(&params, "input")?;
             guard(RiskLevel::PrivilegedAdmin, "profiles", &format!("保存 Agent Profile {}", input.name))?;
-            out(ctx.run_ws(move |ws| ws.save_agent_profile(input)).await?)
+            out(ctx.intelligence().save_profile(input).await?)
         }
         #[cfg(feature = "intelligence")]
         "agent_profile_delete" => {
             let id = req_str(&params, "id")?;
             guard(RiskLevel::PrivilegedAdmin, &format!("profile:{id}"), "删除 Agent Profile")?;
-            ctx.run_ws(move |ws| ws.delete_agent_profile(&id)).await?;
+            ctx.intelligence().delete_profile(&id).await?;
             out(Value::Null)
         }
         #[cfg(feature = "intelligence")]
@@ -1479,6 +1722,49 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "artifacts", "")?;
             let task_id = opt_str(&params, "taskId");
             out(ctx.run_ws(move |ws| ws.list_artifacts(task_id.as_deref())).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "artifact_get" => {
+            guard(RiskLevel::ReadOnly, "artifacts", "")?;
+            let id = req_str(&params, "id")?;
+            out(ctx.run_ws(move |ws| ws.get_artifact(&id)).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "intelligence_get_settings" => {
+            guard(RiskLevel::ReadOnly, "settings", "")?;
+            out(ctx.intelligence().get_settings().await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "intelligence_save_settings" => {
+            let config: IntelligenceConfig = parse_field(&params, "config")?;
+            guard(RiskLevel::PrivilegedAdmin, "settings:intelligence", "更新智能工作空间与守护进程设置")?;
+            out(ctx.intelligence().save_settings(config).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "daemon_status" => {
+            guard(RiskLevel::ReadOnly, "daemon", "")?;
+            out(crate::intelligence::daemon_status(ctx).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "daemon_active_count" => {
+            guard(RiskLevel::ReadOnly, "daemon", "")?;
+            out(json!({ "activeTasks": ctx.intelligence().active_session_count().await }))
+        }
+        #[cfg(feature = "intelligence")]
+        "daemon_start" => {
+            guard(RiskLevel::PrivilegedAdmin, "daemon", "启动后台守护进程")?;
+            out(crate::intelligence::ensure_daemon_started(ctx, None).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "daemon_stop" => {
+            guard(RiskLevel::PrivilegedAdmin, "daemon", "停止后台守护进程")?;
+            out(crate::intelligence::request_daemon_stop(ctx).await?)
+        }
+        #[cfg(feature = "intelligence")]
+        "daemon_shutdown_internal" => {
+            guard(RiskLevel::PrivilegedAdmin, "daemon", "内部关闭守护进程循环")?;
+            ctx.intelligence().trigger_daemon_shutdown();
+            out(json!({ "stopping": true }))
         }
         "object_links_for" => {
             guard(RiskLevel::ReadOnly, "links", "")?;
@@ -1648,21 +1934,39 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     // 问题 ↔ 代码关联
     "issue_code_refs",
     "code_related_issues",
-    // 智能空间基线
+    // 智能空间基线与只读视图
     #[cfg(feature = "intelligence")]
     "task_list",
     #[cfg(feature = "intelligence")]
     "task_get",
     #[cfg(feature = "intelligence")]
+    "task_workbench",
+    #[cfg(feature = "intelligence")]
+    "task_events",
+    #[cfg(feature = "intelligence")]
+    "task_diff",
+    #[cfg(feature = "intelligence")]
     "workflow_templates",
     #[cfg(feature = "intelligence")]
     "provider_policies",
     #[cfg(feature = "intelligence")]
+    "agent_providers_discover",
+    #[cfg(feature = "intelligence")]
     "agent_profiles",
+    #[cfg(feature = "intelligence")]
+    "agent_profile_probe",
     #[cfg(feature = "intelligence")]
     "task_approvals",
     #[cfg(feature = "intelligence")]
     "artifact_list",
+    #[cfg(feature = "intelligence")]
+    "artifact_get",
+    #[cfg(feature = "intelligence")]
+    "intelligence_get_settings",
+    #[cfg(feature = "intelligence")]
+    "daemon_status",
+    #[cfg(feature = "intelligence")]
+    "daemon_active_count",
     "object_links_for",
     // 本地预览
     "preview_local_file",
@@ -1914,18 +2218,49 @@ mod tests {
             for gated in [
                 "task_list",
                 "task_get",
+                "task_workbench",
+                "task_events",
+                "task_diff",
                 "task_create",
                 "task_update_draft",
+                "task_submit",
                 "task_transition_status",
+                "task_steer",
+                "task_queue_input",
+                "task_queue_update",
+                "task_queue_remove",
+                "task_interrupt",
+                "task_revert_checkpoint",
+                "task_switch_modes",
+                "task_switch_profile",
+                "task_provide_input",
+                "task_decide_approval",
+                "task_pause",
+                "task_resume",
+                "task_retry",
                 "task_cancel",
                 "task_delete",
+                "task_run_validation",
+                "task_land_deliverables",
+                "task_apply_patch",
+                "task_open_terminal",
                 "workflow_templates",
                 "provider_policies",
+                "agent_providers_discover",
                 "agent_profiles",
+                "agent_profile_probe",
                 "agent_profile_save",
                 "agent_profile_delete",
                 "task_approvals",
                 "artifact_list",
+                "artifact_get",
+                "intelligence_get_settings",
+                "intelligence_save_settings",
+                "daemon_status",
+                "daemon_active_count",
+                "daemon_start",
+                "daemon_stop",
+                "daemon_shutdown_internal",
             ] {
                 assert!(!is_read_only_method(gated));
                 let err = dispatch(&ctx, &CallerInfo::cli(false), gated, json!({}))

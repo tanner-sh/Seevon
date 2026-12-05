@@ -6,6 +6,8 @@ pub mod attention;
 pub mod code_refs;
 pub mod context;
 pub mod gitlab_ops;
+#[cfg(feature = "intelligence")]
+pub mod intelligence;
 pub mod ipc;
 pub mod jira_ops;
 pub mod policy;
@@ -19,8 +21,9 @@ pub mod workspace_ops;
 
 pub use context::{
     ACTIVITY_CHANGED_EVENT, ATTENTION_EVENT, AppContext, EventSink, JIRA_INDEX_EVENT,
-    JIRA_ISSUE_CHANGED_EVENT, NoopEventSink, SESSION_EVENT, SETTINGS_CHANGED_EVENT, TASKS_EVENT,
-    TRANSFER_PROGRESS_EVENT, WIKI_INDEX_EVENT, WIKI_PAGE_CHANGED_EVENT, WORKSPACE_SYNCED_EVENT,
+    JIRA_ISSUE_CHANGED_EVENT, NoopEventSink, SESSION_EVENT, SETTINGS_CHANGED_EVENT,
+    TASK_STREAM_EVENT, TASKS_EVENT, TRANSFER_PROGRESS_EVENT, WIKI_INDEX_EVENT,
+    WIKI_PAGE_CHANGED_EVENT, WORKSPACE_SYNCED_EVENT,
 };
 pub use ipc::{
     ExecutionMode, HybridBackend, IpcServerHandle, probe_desktop_ipc, probe_ipc_alive,
