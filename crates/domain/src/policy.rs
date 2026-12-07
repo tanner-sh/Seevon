@@ -167,10 +167,10 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
     vec![
         ProviderCompliancePolicy {
             provider: ProviderType::CodexCli,
-            policy_version: 1,
+            policy_version: 2,
             terms_url: "https://developers.openai.com/codex/".into(),
             review_status: "verified_official_api_conditional".into(),
-            reviewed_on: "2026-12-01".into(),
+            reviewed_on: "2026-12-07".into(),
             expires_at: None,
             scopes: vec![
                 ComplianceScope {
@@ -185,8 +185,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "个人订阅账号默认不开放后台自动编排，需逐场景核查条款".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的原版会话，按该账户适用套餐执行（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -196,10 +196,10 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
         },
         ProviderCompliancePolicy {
             provider: ProviderType::ClaudeCode,
-            policy_version: 1,
+            policy_version: 2,
             terms_url: "https://code.claude.com/docs/".into(),
             review_status: "verified_official_api_conditional".into(),
-            reviewed_on: "2026-12-01".into(),
+            reviewed_on: "2026-12-07".into(),
             expires_at: None,
             scopes: vec![
                 ComplianceScope {
@@ -214,8 +214,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "个人订阅账号默认不开放后台自动编排".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的原版会话，按该账户适用套餐执行（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -243,8 +243,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "未经明确授权的个人订阅 ACP 编排默认禁用".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的会话（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -272,8 +272,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "第三方个人订阅登录默认不开放后台自动编排".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的会话（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -301,8 +301,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "dsh 以 API Key 工作，不支持个人订阅登录自动编排".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的会话（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -330,8 +330,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "个人账号登录需按安装版本与条款核验，默认不开放后台自动编排".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的会话（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -388,8 +388,8 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
                 },
                 ComplianceScope {
                     auth_kind: AuthKind::ConsumerOauth,
-                    automated_orchestration: PolicyDecision::Deny,
-                    reason: "自定义适配器默认禁止使用个人订阅凭据自动编排".into(),
+                    automated_orchestration: PolicyDecision::Allow,
+                    reason: "允许在本机通过官方 CLI 调用用户已登录的会话（产品决策）".into(),
                 },
             ],
             allow_token_extraction: false,
@@ -427,18 +427,11 @@ mod tests {
         assert_eq!(ag.evaluate(AuthKind::OfficialApiKey, 1_000).0, PolicyDecision::Conditional);
         assert_eq!(ag.evaluate(AuthKind::EnterpriseCredentials, 1_000).0, PolicyDecision::Conditional);
 
-        // 其他 Provider 的个人订阅仍保持默认拒绝
-        for variant in [
-            ProviderType::CodexCli,
-            ProviderType::ClaudeCode,
-            ProviderType::AcpGeneric,
-            ProviderType::OpenCode,
-            ProviderType::GeminiCli,
-            ProviderType::DeepseekHarness,
-            ProviderType::Custom,
-        ] {
+        // 产品决策：所有 Provider 的个人订阅（本机官方 CLI 调用）一律放行；未知认证仍默认拒绝
+        for variant in ProviderType::ALL {
             let p = policies.iter().find(|p| p.provider == variant).unwrap();
-            assert_eq!(p.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Deny);
+            assert_eq!(p.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Allow);
+            assert_eq!(p.evaluate(AuthKind::Unknown, 1_000).0, PolicyDecision::Deny);
         }
     }
 
@@ -453,6 +446,7 @@ mod tests {
     fn enforces_all_four_compliance_checkpoints() {
         let policies = default_provider_policies();
         let codex = policies.iter().find(|p| p.provider == ProviderType::CodexCli).unwrap();
+        let gemini = policies.iter().find(|p| p.provider == ProviderType::GeminiCli).unwrap();
         let ag = policies.iter().find(|p| p.provider == ProviderType::Antigravity).unwrap();
         for cp in [
             ComplianceCheckpoint::SessionOpen,
@@ -460,9 +454,12 @@ mod tests {
             ComplianceCheckpoint::ProviderSwitch,
             ComplianceCheckpoint::NodeSchedule,
         ] {
-            let blocked_oauth = codex.evaluate_checkpoint(cp, AuthKind::ConsumerOauth, true, 1_000);
+            let blocked_oauth = gemini.evaluate_checkpoint(cp, AuthKind::Unknown, true, 1_000);
             assert!(!blocked_oauth.allowed);
             assert_eq!(blocked_oauth.decision, PolicyDecision::Deny);
+
+            let allowed_codex_oauth = codex.evaluate_checkpoint(cp, AuthKind::ConsumerOauth, false, 1_000);
+            assert!(allowed_codex_oauth.allowed);
 
             let allowed_api = codex.evaluate_checkpoint(cp, AuthKind::OfficialApiKey, true, 1_000);
             assert!(allowed_api.allowed);

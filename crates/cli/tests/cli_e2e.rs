@@ -517,7 +517,7 @@ fn cli_daemon_lifecycle_and_task_workbench_commands_work_end_to_end() {
             .stdout,
     )
     .unwrap();
-    assert_eq!(providers.as_array().unwrap().len(), 5);
+    assert_eq!(providers.as_array().unwrap().len(), 6);
 
     // 3. 优雅停止后台守护进程并确认下线
     let stopped: Value = serde_json::from_slice(

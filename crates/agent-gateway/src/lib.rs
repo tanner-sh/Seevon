@@ -515,7 +515,7 @@ while True:
     }
 
     #[tokio::test]
-    async fn sec01_blocks_unauthenticated_or_disallowed_consumer_oauth_at_all_checkpoints() {
+    async fn sec01_allows_codex_consumer_oauth_via_official_cli_at_all_checkpoints() {
         let tmp = tempfile::tempdir().unwrap();
         let mock_unauth_codex = make_executable_python_script(
             tmp.path(),
@@ -544,17 +544,17 @@ elif "--version" in sys.argv:
         };
         let policies = default_provider_policies();
 
-        // 无 BYOK Key 且 CLI 为个人订阅登录时，Codex 默认策略必须在四个检查点全部拒绝自动编排
+        // 无 BYOK Key 且 CLI 为个人订阅登录时，按产品决策（policy v2）在四个检查点全部放行官方 CLI 调用
         for cp in [
             ComplianceCheckpoint::SessionOpen,
             ComplianceCheckpoint::SessionResume,
             ComplianceCheckpoint::ProviderSwitch,
             ComplianceCheckpoint::NodeSchedule,
         ] {
-            let err = enforce_compliance_checkpoint(&profile, cp, &policies, false)
+            let (_bin, _caps, rep) = enforce_compliance_checkpoint(&profile, cp, &policies, false)
                 .await
-                .unwrap_err();
-            assert!(matches!(err, GatewayError::ComplianceDenied(_)));
+                .unwrap();
+            assert!(rep.allowed);
         }
 
         // 提供独立 BYOK API Key 后，四点合规门禁条件放行
