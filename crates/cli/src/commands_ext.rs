@@ -11,6 +11,7 @@ use seevon_mcp::{ALL_TOOLSETS, McpServerOptions, serve_stdio};
 use serde_json::{Value, json};
 
 use crate::commands_ws::read_body_input;
+use crate::commands_gitlab::{ManagementCommand, paginated};
 use crate::output::{print_doctor, print_json, s};
 
 fn parse_service(raw: &str) -> Result<Service> {
@@ -273,18 +274,26 @@ pub enum WikiIndexCmd {
 #[derive(Subcommand, Debug)]
 pub enum GitlabCmd {
     Me,
-    Projects { search: Option<String> },
+    Projects {
+        search: Option<String>,
+        #[command(flatten)]
+        pagination: GitlabPagination,
+    },
     Project { id_or_path: String },
     Branches {
         project_id: u64,
         #[arg(long)]
         search: Option<String>,
+        #[command(flatten)]
+        pagination: GitlabPagination,
     },
     Tree {
         project_id: u64,
         git_ref: String,
         #[arg(default_value = "")]
         path: String,
+        #[command(flatten)]
+        pagination: GitlabPagination,
     },
     File {
         project_id: u64,
@@ -298,6 +307,8 @@ pub enum GitlabCmd {
         path: Option<String>,
         #[arg(long, default_value_t = 1)]
         page: u64,
+        #[arg(long)]
+        per_page: Option<u32>,
     },
     Commit { project_id: u64, sha: String },
     Compare { project_id: u64, from: String, to: String },
@@ -308,11 +319,25 @@ pub enum GitlabCmd {
         git_ref: Option<String>,
         #[arg(short, long, default_value_t = 20)]
         limit: u64,
+        #[command(flatten)]
+        pagination: GitlabPagination,
     },
     /// 查询指定流水线下的全部 Job 状态
     Jobs {
         project: String,
         pipeline_id: u64,
+        #[command(flatten)]
+        pagination: GitlabPagination,
+    },
+    /// 查询 GitLab Issues、CI 日志、搜索、成员、Wiki、环境等对象。
+    Read {
+        #[command(subcommand)]
+        cmd: ManagementCommand<false>,
+    },
+    /// 执行 GitLab Issue、CI、分支、文件、标签、里程碑等写操作。
+    Write {
+        #[command(subcommand)]
+        cmd: ManagementCommand<true>,
     },
     Mr {
         #[command(subcommand)]
@@ -320,24 +345,51 @@ pub enum GitlabCmd {
     },
 }
 
+#[derive(clap::Args, Debug)]
+pub struct GitlabPagination {
+    /// 返回指定页及 nextPage 分页信息。
+    #[arg(long)]
+    page: Option<u32>,
+    #[arg(long)]
+    per_page: Option<u32>,
+}
+
+impl GitlabPagination {
+    fn requested(&self) -> bool {
+        self.page.is_some() || self.per_page.is_some()
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum MrCmd {
     /// 列出合并请求（reviewer / authored / assigned / all）
     List {
-        #[arg(long, default_value = "reviewer")]
-        scope: String,
+        /// 跨项目默认 reviewer，指定项目时默认 all。
+        #[arg(long, value_parser = ["reviewer", "authored", "assigned", "all", "created_by_me", "assigned_to_me"])]
+        scope: Option<String>,
         #[arg(long, default_value = "opened")]
         state: String,
         #[arg(long)]
         project: Option<String>,
         #[arg(long)]
         search: Option<String>,
+        #[arg(long)]
+        labels: Option<String>,
+        #[arg(long)]
+        milestone: Option<String>,
+        #[command(flatten)]
+        pagination: GitlabPagination,
     },
     Get { project: String, iid: u64 },
     /// 获取全链路审查上下文（详情 + 审批 + 讨论 + Diff + 关联 Jira）
     Context { project: String, iid: u64 },
     Diff { project: String, iid: u64 },
-    Discussions { project: String, iid: u64 },
+    Discussions {
+        project: String,
+        iid: u64,
+        #[command(flatten)]
+        pagination: GitlabPagination,
+    },
     Create {
         project: String,
         #[arg(long)]
@@ -358,6 +410,55 @@ pub enum MrCmd {
         iid: u64,
         #[arg(short, long)]
         body: String,
+        /// 行级评论坐标，使用 MR 的 diffRefs 和文件路径、行号。
+        #[arg(long, conflicts_with = "position_file")]
+        position: Option<String>,
+        #[arg(long)]
+        position_file: Option<String>,
+    },
+    Reply {
+        project: String,
+        iid: u64,
+        discussion: String,
+        #[arg(short, long)]
+        body: String,
+    },
+    Resolve {
+        project: String,
+        iid: u64,
+        discussion: String,
+        #[arg(long)]
+        undo: bool,
+    },
+    Update {
+        project: String,
+        iid: u64,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long, value_parser = ["close", "reopen"])]
+        state: Option<String>,
+        #[arg(long)]
+        labels: Option<String>,
+        #[arg(long = "reviewer-id", conflicts_with = "clear_reviewers")]
+        reviewer_ids: Option<Vec<u64>>,
+        #[arg(long)]
+        clear_reviewers: bool,
+        #[arg(long = "assignee-id", conflicts_with = "clear_assignees")]
+        assignee_ids: Option<Vec<u64>>,
+        #[arg(long)]
+        clear_assignees: bool,
+        #[arg(long)]
+        milestone_id: Option<u64>,
+    },
+    Rebase {
+        project: String,
+        iid: u64,
+        #[arg(long)]
+        skip_ci: bool,
     },
     Approve {
         project: String,
@@ -759,7 +860,12 @@ pub async fn run_wiki(b: &HybridBackend, c: &CallerInfo, cmd: WikiCmd, json_mode
 pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json_mode: bool) -> Result<()> {
     match cmd {
         GitlabCmd::Me => print_json(&b.call(c, "gl_me", json!({})).await?),
-        GitlabCmd::Projects { search } => print_json(&b.call(c, "gl_projects", json!({ "search": search })).await?),
+        GitlabCmd::Projects { search, pagination } => {
+            if pagination.requested() {
+                return paginated(b, c, "projects", json!({"search":search}), pagination.page, pagination.per_page).await;
+            }
+            print_json(&b.call(c, "gl_projects", json!({ "search": search })).await?);
+        }
         GitlabCmd::Project { id_or_path } => {
             let params = match id_or_path.parse::<u64>() {
                 Ok(id) => json!({ "id": id }),
@@ -767,16 +873,26 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
             };
             print_json(&b.call(c, "gl_project", params).await?);
         }
-        GitlabCmd::Branches { project_id, search } => {
+        GitlabCmd::Branches { project_id, search, pagination } => {
+            if pagination.requested() {
+                return paginated(b, c, "branches", json!({"project":project_id,"search":search}), pagination.page, pagination.per_page).await;
+            }
             print_json(&b.call(c, "gl_branches", json!({ "project": project_id, "search": search })).await?)
         }
-        GitlabCmd::Tree { project_id, git_ref, path } => {
+        GitlabCmd::Tree { project_id, git_ref, path, pagination } => {
+            if pagination.requested() {
+                return paginated(b, c, "tree", json!({"project":project_id,"ref":git_ref,"path":path}), pagination.page, pagination.per_page).await;
+            }
             print_json(&b.call(c, "gl_tree", json!({ "project": project_id, "gitRef": git_ref, "path": path })).await?)
         }
         GitlabCmd::File { project_id, git_ref, path } => {
             print_json(&b.call(c, "gl_file", json!({ "project": project_id, "gitRef": git_ref, "path": path })).await?)
         }
-        GitlabCmd::Commits { project_id, git_ref, path, page } => {
+        GitlabCmd::Commits { project_id, git_ref, path, page, per_page } => {
+            if per_page.is_some() {
+                let page = u32::try_from(page).map_err(|_| Error::Other("page 超出允许范围".into()))?;
+                return paginated(b, c, "commits", json!({"project":project_id,"ref_name":git_ref,"path":path}), Some(page), per_page).await;
+            }
             print_json(&b.call(c, "gl_commits", json!({ "project": project_id, "gitRef": git_ref, "path": path, "page": page })).await?)
         }
         GitlabCmd::Commit { project_id, sha } => {
@@ -785,7 +901,11 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
         GitlabCmd::Compare { project_id, from, to } => {
             print_json(&b.call(c, "gl_compare", json!({ "project": project_id, "from": from, "to": to })).await?)
         }
-        GitlabCmd::Pipelines { project, git_ref, limit } => {
+        GitlabCmd::Pipelines { project, git_ref, limit, pagination } => {
+            if pagination.requested() {
+                let per_page = pagination.per_page.or(Some(limit.clamp(1, 100) as u32));
+                return paginated(b, c, "pipelines", json!({"project":project,"ref":git_ref}), pagination.page, per_page).await;
+            }
             let pid = resolve_gitlab_project_id(b, c, &project).await?;
             print_json(
                 &b.call(
@@ -796,7 +916,10 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
                 .await?,
             );
         }
-        GitlabCmd::Jobs { project, pipeline_id } => {
+        GitlabCmd::Jobs { project, pipeline_id, pagination } => {
+            if pagination.requested() {
+                return paginated(b, c, "jobs", json!({"project":project,"pipeline_id":pipeline_id}), pagination.page, pagination.per_page).await;
+            }
             let pid = resolve_gitlab_project_id(b, c, &project).await?;
             print_json(
                 &b.call(
@@ -807,19 +930,29 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
                 .await?,
             );
         }
+        GitlabCmd::Read { cmd } => return cmd.run(b, c).await,
+        GitlabCmd::Write { cmd } => return cmd.run(b, c).await,
         GitlabCmd::Mr { cmd } => match cmd {
-            MrCmd::List { scope, state, project, search } => {
+            MrCmd::List { scope, state, project, search, labels, milestone, pagination } => {
+                if pagination.requested() || labels.is_some() || milestone.is_some() || (scope.is_some() && project.is_some()) {
+                    return paginated(b, c, "merge_requests", json!({"scope":scope,"state":state,"project":project,"search":search,"labels":labels,"milestone":milestone}), pagination.page, pagination.per_page).await;
+                }
                 let q = json!({ "state": state, "search": search });
                 if let Some(proj) = project {
                     print_json(&b.call(c, "gl_project_merge_requests", json!({ "project": proj, "query": q })).await?);
                 } else {
-                    print_json(&b.call(c, "gl_merge_requests", json!({ "scope": scope, "query": q })).await?);
+                    print_json(&b.call(c, "gl_merge_requests", json!({ "scope": scope.as_deref().unwrap_or("reviewer"), "query": q })).await?);
                 }
             }
             MrCmd::Get { project, iid } => print_json(&b.call(c, "gl_merge_request", json!({ "project": project, "iid": iid })).await?),
             MrCmd::Context { project, iid } => print_json(&b.call(c, "gl_mr_context", json!({ "project": project, "iid": iid })).await?),
             MrCmd::Diff { project, iid } => print_json(&b.call(c, "gl_mr_changes", json!({ "project": project, "iid": iid })).await?),
-            MrCmd::Discussions { project, iid } => print_json(&b.call(c, "gl_mr_discussions", json!({ "project": project, "iid": iid })).await?),
+            MrCmd::Discussions { project, iid, pagination } => {
+                if pagination.requested() {
+                    return paginated(b, c, "mr_discussions", json!({"project":project,"iid":iid}), pagination.page, pagination.per_page).await;
+                }
+                print_json(&b.call(c, "gl_mr_discussions", json!({ "project": project, "iid": iid })).await?);
+            }
             MrCmd::Create { project, source, target, title, description, squash, remove_source } => {
                 print_json(
                     &b.call(
@@ -840,8 +973,32 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
                     .await?,
                 );
             }
-            MrCmd::Note { project, iid, body } => {
-                print_json(&b.call(c, "gl_mr_add_note", json!({ "project": project, "iid": iid, "body": body })).await?);
+            MrCmd::Note { project, iid, body, position, position_file } => {
+                let position: Option<Value> = if position.is_some() || position_file.is_some() {
+                    let value: Value = serde_json::from_str(&read_body_input(position, position_file)?)?;
+                    if !value.is_object() {
+                        return Err(Error::Other("行级评论坐标必须是 JSON 对象".into()));
+                    }
+                    Some(value)
+                } else {
+                    None
+                };
+                print_json(&b.call(c, "gl_mr_add_note", json!({ "project": project, "iid": iid, "body": body, "position": position })).await?);
+            }
+            MrCmd::Reply { project, iid, discussion, body } => {
+                print_json(&b.call(c, "gl_mr_reply", json!({"project":project,"iid":iid,"discussion":discussion,"body":body})).await?);
+            }
+            MrCmd::Resolve { project, iid, discussion, undo } => {
+                print_json(&b.call(c, "gl_mr_resolve", json!({"project":project,"iid":iid,"discussion":discussion,"resolved":!undo})).await?);
+            }
+            MrCmd::Update { project, iid, title, description, target, state, labels, reviewer_ids, clear_reviewers, assignee_ids, clear_assignees, milestone_id } => {
+                let reviewers = if clear_reviewers { Some(Vec::new()) } else { reviewer_ids };
+                let assignees = if clear_assignees { Some(Vec::new()) } else { assignee_ids };
+                let update = json!({"title":title,"description":description,"targetBranch":target,"stateEvent":state,"labels":labels,"reviewerIds":reviewers,"assigneeIds":assignees,"milestoneId":milestone_id});
+                print_json(&b.call(c, "gl_mr_update", json!({"project":project,"iid":iid,"update":update})).await?);
+            }
+            MrCmd::Rebase { project, iid, skip_ci } => {
+                print_json(&b.call(c, "gl_write", json!({"action":"mr_rebase","arguments":{"project":project,"iid":iid,"skip_ci":skip_ci}})).await?);
             }
             MrCmd::Approve { project, iid, undo } => {
                 print_json(&b.call(c, "gl_mr_approve", json!({ "project": project, "iid": iid, "approve": !undo })).await?);

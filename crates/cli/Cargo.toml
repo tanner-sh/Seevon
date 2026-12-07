@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 chrono.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["string"] }
 seevon-application.workspace = true
 seevon-core.workspace = true
 seevon-domain.workspace = true

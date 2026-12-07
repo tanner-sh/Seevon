@@ -1,6 +1,7 @@
 //! `seevon` 统一命令行与 MCP Server 入口。
 
 mod commands_ext;
+mod commands_gitlab;
 mod commands_ws;
 mod output;
 
@@ -320,11 +321,16 @@ mod tests {
             &["seevon", "wiki", "comments", "12345"],
             &["seevon", "gitlab", "pipelines", "group/repo", "--ref", "main"],
             &["seevon", "gitlab", "jobs", "group/repo", "8899"],
+            &["seevon", "gitlab", "mr", "list", "--scope", "authored", "--page", "2", "--per-page", "20"],
+            &["seevon", "gitlab", "mr", "update", "group/repo", "4", "--clear-reviewers", "--state", "reopen"],
+            &["seevon", "gitlab", "read", "job-trace", "--project", "group/repo", "--job-id", "42"],
+            &["seevon", "gitlab", "write", "issue-update", "--project", "group/repo", "--iid", "4", "--assignee-ids", "9", "--assignee-ids", "10"],
         ];
         for argv in cases {
             Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("解析失败 {argv:?}: {e}"));
         }
         assert!(Cli::try_parse_from(["seevon", "daily"]).is_err());
+        assert!(Cli::try_parse_from(["seevon", "gitlab", "read", "issue-create"]).is_err());
         #[cfg(feature = "intelligence")]
         {
             assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());

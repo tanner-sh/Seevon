@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub mod links;
+pub mod management;
 mod mr;
 pub use mr::*;
 

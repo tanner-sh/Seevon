@@ -1141,6 +1141,19 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
             out(ctx.gitlab()?.current_user().await?)
         }
+        "gl_read" => {
+            guard(RiskLevel::ReadOnly, "gitlab", "")?;
+            let action = req_str(&params, "action")?;
+            let operation = gitlab_ops::find_operation(&action, false)?;
+            ctx.gitlab()?.management(operation, &params["arguments"]).await
+        }
+        "gl_write" => {
+            let action = req_str(&params, "action")?;
+            let operation = gitlab_ops::find_operation(&action, true)?;
+            let args = &params["arguments"];
+            enforce_and_audit(ctx, caller, &format!("gl_{action}"), &operation.resource(args), RiskLevel::ExternalWrite(Service::Gitlab), operation.description)?;
+            ctx.gitlab()?.management(operation, args).await
+        }
         "gl_projects" => {
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
             let search = opt_str(&params, "search");
@@ -2065,6 +2078,7 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "wiki_tools_settings",
     // GitLab 代码与合并请求
     "gl_me",
+    "gl_read",
     "gl_projects",
     "gl_project",
     "gl_branches",

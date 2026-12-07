@@ -200,7 +200,7 @@ where
                         } else {
                             tool_name
                         };
-                        let args_summary = summarize_audit_args(&args);
+                        let args_summary = summarize_audit_args(tool_name, &args);
                         backend
                             .record_denied_audit(
                                 &caller,
@@ -290,13 +290,33 @@ fn redact_audit_value(val: &Value) -> Value {
     }
 }
 
-fn summarize_audit_args(args: &Value) -> String {
-    let redacted = redact_audit_value(args);
+fn summarize_audit_args(tool_name: &str, args: &Value) -> String {
+    let redacted = match tool_name {
+        "gitlab_write" => {
+            let action = args["action"].as_str()
+                .and_then(|name| seevon_application::gitlab_ops::find_operation(name, true).ok())
+                .map(|operation| operation.name);
+            json!({"action": action, "arguments": gitlab_audit_metadata(&args["arguments"])})
+        }
+        "gitlab_mr_create_or_update" | "gitlab_mr_discuss" | "gitlab_mr_approve" => {
+            gitlab_audit_metadata(args)
+        }
+        _ => redact_audit_value(args),
+    };
     let raw = serde_json::to_string(&redacted).unwrap_or_default();
     match raw.char_indices().nth(300) {
         Some((idx, _)) => format!("{}…", &raw[..idx]),
         None => raw,
     }
+}
+
+fn gitlab_audit_metadata(args: &Value) -> Value {
+    let fields = ["project", "group", "iid", "pipeline_id", "job_id", "milestone_id", "label_id",
+        "branch", "source_branch", "target_branch", "file_path", "discussion_id", "slug", "snippet_id"];
+    Value::Object(fields.into_iter().filter_map(|key| {
+        let value = args.get(key).filter(|value| value.is_string() || value.is_u64())?;
+        Some((key.to_string(), value.clone()))
+    }).collect())
 }
 
 fn build_server_instructions(policy: &McpAccessConfig) -> String {
@@ -474,6 +494,22 @@ mod tests {
     use seevon_application::ExecutionMode;
     use seevon_core::AppPaths;
     use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[test]
+    fn denied_gitlab_writes_audit_only_resource_metadata() {
+        let args = json!({"action":"file_update","arguments":{
+            "project":"group/repo","branch":"main","file_path":"docs/file.txt",
+            "content":"SYNTHETIC_FILE_BODY","commit_message":"SYNTHETIC_COMMIT_MESSAGE",
+            "files":[{"content":"SYNTHETIC_NESTED_BODY"}]
+        }});
+        let recorded: Value = serde_json::from_str(&summarize_audit_args("gitlab_write", &args)).unwrap();
+        assert_eq!(recorded, json!({"action":"file_update","arguments":{
+            "project":"group/repo","branch":"main","file_path":"docs/file.txt"
+        }}));
+        let discussion = json!({"project":"group/repo","iid":7,"body":"SYNTHETIC_NOTE"});
+        assert!(summarize_audit_args("gitlab_mr_discuss", &discussion).contains("group/repo"));
+        assert!(!summarize_audit_args("gitlab_mr_discuss", &discussion).contains("SYNTHETIC_NOTE"));
+    }
 
     #[tokio::test]
     async fn mcp_protocol_lifecycle_workspace_and_security_gates() {
@@ -971,9 +1007,9 @@ mod tests {
     #[test]
     fn server_catalog_tool_count_matches_feature_gate() {
         #[cfg(feature = "intelligence")]
-        assert_eq!(tools::catalog().len(), 35);
+        assert_eq!(tools::catalog().len(), 37);
         #[cfg(not(feature = "intelligence"))]
-        assert_eq!(tools::catalog().len(), 32);
+        assert_eq!(tools::catalog().len(), 34);
     }
 
     #[cfg(not(feature = "intelligence"))]

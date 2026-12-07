@@ -7,6 +7,8 @@ use serde::Serialize;
 use crate::code_refs::{self, CodeTarget, RelatedIssue};
 use crate::context::AppContext;
 
+pub use seevon_gitlab::management::{Operation, READ_OPERATIONS, WRITE_OPERATIONS, find_operation};
+
 const PROJECTS_CACHE_KEY: &str = "gitlab:projects";
 
 pub fn cached_projects(ctx: &AppContext) -> Option<Vec<Project>> {

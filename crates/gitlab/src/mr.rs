@@ -241,11 +241,14 @@ struct RawChanges {
 #[serde(rename_all = "snake_case")]
 pub enum MrScope {
     /// 我发起的
+    #[serde(alias = "authored")]
     CreatedByMe,
     /// 指派给我的
+    #[serde(alias = "assigned")]
     AssignedToMe,
     /// 请我审核的
     Reviewer,
+    All,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -277,6 +280,10 @@ pub struct MrUpdate {
     pub state_event: Option<String>,
     pub remove_source_branch: Option<bool>,
     pub squash: Option<bool>,
+    pub labels: Option<String>,
+    pub reviewer_ids: Option<Vec<u64>>,
+    pub assignee_ids: Option<Vec<u64>>,
+    pub milestone_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -316,6 +323,7 @@ impl GitlabClient {
         match scope {
             MrScope::CreatedByMe => q.push(("scope", "created_by_me".into())),
             MrScope::AssignedToMe => q.push(("scope", "assigned_to_me".into())),
+            MrScope::All => q.push(("scope", "all".into())),
             MrScope::Reviewer => {
                 let me = self.current_user().await?;
                 q.push(("scope", "all".into()));
@@ -492,6 +500,18 @@ impl GitlabClient {
         }
         if let Some(v) = update.squash {
             body["squash"] = json!(v);
+        }
+        if let Some(v) = &update.labels {
+            body["labels"] = json!(v);
+        }
+        if let Some(v) = &update.reviewer_ids {
+            body["reviewer_ids"] = json!(v);
+        }
+        if let Some(v) = &update.assignee_ids {
+            body["assignee_ids"] = json!(v);
+        }
+        if let Some(v) = update.milestone_id {
+            body["milestone_id"] = json!(v);
         }
         self.send_json(Method::PUT, &["projects", project, "merge_requests", &iid], &body).await
     }

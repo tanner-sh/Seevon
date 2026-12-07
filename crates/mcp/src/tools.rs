@@ -1,12 +1,13 @@
-//! MCP Tools 定义、动态权限过滤与执行路由（7 大 Toolset，35 个面向 LLM 优化的高内聚语义工具）。
+//! MCP Tools 定义、动态权限过滤与执行路由。
 
 use seevon_application::{CallerInfo, HybridBackend, RiskLevel};
+use seevon_application::gitlab_ops::{Operation, READ_OPERATIONS, WRITE_OPERATIONS};
 use seevon_core::{Error, McpAccessConfig, Result, Service};
 #[cfg(feature = "intelligence")]
 use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
 use serde_json::{Value, json};
 
-use crate::guard::{DEFAULT_MAX_CHARS, format_json_result};
+use crate::guard::{DEFAULT_MAX_CHARS, format_gitlab_page, format_json_result};
 
 #[cfg(feature = "intelligence")]
 pub const ALL_TOOLSETS: &[&str] = &["core", "workspace", "weekly", "jira", "wiki", "gitlab", "tasks"];
@@ -510,7 +511,21 @@ pub fn catalog() -> Vec<ToolDef> {
             }),
         },
 
-        // ==================== 6. gitlab (5，硬性不含 merge) ====================
+        // ==================== 6. GitLab ====================
+        ToolDef {
+            name: "gitlab_read",
+            toolset: "gitlab",
+            risk: RiskLevel::ReadOnly,
+            description: "读取 GitLab Issues、CI Job 日志、标签、里程碑、组织、成员、版本、Wiki、部署、片段与搜索。分页优先处理 nextPageItemOffset，再处理 nextPage。",
+            input_schema: gitlab_operation_schema(READ_OPERATIONS, true),
+        },
+        ToolDef {
+            name: "gitlab_write",
+            toolset: "gitlab",
+            risk: RiskLevel::ExternalWrite(Service::Gitlab),
+            description: "执行 GitLab Issue、Rebase、标签、里程碑、CI 重试或取消、分支、仓库文件、Wiki 和片段写操作。",
+            input_schema: gitlab_operation_schema(WRITE_OPERATIONS, false),
+        },
         ToolDef {
             name: "gitlab_repo_read",
             toolset: "gitlab",
@@ -520,7 +535,7 @@ pub fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "required": ["mode"],
                 "properties": {
-                    "mode": { "type": "string", "enum": ["projects", "project", "branches", "tree", "file", "commits", "commit", "compare", "pipelines", "pipeline_jobs", "related_issues", "issue_code_refs"] },
+                    "mode": { "type": "string", "enum": ["projects", "project", "branches", "tree", "file", "commits", "commit", "compare", "pipelines", "pipeline_jobs", "job_trace", "related_issues", "issue_code_refs"] },
                     "search": { "type": "string" },
                     "project_id": { "type": "integer", "description": "GitLab 项目数字 ID" },
                     "project_path": { "type": "string", "description": "GitLab 项目路径（如 group/repo）" },
@@ -531,9 +546,13 @@ pub fn catalog() -> Vec<ToolDef> {
                     "to": { "type": "string" },
                     "iid": { "type": "integer", "description": "mode=related_issues 时可选的 Merge Request 编号（不含 !）" },
                     "pipeline_id": { "type": "integer", "description": "mode=pipeline_jobs 时必填的流水线 ID" },
-                    "per_page": { "type": "integer", "minimum": 1, "maximum": 100, "description": "mode=pipelines 时返回条数上限，默认 20" },
+                    "job_id": { "type": "integer", "minimum": 1, "description": "mode=job_trace 时必填" },
+                    "max_bytes": { "type": "integer", "minimum": 1, "maximum": 524288, "description": "mode=job_trace 时最多返回的日志尾部字节数，默认 16384" },
+                    "per_page": { "type": "integer", "minimum": 1, "maximum": 100, "description": "每页条数。pipelines 用 page 获取 nextPage" },
                     "issue_key": { "type": "string", "description": "mode=issue_code_refs 时的 Jira 单号" },
-                    "page": { "type": "integer", "minimum": 1 }
+                    "page": { "type": "integer", "minimum": 1 },
+                    "page_item_offset": { "type": "integer", "minimum": 0, "description": "当前页的记录偏移量，使用上次返回的 nextPageItemOffset，保持查询和页码不变" },
+                    "max_chars": { "type": "integer", "minimum": 2000, "maximum": 100000 }
                 }
             }),
         },
@@ -552,6 +571,11 @@ pub fn catalog() -> Vec<ToolDef> {
                     "search": { "type": "string" },
                     "project": { "type": "string", "description": "项目 ID 或 group/project 路径" },
                     "iid": { "type": "integer", "description": "MR 编号（不含 !）" },
+                    "page": { "type": "integer", "minimum": 1 },
+                    "per_page": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "page_item_offset": { "type": "integer", "minimum": 0, "description": "当前页的记录偏移量，使用上次返回的 nextPageItemOffset，保持查询和页码不变" },
+                    "labels": { "type": "string", "description": "以逗号分隔的 GitLab 标签" },
+                    "milestone": { "type": "string" },
                     "max_chars": { "type": "integer", "minimum": 2000, "maximum": 100000 }
                 }
             }),
@@ -574,7 +598,11 @@ pub fn catalog() -> Vec<ToolDef> {
                     "description": { "type": "string" },
                     "remove_source_branch": { "type": "boolean" },
                     "squash": { "type": "boolean" },
-                    "state_event": { "type": "string", "enum": ["close", "reopen"] }
+                    "state_event": { "type": "string", "enum": ["close", "reopen"] },
+                    "labels": { "type": "string", "description": "以逗号分隔的标签，空字符串清空" },
+                    "reviewer_ids": { "type": "array", "items": { "type": "integer" }, "description": "审阅人 ID，空数组清空" },
+                    "assignee_ids": { "type": "array", "items": { "type": "integer" }, "description": "指派人 ID，空数组清空" },
+                    "milestone_id": { "type": "integer", "minimum": 0 }
                 }
             }),
         },
@@ -701,6 +729,48 @@ pub fn execute_tool<'a>(
     Box::pin(execute_tool_inner(backend, caller, name, args))
 }
 
+fn gitlab_operation_schema(operations: &[Operation], paginated: bool) -> Value {
+    let variants: Vec<Value> = operations.iter().map(|op| json!({
+        "properties": {"action":{"const":op.name}, "arguments":op.parameters()},
+        "description":op.description,
+    })).collect();
+    let mut schema = json!({
+        "type":"object",
+        "required":["action","arguments"],
+        "properties":{
+            "action":{"type":"string","enum":operations.iter().map(|op| op.name).collect::<Vec<_>>()},
+            "arguments":{"type":"object"},
+            "max_chars":{"type":"integer","minimum":2000,"maximum":100000},
+        },
+        "additionalProperties":false,
+        "oneOf":variants,
+    });
+    if paginated {
+        schema["properties"]["page_item_offset"] = json!({
+            "type":"integer","minimum":0,
+            "description":"使用 nextPageItemOffset 读取当前页剩余记录，保持 arguments 不变"
+        });
+    }
+    schema
+}
+
+async fn gitlab_page(
+    backend: &HybridBackend,
+    caller: &CallerInfo,
+    action: &str,
+    mut fields: Value,
+    args: &Value,
+) -> Result<Value> {
+    let fields = fields.as_object_mut().expect("GitLab params are an object");
+    fields.retain(|_, value| !value.is_null());
+    for key in ["page", "per_page"] {
+        if let Some(value) = args.get(key) {
+            fields.insert(key.into(), value.clone());
+        }
+    }
+    backend.call(caller, "gl_read", json!({"action":action,"arguments":fields})).await
+}
+
 async fn resolve_gitlab_pid(
     backend: &HybridBackend,
     caller: &CallerInfo,
@@ -752,6 +822,14 @@ async fn execute_tool_inner(
         .and_then(Value::as_u64)
         .map(|n| n as usize)
         .unwrap_or(DEFAULT_MAX_CHARS);
+    let item_offset = if matches!(name, "gitlab_read" | "gitlab_repo_read" | "gitlab_mr_context") {
+        args.get("page_item_offset").map(|value| {
+            value.as_u64().and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| Error::Other("page_item_offset 必须为非负整数".into()))
+        }).transpose()?
+    } else {
+        None
+    };
 
     let (result, untrusted_src): (Value, Option<String>) = match name {
         // ---------- core ----------
@@ -1439,9 +1517,44 @@ async fn execute_tool_inner(
         }
 
         // ---------- gitlab ----------
+        "gitlab_read" | "gitlab_write" => {
+            let method = if name == "gitlab_read" { "gl_read" } else { "gl_write" };
+            let action = req_str("action")?;
+            let value = backend.call(caller, method, json!({"action":action,"arguments":args.get("arguments")})).await?;
+            (value, Some("gitlab".into()))
+        }
         "gitlab_repo_read" => {
             let mode = req_str("mode")?;
+            let page_requested = args.get("page").is_some() || item_offset.is_some();
+            let page_size_requested = args.get("per_page").is_some();
+            let project = args.get("project_id").filter(|value| !value.is_null()).cloned()
+                .or_else(|| str_arg("project_path").map(Value::String));
             let v = match mode.as_str() {
+                "projects" if page_requested || page_size_requested => {
+                    gitlab_page(backend, caller, "projects", json!({"search":str_arg("search")}), &args).await?
+                }
+                "branches" if page_requested || page_size_requested => {
+                    gitlab_page(backend, caller, "branches", json!({"project":project,"search":str_arg("search")}), &args).await?
+                }
+                "tree" if page_requested || page_size_requested => {
+                    gitlab_page(backend, caller, "tree", json!({"project":project,"ref":req_str("git_ref")?,"path":str_arg("path")}), &args).await?
+                }
+                "commits" if page_size_requested || item_offset.is_some() => {
+                    gitlab_page(backend, caller, "commits", json!({"project":project,"ref_name":req_str("git_ref")?,"path":str_arg("path")}), &args).await?
+                }
+                "pipelines" if page_requested => {
+                    gitlab_page(backend, caller, "pipelines", json!({"project":project,"ref":str_arg("git_ref")}), &args).await?
+                }
+                "pipeline_jobs" if page_requested || page_size_requested => {
+                    gitlab_page(backend, caller, "jobs", json!({"project":project,"pipeline_id":args.get("pipeline_id")}), &args).await?
+                }
+                "job_trace" => {
+                    let mut fields = json!({"project":project, "job_id":args.get("job_id")});
+                    if let Some(max_bytes) = args.get("max_bytes") {
+                        fields["max_bytes"] = max_bytes.clone();
+                    }
+                    backend.call(caller, "gl_read", json!({"action":"job_trace","arguments":fields})).await?
+                }
                 "projects" => backend.call(caller, "gl_projects", json!({ "search": str_arg("search") })).await?,
                 "project" => {
                     backend
@@ -1560,7 +1673,18 @@ async fn execute_tool_inner(
                 "state": str_arg("state").unwrap_or_else(|| "opened".into()),
                 "search": str_arg("search")
             });
+            let paged = item_offset.is_some() || ["page", "per_page", "labels", "milestone"].iter().any(|key| args.get(key).is_some());
             let v = match mode.as_str() {
+                "list" | "project_list" if paged || (mode == "project_list" && str_arg("scope").is_some()) => {
+                    let project = if mode == "project_list" { Some(req_str("project")?) } else { None };
+                    gitlab_page(backend, caller, "merge_requests", json!({
+                        "project":project,"scope":str_arg("scope"),"state":query["state"],"search":query["search"],
+                        "labels":str_arg("labels"),"milestone":str_arg("milestone")
+                    }), &args).await?
+                }
+                "discussions" if item_offset.is_some() || args.get("page").is_some() || args.get("per_page").is_some() => {
+                    gitlab_page(backend, caller, "mr_discussions", json!({"project":req_str("project")?,"iid":args.get("iid")}), &args).await?
+                }
                 "list" => {
                     let scope = str_arg("scope").unwrap_or_else(|| "reviewer".into());
                     backend.call(caller, "gl_merge_requests", json!({ "scope": scope, "query": query })).await?
@@ -1623,6 +1747,10 @@ async fn execute_tool_inner(
                                 "stateEvent": str_arg("state_event"),
                                 "removeSourceBranch": args.get("remove_source_branch").and_then(Value::as_bool),
                                 "squash": args.get("squash").and_then(Value::as_bool),
+                                "labels": str_arg("labels"),
+                                "reviewerIds": args.get("reviewer_ids"),
+                                "assigneeIds": args.get("assignee_ids"),
+                                "milestoneId": args.get("milestone_id"),
                             }
                         }),
                     )
@@ -1716,6 +1844,12 @@ async fn execute_tool_inner(
         other => return Err(Error::Other(format!("未知的 MCP 工具：{other}"))),
     };
 
+    if name.starts_with("gitlab_") && result.get("nextPage").is_some() {
+        return format_gitlab_page(&result, item_offset.unwrap_or(0), untrusted_src.as_deref(), max_chars);
+    }
+    if item_offset.is_some() {
+        return Err(Error::Other("page_item_offset 仅用于 GitLab 分页列表".into()));
+    }
     Ok(format_json_result(&result, untrusted_src.as_deref(), max_chars))
 }
 
@@ -2029,9 +2163,9 @@ mod tests {
     fn catalog_removes_daily_exposes_wiki_preview_in_readonly_and_fixes_schemas() {
         let tools = catalog();
         #[cfg(feature = "intelligence")]
-        assert_eq!(tools.len(), 35);
+        assert_eq!(tools.len(), 37);
         #[cfg(not(feature = "intelligence"))]
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 34);
 
         let doc_read = tools.iter().find(|t| t.name == "ws_doc_read").unwrap();
         let modes = doc_read.input_schema["properties"]["mode"]["enum"]
@@ -2063,6 +2197,17 @@ mod tests {
             .unwrap();
         assert!(gl_modes.iter().any(|m| m == "pipelines"));
         assert!(gl_modes.iter().any(|m| m == "pipeline_jobs"));
+        let read = tools.iter().find(|tool| tool.name == "gitlab_read").unwrap();
+        let write = tools.iter().find(|tool| tool.name == "gitlab_write").unwrap();
+        assert!(read.is_enabled(&ro_policy));
+        assert!(!write.is_enabled(&ro_policy));
+        for tool in [read, write] {
+            let actions = tool.input_schema["properties"]["action"]["enum"].as_array().unwrap();
+            let variants = tool.input_schema["oneOf"].as_array().unwrap();
+            assert_eq!(actions.len(), variants.len());
+            assert!(actions.iter().zip(variants).all(|(action, schema)| *action == schema["properties"]["action"]["const"]));
+            assert!(!actions.iter().any(|action| action == "mr_merge"));
+        }
 
         let jira_mut = tools.iter().find(|t| t.name == "jira_mutate_issue").unwrap();
         assert!(jira_mut.input_schema["properties"].get("markdown").is_some());

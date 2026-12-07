@@ -39,6 +39,24 @@ cargo run -p seevon-cli -- today     # 查看今天需要关注的聚合事项
 cargo run -p seevon-cli -- mcp serve # 启动标准 MCP stdio 服务端
 ```
 
+## GitLab CLI 与 MCP
+
+```sh
+seevon gitlab mr list --scope reviewer --page 1 --per-page 30
+seevon gitlab read job-trace --project group/repo --job-id 123
+seevon gitlab read issues --project group/repo --state opened --page 1
+seevon gitlab mr update group/repo 42 --reviewer-id 7 --labels 'review,backend'
+seevon gitlab write issue-comment --project group/repo --iid 42 --body '已复现'
+```
+
+用 `seevon gitlab read --help` 和 `seevon gitlab write --help` 查看所有操作。新列表操作返回 `items` 和 `nextPage`。未指定分页的既有列表命令保留原有输出。日志默认读取末尾 16 KiB，可用 `--max-bytes` 调整。
+
+MCP 使用 `gitlab_read` 和 `gitlab_write`。例如，向 `gitlab_read` 传入 `{"action":"job_trace","arguments":{"project":"group/repo","job_id":123}}`。已有的 `gitlab_repo_read`、`gitlab_mr_context`、`gitlab_mr_discuss` 和 `gitlab_mr_create_or_update` 也可继续使用。MCP 在非只读模式下可通过 Seevon 设置授权 GitLab 写入，也可启动时指定 `seevon mcp serve --allow-write gitlab`。
+
+当 MCP 返回 `nextPageItemOffset` 时，保持原查询、页码和每页条数，把该值传给 `page_item_offset`。当前页读取完毕后再用 `nextPage` 翻页。创建 Snippet 时，省略 `visibility` 会使用 `private`。
+
+代码搜索对应 GitLab 的 `search` 接口。以 GitLab 14.10 为例，`blobs` 和 `commits` 搜索范围需要 Premium 和启用 Elasticsearch。
+
 ## 许可与来源说明
 
 Seevon 源码在 GitHub 公开，Seevon 原创部分保留所有权利（All Rights Reserved）。npm 和 Cargo 包均禁用发布。
