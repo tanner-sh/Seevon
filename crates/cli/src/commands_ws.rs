@@ -374,7 +374,7 @@ pub enum TaskCmd {
         id: Option<String>,
         #[arg(long)]
         name: String,
-        /// codex_cli | claude_code | acp_generic | open_code | gemini_cli | antigravity | custom
+        /// codex_cli | claude_code | acp_generic | open_code | gemini_cli | antigravity | deepseek_harness | custom
         #[arg(long, default_value = "codex_cli")]
         provider: String,
         #[arg(long)]

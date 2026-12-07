@@ -171,7 +171,7 @@ export interface WorkflowTemplate {
   steps: WorkflowStepTemplate[];
 }
 
-export type ProviderType = "codex_cli" | "claude_code" | "acp_generic" | "open_code" | "gemini_cli" | "antigravity" | "custom";
+export type ProviderType = "codex_cli" | "claude_code" | "acp_generic" | "open_code" | "gemini_cli" | "antigravity" | "deepseek_harness" | "custom";
 export type AuthKind = "official_api_key" | "enterprise_credentials" | "consumer_oauth" | "unknown";
 export type PolicyDecision = "allow" | "conditional" | "deny";
 

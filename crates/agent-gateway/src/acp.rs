@@ -50,6 +50,7 @@ impl AcpAdapter {
             ProviderType::Antigravity => vec!["acp".into(), "--stdio".into()],
             ProviderType::GeminiCli => vec!["--experimental-acp".into()],
             ProviderType::OpenCode => vec!["acp".into()],
+            ProviderType::DeepseekHarness => vec!["--profile".into(), "acp".into()],
             _ => Vec::new(),
         }
     }
@@ -142,7 +143,7 @@ impl AcpSession {
         policy.read_only_workspace = read_only;
 
         if let Some(home) = dirs::home_dir() {
-            for rel in [".gemini", ".config/opencode", ".local/share/opencode"] {
+            for rel in [".gemini", ".config/opencode", ".local/share/opencode", ".dsh"] {
                 let d = home.join(rel);
                 if d.exists() {
                     policy.extra_write_paths.push(d);
@@ -154,6 +155,7 @@ impl AcpSession {
         {
             let env_name = match provider {
                 ProviderType::GeminiCli | ProviderType::Antigravity => "GEMINI_API_KEY",
+                ProviderType::DeepseekHarness => "DEEPSEEK_API_KEY",
                 _ => "OPENAI_API_KEY",
             };
             policy.env_overrides.insert(env_name.into(), key.trim().to_string());

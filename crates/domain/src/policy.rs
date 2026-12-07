@@ -10,17 +10,19 @@ pub enum ProviderType {
     OpenCode,
     GeminiCli,
     Antigravity,
+    DeepseekHarness,
     Custom,
 }
 
 impl ProviderType {
-    pub const ALL: [ProviderType; 7] = [
+    pub const ALL: [ProviderType; 8] = [
         Self::CodexCli,
         Self::ClaudeCode,
         Self::AcpGeneric,
         Self::OpenCode,
         Self::GeminiCli,
         Self::Antigravity,
+        Self::DeepseekHarness,
         Self::Custom,
     ];
 
@@ -32,6 +34,7 @@ impl ProviderType {
             Self::OpenCode => "OpenCode",
             Self::GeminiCli => "Gemini CLI",
             Self::Antigravity => "Antigravity",
+            Self::DeepseekHarness => "DeepSeek Harness (dsh)",
             Self::Custom => "自定义适配器",
         }
     }
@@ -279,6 +282,35 @@ pub fn default_provider_policies() -> Vec<ProviderCompliancePolicy> {
             fail_on_unknown_auth: true,
         },
         ProviderCompliancePolicy {
+            provider: ProviderType::DeepseekHarness,
+            policy_version: 1,
+            terms_url: "https://github.com/deepseek-ai/deepseek-harness".into(),
+            review_status: "verified_official_api_conditional".into(),
+            reviewed_on: "2026-12-07".into(),
+            expires_at: None,
+            scopes: vec![
+                ComplianceScope {
+                    auth_kind: AuthKind::OfficialApiKey,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "通过官方 `dsh --profile acp` 配合合规 DeepSeek API Key 条件允许".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::EnterpriseCredentials,
+                    automated_orchestration: PolicyDecision::Conditional,
+                    reason: "需确认企业模型网关与数据出境策略".into(),
+                },
+                ComplianceScope {
+                    auth_kind: AuthKind::ConsumerOauth,
+                    automated_orchestration: PolicyDecision::Deny,
+                    reason: "dsh 以 API Key 工作，不支持个人订阅登录自动编排".into(),
+                },
+            ],
+            allow_token_extraction: false,
+            allow_account_rotation: false,
+            allow_shared_credentials: false,
+            fail_on_unknown_auth: true,
+        },
+        ProviderCompliancePolicy {
             provider: ProviderType::GeminiCli,
             policy_version: 1,
             terms_url: "https://github.com/google-gemini/gemini-cli".into(),
@@ -402,6 +434,7 @@ mod tests {
             ProviderType::AcpGeneric,
             ProviderType::OpenCode,
             ProviderType::GeminiCli,
+            ProviderType::DeepseekHarness,
             ProviderType::Custom,
         ] {
             let p = policies.iter().find(|p| p.provider == variant).unwrap();

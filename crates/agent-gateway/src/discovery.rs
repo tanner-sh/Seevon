@@ -94,6 +94,7 @@ pub fn default_binary_names(provider: ProviderType) -> &'static [&'static str] {
         ProviderType::Antigravity => &["agy", "antigravity"],
         ProviderType::GeminiCli => &["gemini"],
         ProviderType::OpenCode => &["opencode"],
+        ProviderType::DeepseekHarness => &["dsh"],
         ProviderType::AcpGeneric | ProviderType::Custom => &[],
     }
 }
@@ -136,6 +137,7 @@ pub fn capabilities_for(provider: ProviderType, supports_codex_app_server: bool)
         ProviderType::Antigravity
         | ProviderType::GeminiCli
         | ProviderType::OpenCode
+        | ProviderType::DeepseekHarness
         | ProviderType::AcpGeneric => AgentCapabilities {
             protocol: "acp-stdio-v1".into(),
             stateful_multi_turn: true,
@@ -179,6 +181,7 @@ pub async fn discover_local_providers(
         ProviderType::Antigravity,
         ProviderType::GeminiCli,
         ProviderType::OpenCode,
+        ProviderType::DeepseekHarness,
     ] {
         let bin = resolve_binary(None, default_binary_names(provider));
         let (installed, executable_path, version, auth_kind, auth_detail, app_server_ok) = match bin {
@@ -500,6 +503,16 @@ async fn probe_official_auth(
                 return (AuthKind::OfficialApiKey, "检测到 GEMINI_API_KEY 环境变量".into());
             }
             (AuthKind::Unknown, "需配置合规 API Key 或企业 Vertex 凭据".into())
+        }
+        ProviderType::DeepseekHarness => {
+            // dsh 按 process.env > ~/.dsh/.credentials.yaml > .env 的顺序读取模型密钥；此处仅检测环境变量，不读取凭据文件
+            if has_non_empty_env("DEEPSEEK_API_KEY") {
+                return (AuthKind::OfficialApiKey, "检测到 DEEPSEEK_API_KEY 环境变量（`dsh --profile acp`）".into());
+            }
+            (
+                AuthKind::Unknown,
+                "请为此 Profile 配置独立 BYOK DeepSeek API Key 后启用自动调度".into(),
+            )
         }
         ProviderType::OpenCode | ProviderType::AcpGeneric | ProviderType::Custom => {
             if has_non_empty_env("OPENAI_API_KEY")

@@ -61,6 +61,7 @@ pub fn instantiate_adapter(
         ProviderType::Antigravity
         | ProviderType::GeminiCli
         | ProviderType::OpenCode
+        | ProviderType::DeepseekHarness
         | ProviderType::AcpGeneric
         | ProviderType::Custom => Box::new(AcpAdapter::new(provider, binary_path, custom_args)),
     }
@@ -581,7 +582,8 @@ elif "--version" in sys.argv:
             .and_then(|m| m.modified().ok());
 
         let discovered = discover_local_providers(&[]).await;
-        assert_eq!(discovered.len(), 5);
+        assert_eq!(discovered.len(), 6);
+        assert!(discovered.iter().any(|p| p.provider_type == ProviderType::DeepseekHarness));
 
         let after_codex = home
             .as_ref()

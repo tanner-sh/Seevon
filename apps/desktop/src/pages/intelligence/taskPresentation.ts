@@ -93,6 +93,7 @@ export const PROVIDER_LABELS: Record<ProviderType, string> = {
   open_code: "OpenCode",
   gemini_cli: "Gemini CLI",
   antigravity: "Antigravity",
+  deepseek_harness: "DeepSeek Harness (dsh)",
   custom: "自定义适配器",
 };
 
