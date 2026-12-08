@@ -4272,6 +4272,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "dirs",
+ "libc",
  "mime_guess",
  "reqwest",
  "seevon-agent-gateway",

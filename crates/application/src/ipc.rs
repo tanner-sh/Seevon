@@ -33,6 +33,26 @@ pub struct IpcEndpointMeta {
     pub address: String,
     pub token: String,
     pub started_at: i64,
+    /// 宿主可执行文件指纹（路径|修改时间|大小）；用于识别重新编译/安装后遗留的旧版守护进程。
+    #[serde(default)]
+    pub exe_stamp: String,
+}
+
+/// 计算可执行文件指纹，无法读取元数据时返回空串。
+pub fn exe_stamp_of(path: &Path) -> String {
+    let Ok(md) = std::fs::metadata(path) else { return String::new() };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    format!("{}|{}|{}", canon.display(), mtime, md.len())
+}
+
+fn current_exe_stamp() -> String {
+    std::env::current_exe().map(|p| exe_stamp_of(&p)).unwrap_or_default()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -142,6 +162,7 @@ async fn start_ipc_server_at(
             address: sock_path.to_string_lossy().into_owned(),
             token: token.clone(),
             started_at: chrono::Utc::now().timestamp_millis(),
+            exe_stamp: current_exe_stamp(),
         };
         write_private_file(&endpoint_file, &serde_json::to_vec_pretty(&meta)?)?;
 
@@ -195,6 +216,7 @@ async fn start_ipc_server_at(
             address: addr.to_string(),
             token: token.clone(),
             started_at: chrono::Utc::now().timestamp_millis(),
+            exe_stamp: current_exe_stamp(),
         };
         write_private_file(&endpoint_file, &serde_json::to_vec_pretty(&meta)?)?;
 
@@ -1087,6 +1109,7 @@ mod tests {
             address: addr.to_string(),
             token: "test-token".into(),
             started_at: 1,
+            exe_stamp: String::new(),
         };
         std::fs::write(paths.ipc_endpoint_file(), serde_json::to_vec(&meta).unwrap()).unwrap();
 
@@ -1226,6 +1249,7 @@ mod tests {
             address: "127.0.0.1:1".into(),
             token: "dead-token".into(),
             started_at: 1,
+            exe_stamp: String::new(),
         };
         std::fs::write(paths.ipc_endpoint_file(), serde_json::to_vec(&stale_meta).unwrap()).unwrap();
         assert!(!probe_ipc_alive(&paths).await);

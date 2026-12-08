@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::context::AppContext;
 use crate::ipc::{
-    IpcCallOutcome, probe_daemon_ipc, start_daemon_ipc_server, subscribe_endpoint_events,
+    IpcCallOutcome, exe_stamp_of, probe_daemon_ipc, start_daemon_ipc_server, subscribe_endpoint_events,
     try_call_daemon_ipc_detailed,
 };
 use crate::policy::CallerInfo;
@@ -80,6 +80,10 @@ pub async fn daemon_status(ctx: &Arc<AppContext>) -> Result<DaemonStatus> {
 
 /// 在当前进程阻塞运行 `seevon daemon serve` 主循环（幂等防重入，支持崩溃未完任务恢复与优雅退出）。
 pub async fn run_daemon_serve(ctx: Arc<AppContext>) -> Result<()> {
+    // 跨进程单实例互斥锁：并发拉起或旧实例退出中时，仅一个进程能成为守护进程；旧实例退出期间最多等待 6 秒。
+    let Some(_instance_lock) = acquire_daemon_lock(&ctx.paths, Duration::from_secs(6)).await else {
+        return Ok(());
+    };
     if probe_daemon_ipc(&ctx.paths).await.is_some() {
         return Ok(());
     }
@@ -96,6 +100,43 @@ pub async fn run_daemon_serve(ctx: Arc<AppContext>) -> Result<()> {
     runtime.graceful_stop_all().await;
     server.shutdown();
     Ok(())
+}
+
+/// 持有期间保证本机（同一 cache_dir）只有一个守护进程；进程退出（含崩溃）时由操作系统自动释放。
+pub struct DaemonInstanceLock(#[allow(dead_code)] std::fs::File);
+
+async fn acquire_daemon_lock(paths: &AppPaths, wait: Duration) -> Option<DaemonInstanceLock> {
+    let path = paths.daemon_meta_file().with_file_name("daemon.lock");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            // SAFETY: fd 在 `file` 存活期间有效；flock 仅操作内核锁状态。
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Some(DaemonInstanceLock(file));
+            }
+            // 已有健康守护进程在线则立即退出；仅在旧实例退出过程中（IPC 已下线但锁未释放）才等待。
+            if std::time::Instant::now() >= deadline || probe_daemon_ipc(paths).await.is_some() {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = wait;
+        Some(DaemonInstanceLock(file))
+    }
 }
 
 /// 请求在线守护进程优雅停止。
@@ -127,10 +168,21 @@ pub async fn ensure_daemon_started(
     ctx: &Arc<AppContext>,
     sidecar_binary: Option<&Path>,
 ) -> Result<DaemonStatus> {
-    if ctx.is_daemon_host() || probe_daemon_ipc(&ctx.paths).await.is_some() {
+    if ctx.is_daemon_host() {
         return daemon_status(ctx).await;
     }
     let bin = resolve_seevon_cli_binary(sidecar_binary)?;
+    if let Some(meta) = probe_daemon_ipc(&ctx.paths).await {
+        let expected = exe_stamp_of(&bin);
+        // 在线守护进程来自已被替换的旧二进制（重新编译/安装后）时，优雅停止并换成新版本，避免长期遗留旧进程。
+        if expected.is_empty() || meta.exe_stamp == expected {
+            return daemon_status(ctx).await;
+        }
+        request_daemon_stop(ctx).await?;
+        if probe_daemon_ipc(&ctx.paths).await.is_some() {
+            return daemon_status(ctx).await;
+        }
+    }
     let mut cmd = std::process::Command::new(&bin);
     cmd.arg("daemon")
         .arg("serve")
