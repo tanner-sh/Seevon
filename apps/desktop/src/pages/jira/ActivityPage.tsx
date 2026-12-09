@@ -1,3 +1,4 @@
+import { PageHeader } from "../../components/PageHeader";
 import { useToday } from "../../lib/clock";
 import { Time } from "../../components/Time";
 import { useEffect, useMemo, useState } from "react";
@@ -113,26 +114,29 @@ export function ActivityPage() {
 
   return (
     <section className="page activity-page">
-      <header className="page-header">
-        <div>
-          <h1>动态</h1>
-          <p className="muted small">
-            你经办、报告、关注的问题和提到你的评论，以及 Wiki 上的评论、提到、分享和你关注的页面的修改。每 3 分钟检查一次
-            {feed?.lastCheck && <>，上次检查 <Time value={feed.lastCheck} /></>}
-          </p>
-        </div>
-        <span className="spacer" />
-        <button className="btn subtle icon" title="通知设置" onClick={(e) => settingsMenu.open(e, [{ label: "以下动态发送系统通知", disabled: true }, ...(Object.keys(KIND_LABELS) as ActivityKind[]).map((k) => ({ label: KIND_LABELS[k], checked: notifyKinds.includes(k), onSelect: () => toggleNotify(k) }))])}>
-          <BellRing size={15} />
-        </button>
-        <button className="btn subtle icon" title="立即检查" disabled={loading} onClick={refresh}>
-          <RefreshCw size={15} className={loading ? "spin" : ""} />
-        </button>
-        <button className="btn" disabled={!feed?.unread} onClick={() => void markRead(null)}>
-          <CheckCheck size={14} />
-          全部已读
-        </button>
-      </header>
+      <PageHeader
+        title="动态"
+        description="你经办、报告、关注的问题和提到你的评论，以及 Wiki 上的评论、提到、分享和你关注的页面的修改。每 3 分钟检查一次。"
+        actions={
+          <>
+            {feed?.lastCheck && (
+              <span className="toolbar-note">
+                上次检查 <Time value={feed.lastCheck} />
+              </span>
+            )}
+            <button className="btn subtle icon" title="通知设置" onClick={(e) => settingsMenu.open(e, [{ label: "以下动态发送系统通知", disabled: true }, ...(Object.keys(KIND_LABELS) as ActivityKind[]).map((k) => ({ label: KIND_LABELS[k], checked: notifyKinds.includes(k), onSelect: () => toggleNotify(k) }))])}>
+              <BellRing size={15} />
+            </button>
+            <button className="btn subtle icon" title="立即检查" disabled={loading} onClick={refresh}>
+              <RefreshCw size={15} className={loading ? "spin" : ""} />
+            </button>
+            <button className="btn" disabled={!feed?.unread} onClick={() => void markRead(null)}>
+              <CheckCheck size={14} />
+              全部已读
+            </button>
+          </>
+        }
+      />
       <div className="segmented">
         {FILTERS.map((f) => (
           <button key={f.id} className={filter === f.id ? "active" : ""} onClick={() => setFilter(f.id)}>

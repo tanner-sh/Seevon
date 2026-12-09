@@ -1,3 +1,4 @@
+import { PageHeader } from "../../components/PageHeader";
 import { useToday } from "../../lib/clock";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
@@ -106,20 +107,18 @@ export function StatsPage() {
 
   return (
     <section className="page stats-page">
-      <header className="page-header">
-        <div>
-          <h1>统计</h1>
-          <p className="muted small">
-            {headerRange.from} 至 {headerRange.to} · 处理过：你修改过状态的问题；解决：这段时间内解决、经办人是你或由你流转的问题；解决用时：从创建到解决
-          </p>
+      <PageHeader title="统计" description="处理过：你修改过状态的问题；解决：这段时间内解决、经办人是你或由你流转的问题；解决用时：从创建到解决" />
+      <div className="page-filter-row">
+        <div className="segmented">
+          {PERIODS.map((p) => (
+            <button key={p.id} className={period === p.id ? "active" : ""} onClick={() => setPeriod(p.id)}>
+              {p.label}
+            </button>
+          ))}
         </div>
-      </header>
-      <div className="segmented">
-        {PERIODS.map((p) => (
-          <button key={p.id} className={period === p.id ? "active" : ""} onClick={() => setPeriod(p.id)}>
-            {p.label}
-          </button>
-        ))}
+        <span className="muted small">
+          {headerRange.from} 至 {headerRange.to}
+        </span>
       </div>
       {error && <ErrorBox message={error} />}
       {!stats && !error && <Skeleton lines={8} height={18} />}

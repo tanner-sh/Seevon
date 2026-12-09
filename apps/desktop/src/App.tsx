@@ -105,6 +105,18 @@ const shortcutKey = (id: PageId): string | undefined => {
 };
 const SIDEBAR_HIDDEN_KEY = "seevon.sidebarHidden";
 
+/** 顶栏左侧显示的页面标题，与侧栏名称一致。 */
+const PAGE_TITLES: Partial<Record<PageId, string>> = {
+  home: "今天",
+  ...Object.fromEntries([...WORKSPACE_NAV, ...INTELLIGENCE_NAV, ...ENTERPRISE_NAV].map((item) => [item.id, item.label])),
+  activity: "动态",
+  weekly: "周报",
+  stats: "统计",
+  settings: "设置",
+  search: "搜索",
+};
+const pageTitle = (id: PageId) => PAGE_TITLES[id] ?? "";
+
 export function App() {
   return (
     <SettingsProvider>
@@ -275,10 +287,13 @@ function Shell() {
           title={sidebarAction}
           onClick={() => setSidebarHidden((hidden) => !hidden)}
         >
-          {sidebarHidden ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+          {sidebarHidden ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
-        <div className="toolbar-slot" ref={setToolbarSlot} />
-        <WebLoginNotice />
+        <div className="toolbar-main">
+          <div className="toolbar-title">{pageTitle(current.page)}</div>
+          <div className="toolbar-slot" ref={setToolbarSlot} />
+          <WebLoginNotice />
+        </div>
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>
         <button
@@ -464,7 +479,7 @@ function NavButton(props: {
       aria-current={props.active ? "page" : undefined}
       title={`${props.label}${props.shortcut ? `（⌘${props.shortcut}）` : ""}${props.alert ? `\n${props.alert}` : ""}`}
     >
-      <Icon size={16} strokeWidth={2} />
+      <Icon size={16} strokeWidth={1.9} />
       {props.label}
       {props.count ? <span className={`nav-count${props.alert ? " alert" : ""}`}>{props.count}</span> : null}
     </button>

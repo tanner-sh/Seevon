@@ -1,5 +1,7 @@
+import { PageHeader } from "../components/PageHeader";
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
-import { BookOpen, CircleDot, FolderGit2, Globe, NotebookPen, type LucideProps } from "lucide-react";
+import { BookOpen, CircleDot, FolderGit2, Globe, NotebookPen, Palette, type LucideProps } from "lucide-react";
+import { useDensity } from "../lib/density";
 import { api, errorMessage, type ConnectionInfo, type Service, type Settings, type WebAccess } from "../api";
 import { useSettings } from "../state/settings";
 import { WorkspaceSettingsCard } from "./workspace/WorkspaceSettingsCard";
@@ -162,6 +164,7 @@ export function SettingsPage() {
   const jiraConnected = Boolean(settings?.services.some((s) => s.service === "jira" && s.baseUrl && s.hasToken));
   const wikiConnected = Boolean(settings?.services.some((s) => s.service === "confluence" && s.baseUrl && s.hasToken));
   const sections = [
+    { id: "settings-appearance", group: "常规", label: "外观" },
     { id: "settings-workspace", group: "常规", label: "工作空间" },
     ...(__SEEVON_INTELLIGENCE__ ? [{ id: "settings-intelligence", group: "常规", label: "守护进程与沙箱" }] : []),
     { id: "settings-cli-mcp", group: "常规", label: "命令行与 MCP" },
@@ -180,12 +183,7 @@ export function SettingsPage() {
 
   return (
     <section className="page">
-      <header className="page-header">
-        <div>
-          <h1>设置</h1>
-          <p className="muted">管理工作空间和企业系统连接。凭据仅保存在本机钥匙串。</p>
-        </div>
-      </header>
+      <PageHeader title="设置" description="管理工作空间和企业系统连接。凭据仅保存在本机钥匙串。" />
 
       {notice && <p className={`notice ${notice.kind}`}>{notice.text}</p>}
 
@@ -212,6 +210,9 @@ export function SettingsPage() {
           <h2 className="settings-group">
             常规<span className="muted small">修改后立即生效</span>
           </h2>
+          <div id="settings-appearance">
+            <AppearanceCard />
+          </div>
           <div id="settings-workspace">
             <WorkspaceSettingsCard />
           </div>
@@ -462,4 +463,33 @@ function useScrollSpy(
     };
   }, [layoutRef, sectionKey, clickedRef, ready]);
   return [active, setActive];
+}
+
+/** 外观：显示密度。保存在本机，所有窗口立即生效。 */
+function AppearanceCard() {
+  const [density, setDensity] = useDensity();
+  return (
+    <div className="card">
+      <div className="service-head">
+        <span className="service-icon">
+          <Palette size={16} />
+        </span>
+        <div>
+          <h2>外观</h2>
+          <p className="muted small">紧凑模式减少留白和行高，同一屏显示更多内容；标准模式更宽松。</p>
+        </div>
+      </div>
+      <div className="field">
+        <span>显示密度</span>
+        <div className="segmented">
+          <button className={density === "compact" ? "active" : ""} onClick={() => setDensity("compact")}>
+            紧凑
+          </button>
+          <button className={density === "comfortable" ? "active" : ""} onClick={() => setDensity("comfortable")}>
+            标准
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }

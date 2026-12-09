@@ -35,6 +35,16 @@ pub struct GlassSidebar {
     pub radius: f64,
 }
 
+/// 系统是否支持 Liquid Glass（macOS 26 起）。
+pub fn liquid_glass_available() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::macos::liquid_glass_available();
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// 在窗口中放入侧栏的 Liquid Glass 面板。返回 false 表示系统不支持（macOS 26 以前或其他平台），
 /// 调用方改用其他材质或不透明背景。
 pub fn glass_sidebar(ns_window: *mut c_void, sidebar: GlassSidebar) -> bool {

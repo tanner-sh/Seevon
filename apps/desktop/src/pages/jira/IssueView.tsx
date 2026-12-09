@@ -221,13 +221,8 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
           <span>·</span>
           <span className="ellipsis">{issue.project.name}</span>
           <ExternalLink size={12} />
-        </div>
-        <h1>{issue.summary}</h1>
-        <div className="issue-actions">
-          <StatusPill status={issue.status} />
-          {issue.resolution && <span className="muted small">解决结果：{issue.resolution}</span>}
-          {reminder && !issue.resolution && <span className={`due-chip ${reminder.kind}`}>{reminderLabel(reminder.kind, reminder.days)}</span>}
-          <span className="spacer" />
+          {/* 操作按钮与编号放在同一行右侧，窄时换行 */}
+          <div className="issue-actions">
           {/* 流转放在前面：前两个直接显示（与 Jira 网页一致），其余和模板收进“更多” */}
           {transitions.slice(0, 2).map((t) => (
             <button key={t.id} className="btn" onClick={() => setActiveTransition({ transition: t })} title={`流转到「${t.to.name}」`}>
@@ -289,8 +284,15 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
           >
             <MoreHorizontal size={15} />
           </button>
+          </div>
         </div>
-        <RelatedSummary counts={related} />
+        <h1>{issue.summary}</h1>
+        <div className="issue-status-line">
+          <StatusPill status={issue.status} />
+          {issue.resolution && <span className="muted small">解决结果：{issue.resolution}</span>}
+          {reminder && !issue.resolution && <span className={`due-chip ${reminder.kind}`}>{reminderLabel(reminder.kind, reminder.days)}</span>}
+          <RelatedSummary counts={related} />
+        </div>
       </header>
 
       {notice && (

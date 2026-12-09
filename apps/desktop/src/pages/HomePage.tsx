@@ -1,7 +1,8 @@
-import { useMinute, useToday } from "../lib/clock";
+import { useToday } from "../lib/clock";
+import { PageHeader } from "../components/PageHeader";
 import { Time } from "../components/Time";
-import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, CheckCircle2, Clock3, ExternalLink, PackageCheck, Plug, Plus, Sparkles } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowRight, CheckCircle2, Clock3, ExternalLink, Plug, Plus, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type Artifact, type Project, type Task, type WeeklyView, type WikiRecent } from "../api";
 import { ErrorBox, Skeleton, StatusPill, SysImg } from "../components/common";
 import { matchesMyUnresolvedIssue, removeIssueFromResult, updateIssueInResult, useJiraIssueChange } from "../lib/jiraChanges";
@@ -61,8 +62,14 @@ export function HomePage() {
   const contextMenu = useContextMenu();
   const [issueChange, setIssueChange] = useState<{ excludedKey?: string }>();
   const [creatingTask, setCreatingTask] = useState(false);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
+  const [taskList, setTasks] = useState<Task[] | null>(null);
+  const [artifactList, setArtifacts] = useState<Artifact[] | null>(null);
+  const tasks = taskList ?? [];
+  const artifacts = artifactList ?? [];
+  // 子模块（今天的待办、工作记录）没有内容时不占位置，汇总成底部一行提示
+  const [empty, setEmpty] = useState<{ todos?: boolean; worklog?: boolean }>({});
+  const onTodosEmpty = useCallback((value: boolean) => setEmpty((e) => (e.todos === value ? e : { ...e, todos: value })), []);
+  const onWorklogEmpty = useCallback((value: boolean) => setEmpty((e) => (e.worklog === value ? e : { ...e, worklog: value })), []);
   const issueMenu = useIssueMenu();
   const reminders = useReminders();
   const reminderOf = new Map((reminders?.items ?? []).map((r, i) => [r.key, { ...r, rank: i }]));
@@ -106,130 +113,39 @@ export function HomePage() {
     return api.subscribe(TASKS_EVENT, loadIntelligence);
   }, []);
 
-  // 问候语随时间更新
-  useMinute();
+  // 顶栏中的日期跨天更新
+  useToday();
   const now = new Date();
-  const greeting = now.getHours() < 12 ? "上午好" : now.getHours() < 18 ? "下午好" : "晚上好";
+  const emptyHints: { label: string; onClick?: () => void }[] = [
+    ...(empty.todos ? [{ label: "今天没有到期的待办", onClick: () => navigate({ page: "todos" }) }] : []),
+    ...(empty.worklog ? [{ label: "今天还没有工作记录" }] : []),
+    ...(__SEEVON_INTELLIGENCE__ && taskList?.length === 0 ? [{ label: "没有自主任务", onClick: () => setCreatingTask(true) }] : []),
+    ...(__SEEVON_INTELLIGENCE__ && artifactList?.length === 0 ? [{ label: "暂无交付物", onClick: () => navigate({ page: "artifacts" }) }] : []),
+  ];
 
   return (
-    <section className="page">
-      <header className="page-header">
-        <div>
-          <h1>{greeting}</h1>
-          <div className="home-subtitle">
-            <span className="muted small">
+    <section className="page home-page">
+      <PageHeader
+        title="今天"
+        meta={
+          <>
+            <span>
               {now.getMonth() + 1} 月 {now.getDate()} 日 · 星期{"日一二三四五六"[now.getDay()]}
             </span>
             <AttentionCalm />
-          </div>
-        </div>
-        {__SEEVON_INTELLIGENCE__ && (
-          <div className="row-actions">
+          </>
+        }
+        actions={
+          __SEEVON_INTELLIGENCE__ && (
             <button className="btn primary" onClick={() => setCreatingTask(true)}>
               <Sparkles size={14} /> 交给 Seevon 执行
             </button>
-          </div>
-        )}
-      </header>
+          )
+        }
+      />
 
       <div className="home-grid">
         <AttentionCard />
-        <TodayTodos />
-
-        {__SEEVON_INTELLIGENCE__ && (
-          <>
-            <div className="card home-card">
-              <div className="card-title">
-                <h2>
-                  自主任务 {tasks.length > 0 && <span className="count">{tasks.length}</span>}
-                </h2>
-                <span className="row-actions">
-                  <button className="btn subtle" onClick={() => setCreatingTask(true)}>
-                    <Plus size={14} /> 新建
-                  </button>
-                  <button className="btn subtle" onClick={() => navigate({ page: "tasks" })}>
-                    全部 <ArrowRight size={14} />
-                  </button>
-                </span>
-              </div>
-              {tasks.length === 0 ? (
-                <p className="muted small">还没有委托给 Seevon 的自主任务。无需配置 Jira，随时可直接输入自然语言目标或从待办委托。</p>
-              ) : (
-                <ul className="home-list">
-                  {tasks.slice(0, 6).map((t) => (
-                    <li key={t.id}>
-                      <button className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
-                        <Sparkles size={13} className="muted" />
-                        <span className="ellipsis grow">{t.title}</span>
-                        <TaskStatusPillGate status={t.status} small />
-                        <span className="muted small nowrap"><Time value={t.updatedAt} /></span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <div className="card home-card">
-              <div className="card-title">
-                <h2>
-                  最近交付 {artifacts.length > 0 && <span className="count">{artifacts.length}</span>}
-                </h2>
-                <button className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
-                  全部 <ArrowRight size={14} />
-                </button>
-              </div>
-              {artifacts.length === 0 ? (
-                <p className="muted small">
-                  <PackageCheck size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
-                  暂无已交付成果。自主任务生成的补丁、合并请求、文档与测试报告会归档在这里。
-                </p>
-              ) : (
-                <ul className="home-list">
-                  {artifacts.slice(0, 6).map((a) => (
-                    <li key={a.id}>
-                      <div className="home-row">
-                        {a.verified ? <CheckCircle2 size={13} className="ok-text" /> : <Clock3 size={13} className="muted" />}
-                        <button className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
-                          {a.title}
-                        </button>
-                        <span className="pill small">{ARTIFACT_KIND_LABELS?.[a.kind] ?? a.kind}</span>
-                        <span className="muted small nowrap"><Time value={a.createdAt} /></span>
-                        {a.externalUrl && (
-                          <button
-                            type="button"
-                            className="btn subtle icon"
-                            title="打开关联链接"
-                            aria-label="打开关联链接"
-                            onClick={() => void openLink(a.externalUrl!, baseUrl, navigate)}
-                          >
-                            <ExternalLink size={13} />
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </>
-        )}
-
-        <WorkLogCard />
-
-        {wikiReady && Boolean(settings?.weeklyPageId) && (
-          <div className="card home-card">
-            <div className="card-title">
-              <h2>本周周报</h2>
-              <button className="btn subtle" onClick={() => navigate({ page: "wiki", wikiTab: "weekly" })}>
-                去填写 <ArrowRight size={14} />
-              </button>
-            </div>
-            <CardBody state={weekly} offLabel="Confluence 周报页面" onSettings={() => navigate({ page: "settings" })}>
-              {(data: WeeklyView) => <WeeklyStatus view={data} />}
-            </CardBody>
-          </div>
-        )}
 
         {jiraReady && (
           <div className="card home-card wide-card">
@@ -274,6 +190,99 @@ export function HomePage() {
                   </ul>
                 )
               }
+            </CardBody>
+          </div>
+        )}
+
+        <WorkLogCard onEmptyChange={onWorklogEmpty} />
+        <TodayTodos onEmptyChange={onTodosEmpty} />
+
+        {__SEEVON_INTELLIGENCE__ && (
+          <>
+            {tasks.length > 0 && (
+            <div className="card home-card">
+              <div className="card-title">
+                <h2>
+                  自主任务 {tasks.length > 0 && <span className="count">{tasks.length}</span>}
+                </h2>
+                <span className="row-actions">
+                  <button className="btn subtle" onClick={() => setCreatingTask(true)}>
+                    <Plus size={14} /> 新建
+                  </button>
+                  <button className="btn subtle" onClick={() => navigate({ page: "tasks" })}>
+                    全部 <ArrowRight size={14} />
+                  </button>
+                </span>
+              </div>
+              {(
+                <ul className="home-list">
+                  {tasks.slice(0, 6).map((t) => (
+                    <li key={t.id}>
+                      <button className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
+                        <Sparkles size={13} className="muted" />
+                        <span className="ellipsis grow">{t.title}</span>
+                        <TaskStatusPillGate status={t.status} small />
+                        <span className="muted small nowrap"><Time value={t.updatedAt} /></span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            )}
+
+            {artifacts.length > 0 && (
+            <div className="card home-card">
+              <div className="card-title">
+                <h2>
+                  最近交付 {artifacts.length > 0 && <span className="count">{artifacts.length}</span>}
+                </h2>
+                <button className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
+                  全部 <ArrowRight size={14} />
+                </button>
+              </div>
+              {(
+                <ul className="home-list">
+                  {artifacts.slice(0, 6).map((a) => (
+                    <li key={a.id}>
+                      <div className="home-row">
+                        {a.verified ? <CheckCircle2 size={13} className="ok-text" /> : <Clock3 size={13} className="muted" />}
+                        <button className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
+                          {a.title}
+                        </button>
+                        <span className="pill small">{ARTIFACT_KIND_LABELS?.[a.kind] ?? a.kind}</span>
+                        <span className="muted small nowrap"><Time value={a.createdAt} /></span>
+                        {a.externalUrl && (
+                          <button
+                            type="button"
+                            className="btn subtle icon"
+                            title="打开关联链接"
+                            aria-label="打开关联链接"
+                            onClick={() => void openLink(a.externalUrl!, baseUrl, navigate)}
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            )}
+          </>
+        )}
+
+        {wikiReady && Boolean(settings?.weeklyPageId) && (
+          <div className="card home-card">
+            <div className="card-title">
+              <h2>本周周报</h2>
+              <button className="btn subtle" onClick={() => navigate({ page: "wiki", wikiTab: "weekly" })}>
+                去填写 <ArrowRight size={14} />
+              </button>
+            </div>
+            <CardBody state={weekly} offLabel="Confluence 周报页面" onSettings={() => navigate({ page: "settings" })}>
+              {(data: WeeklyView) => <WeeklyStatus view={data} />}
             </CardBody>
           </div>
         )}
@@ -336,6 +345,23 @@ export function HomePage() {
           </div>
         )}
 
+        {emptyHints.length > 0 && (
+          <p className="home-empty-line wide-card">
+            {emptyHints.map((hint, i) => (
+              <Fragment key={hint.label}>
+                {i > 0 && <span className="faint"> · </span>}
+                {hint.onClick ? (
+                  <button className="link-plain muted" onClick={hint.onClick}>
+                    {hint.label}
+                  </button>
+                ) : (
+                  <span>{hint.label}</span>
+                )}
+              </Fragment>
+            ))}
+          </p>
+        )}
+
         {!anyEnterpriseReady && (
           <div className="card home-card wide-card connect-card">
             <Plug size={16} className="muted" />
@@ -358,7 +384,7 @@ export function HomePage() {
   );
 }
 
-function WorkLogCard() {
+function WorkLogCard({ onEmptyChange }: { onEmptyChange: (empty: boolean) => void }) {
   const { navigate } = useNav();
   const day = useToday();
   const [wsRev, setWsRev] = useState({});
@@ -367,6 +393,9 @@ function WorkLogCard() {
   const revision = useMemo(() => ({ wsRev, day }), [wsRev, day]);
   const [log] = useLoad(true, () => api.wsWorklog(day), undefined, revision);
   const [report, setReport] = useState<string | null>(null);
+  const empty = log.status === "ok" && log.data.events.length === 0;
+  useEffect(() => onEmptyChange(empty), [empty, onEmptyChange]);
+  if (empty && report === null) return null;
   return (
     <div className="card home-card">
       <div className="card-title">

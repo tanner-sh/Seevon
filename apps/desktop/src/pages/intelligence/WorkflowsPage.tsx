@@ -1,3 +1,4 @@
+import { PageHeader } from "../../components/PageHeader";
 import { useEffect, useState } from "react";
 import { GitBranch, Play, ShieldCheck, Sparkles } from "lucide-react";
 import { api, errorMessage, type WorkflowTemplate } from "../../api";
@@ -30,14 +31,10 @@ export function WorkflowsPage() {
 
   return (
     <section className="page">
-      <header className="page-header">
-        <div>
-          <h1>工作流</h1>
-          <p className="muted small">
-            内置交互快轨（Fast Thread）与多角色治理 DAG 模板。并行工作流会自动为各节点分配独立 Git Worktree 并在集成后强制重跑 D-10 独立验收。
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        title="工作流"
+        description="内置交互快轨（Fast Thread）与多角色治理 DAG 模板。并行工作流会自动为各节点分配独立 Git Worktree 并在集成后强制重跑 D-10 独立验收。"
+      />
 
       {error && <ErrorBox message={error} onRetry={() => setAttempt((n) => n + 1)} />}
       {!templates && !error && <Skeleton lines={3} />}

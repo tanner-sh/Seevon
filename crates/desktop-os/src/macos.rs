@@ -113,6 +113,11 @@ pub fn float_over_fullscreen(ns_window: *mut c_void) {
     );
 }
 
+pub fn liquid_glass_available() -> bool {
+    // NSGlassEffectView 从 macOS 26 开始才有
+    AnyClass::get(c"NSGlassEffectView").is_some()
+}
+
 pub fn glass_sidebar(ns_window: *mut c_void, sidebar: crate::window::GlassSidebar) -> bool {
     // NSGlassEffectView 从 macOS 26 开始才有
     if ns_window.is_null() || AnyClass::get(c"NSGlassEffectView").is_none() {

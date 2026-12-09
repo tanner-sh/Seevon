@@ -103,16 +103,10 @@ export function MrListItem({
         </span>
         {mr.draft && <span className="tag muted-tag">草稿</span>}
         {mr.state !== "opened" && <MrStatePill mr={mr} />}
-      </div>
-      <div className="issue-summary">{mr.title}</div>
-      <div className="issue-item-bottom muted small">
-        <span className="mr-item-meta">
-          <Avatar name={mr.author.name} size={16} />
-          <span className="ellipsis">
-            {mr.author.name} · {mr.sourceBranch} → {mr.targetBranch}
-          </span>
+        <span className="issue-branches" title={`${mr.sourceBranch} → ${mr.targetBranch}`}>
+          {mr.sourceBranch} → {mr.targetBranch}
         </span>
-        <span className="mr-item-meta">
+        <span className="mr-item-meta muted small">
           {mr.state === "opened" && mr.hasConflicts && (
             <span title="有冲突">
               <CircleAlert size={13} className="danger-text" />
@@ -124,7 +118,16 @@ export function MrListItem({
               {mr.userNotesCount}
             </>
           )}
-          <span><Time value={mr.updatedAt} /></span>
+        </span>
+        <span className="issue-item-time">
+          <Time value={mr.updatedAt} />
+        </span>
+      </div>
+      <div className="issue-item-title">
+        <span className="issue-summary" title={mr.title}>{mr.title}</span>
+        <span className="person" title={`作者：${mr.author.name}`}>
+          <Avatar name={mr.author.name} size={16} />
+          {mr.author.name}
         </span>
       </div>
     </div>

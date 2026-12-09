@@ -1,3 +1,4 @@
+import { PageHeader } from "../components/PageHeader";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CircleDot, FileText, FolderGit2, GitPullRequest, Loader2, Search, Sparkles, Square } from "lucide-react";
 import type { SearchResults } from "../api";
@@ -71,16 +72,14 @@ export function SearchPage() {
 
   return (
     <section className="page search-page">
-      <header className="page-header">
-        <div>
-          <h1>搜索</h1>
-          <p className="muted small">
-            {__SEEVON_INTELLIGENCE__
-              ? "本机数据（待办、笔记、知识库、自主任务、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"
-              : "本机数据（待办、笔记、知识库、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"}
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        title="搜索"
+        description={
+          __SEEVON_INTELLIGENCE__
+            ? "本机数据（待办、笔记、知识库、自主任务、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"
+            : "本机数据（待办、笔记、知识库、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"
+        }
+      />
       <div className="input-icon search-input">
         {pending ? <Loader2 size={16} className="spin" /> : <Search size={16} />}
         <input ref={inputRef} autoFocus value={input} placeholder="输入至少两个字" onChange={(e) => setInput(e.target.value)} />

@@ -1,3 +1,4 @@
+import { PageHeader } from "../../components/PageHeader";
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
@@ -102,9 +103,7 @@ export function WeeklyPage() {
   if (!configured) {
     return (
       <section className="page">
-        <header className="page-header">
-          <h1>周报</h1>
-        </header>
+        <PageHeader title="周报" />
         <NotConfigured label="Wiki 或周报页面" onOpenSettings={() => navigate({ page: "settings" })} />
       </section>
     );
@@ -189,27 +188,28 @@ export function WeeklyPage() {
   return (
     <div className="weekly">
       <section className="page">
-        <header className="page-header">
-          <div>
-            <h1>周报</h1>
-            <p className="muted small">
+        <PageHeader
+          title="周报"
+          meta={
+            <span className="ellipsis">
               <button className="link" onClick={() => openUrl(view.pageUrl)}>
                 {view.pageTitle} <ExternalLink size={11} />
               </button>{" "}
               · 版本 {view.version} · {view.modifiedBy} 于 <Time value={view.modifiedAt} /> 更新
-            </p>
-          </div>
-          <div className="actions">
-            <button className="btn" onClick={() => load(entry?.sectionTitle ?? null)} disabled={loading}>
-              <RefreshCw size={14} className={loading ? "spin" : ""} />
-              刷新
-            </button>
-            <button className="btn primary" disabled={!dirty || busy} onClick={() => setConfirmSave(true)}>
-              <Save size={14} />
-              预览并保存
-            </button>
-          </div>
-        </header>
+            </span>
+          }
+          actions={
+            <>
+              <button className="btn subtle icon" title="刷新" onClick={() => load(entry?.sectionTitle ?? null)} disabled={loading}>
+                <RefreshCw size={14} className={loading ? "spin" : ""} />
+              </button>
+              <button className="btn primary" disabled={!dirty || busy} onClick={() => setConfirmSave(true)}>
+                <Save size={14} />
+                预览并保存
+              </button>
+            </>
+          }
+        />
 
         {!view.currentWeekExists && (
           <div className="notice warn">

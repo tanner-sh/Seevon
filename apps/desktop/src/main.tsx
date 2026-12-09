@@ -2,10 +2,12 @@ import { StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { api, type DetailWindowTarget } from "./api";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { initDensity } from "./lib/density";
 import "./styles.css";
 
 // macOS 上窗口透明，侧边栏显示系统材质
 if (navigator.userAgent.includes("Mac")) document.documentElement.classList.add("mac");
+initDensity();
 
 // 快速记录窗口与主窗口共用同一份前端，按地址中的 #capture 区分
 const capture = location.hash === "#capture";

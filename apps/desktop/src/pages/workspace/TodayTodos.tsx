@@ -10,7 +10,7 @@ import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { gitlabRefTarget, todoMenu } from "./todoMenu";
 
 /** 首页的“今天”：到期（含逾期）的待办，可直接勾选；添加和安排在“待办”页（或 ⌘⇧N）。 */
-export function TodayTodos() {
+export function TodayTodos({ onEmptyChange }: { onEmptyChange?: (empty: boolean) => void } = {}) {
   const { navigate } = useNav();
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [delegating, setDelegating] = useState<Todo | null>(null);
@@ -31,6 +31,10 @@ export function TodayTodos() {
   };
 
   const sorted = [...(todos ?? [])].sort((a, b) => (a.due ?? "").localeCompare(b.due ?? "") || b.priority - a.priority);
+  const empty = todos !== null && todos.length === 0;
+  useEffect(() => onEmptyChange?.(empty), [empty, onEmptyChange]);
+  // 没有到期的待办时不占位置，由今天页底部的一行提示代替
+  if (empty && onEmptyChange && !delegating) return null;
 
   return (
     <div className="card home-card">

@@ -1,3 +1,4 @@
+import { PageHeader } from "../../components/PageHeader";
 import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
@@ -235,14 +236,10 @@ export function AgentsPage() {
 
   return (
     <section className="page">
-      <header className="page-header">
-        <div>
-          <h1>Agents</h1>
-          <p className="muted small">
-            探测本机已安装的官方 CLI 并管理隔离 BYOK 密钥。Seevon 仅在子进程启动时注入你显式配置的专属 API Key，绝不修改 ~/.claude/* 或 ~/.codex/* 全局配置，也不提取任何私有订阅登录态。
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        title="Agents"
+        description="探测本机已安装的官方 CLI 并管理隔离 BYOK 密钥。Seevon 仅在子进程启动时注入你显式配置的专属 API Key，绝不修改 ~/.claude/* 或 ~/.codex/* 全局配置，也不提取任何私有订阅登录态。"
+      />
 
       {error && <ErrorBox message={error} />}
 

@@ -1,3 +1,4 @@
+import { PageHeader } from "../../components/PageHeader";
 import { Time } from "../../components/Time";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -97,14 +98,7 @@ export function ArtifactsPage() {
 
   return (
     <section className="page">
-      <header className="page-header">
-        <div>
-          <h1>交付物</h1>
-          <p className="muted small">
-            查看经 D-10 独立验收绑定的补丁、GitLab Merge Request、知识库文档与客观测试证据。
-          </p>
-        </div>
-      </header>
+      <PageHeader title="交付物" description="查看经 D-10 独立验收绑定的补丁、GitLab Merge Request、知识库文档与客观测试证据。" />
 
       <div className="list-meta" style={{ gap: 10, flexWrap: "wrap" }}>
         <div className="segmented">

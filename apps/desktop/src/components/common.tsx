@@ -40,14 +40,13 @@ export function WebLoginHint({ service, label }: { service: Service; label: stri
     }
   };
   return (
-    <div className="notice warn">
-      <KeyRound size={15} />
-      <span>{label} 的附件和图片需要网页登录后才能显示，登录一次即可。</span>
-      <span className="spacer" />
-      <button className="btn" onClick={login} disabled={opening}>
+    <p className="login-hint">
+      <KeyRound size={13} />
+      <span>{label} 的附件和图片需要网页登录后才能显示。</span>
+      <button className="link" onClick={login} disabled={opening}>
         网页登录
       </button>
-    </div>
+    </p>
   );
 }
 

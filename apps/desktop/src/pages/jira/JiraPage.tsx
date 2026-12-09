@@ -69,11 +69,12 @@ function ListFields({ issue, fields }: { issue: IssueSummary; fields: FieldInfo[
     return value ? [{ ...field, value }] : [];
   });
   if (!entries.length) return null;
-  return <dl className="issue-extra muted small">
+  // 列表里只显示值，悬停显示字段名
+  return <>
     {entries.map(({ id, name, value }) => (
-      <div key={id} className="ellipsis" title={`${name}：${value}`}><dt>{name}</dt> <dd>{value}</dd></div>
+      <span key={id} className="issue-extra-inline" title={`${name}：${value}`}>{value}</span>
     ))}
-  </dl>;
+  </>;
 }
 
 function loadView(): ListView {
@@ -533,6 +534,7 @@ export function JiraPage() {
                           onDoubleClick={openDetailWindow({ kind: "jira", key: issue.key })}
                           onContextMenu={(e) => contextMenu.open(e, issueMenu.menuFor(issue, { hideOpen: true }), issue.key)}
                         >
+                          {/* 第 1 行：编号、到期、显示字段，右侧状态和更新时间 */}
                           <div className="issue-item-top">
                             {isUnseen(issue) && <span className="unseen-dot" title="上次查看之后有新变化" />}
                             <SysImg service="jira" src={issue.issueType.iconUrl} className="icon16" alt={issue.issueType.name} />
@@ -541,26 +543,31 @@ export function JiraPage() {
                               <span className={`due-chip ${reminderOf.get(issue.key)!.kind}`}>{reminderLabel(reminderOf.get(issue.key)!.kind, reminderOf.get(issue.key)!.days)}</span>
                             )}
                             {issue.resolution && issue.status.category === "done" && <span className="muted small ellipsis">{issue.resolution}</span>}
+                            <ListFields issue={issue} fields={view.fields} />
+                            {multiProject && <span className="issue-project" title={issue.project.name}>{issue.project.name}</span>}
                             <StatusPill status={issue.status} />
+                            <span className="issue-item-time">
+                              <Time value={issue.updated} />
+                            </span>
                           </div>
-                          <div className="issue-summary">{hits ? <Highlight text={issue.summary} query={form.text} /> : issue.summary}</div>
+                          {/* 第 2 行：标题只占一行，悬停看全文；头像在行尾 */}
+                          <div className="issue-item-title">
+                            <span className="issue-summary" title={issue.summary}>
+                              {hits ? <Highlight text={issue.summary} query={form.text} /> : issue.summary}
+                            </span>
+                            {personOf(issue) && (
+                              <span className="person" title={mode === "mine" ? `报告人：${issue.reporter}` : `经办人：${issue.assignee}`}>
+                                <Avatar name={personOf(issue)!} size={16} />
+                                {mode !== "mine" && personOf(issue)}
+                              </span>
+                            )}
+                          </div>
                           {hits?.get(issue.key)?.snippet && (
                             <div className="hit-snippet small">
                               <span className="muted">{hits.get(issue.key)!.snippet!.source === "comment" ? `${hits.get(issue.key)!.snippet!.author}：` : "描述："}</span>
                               <Highlight text={hits.get(issue.key)!.snippet!.text} query={form.text} />
                             </div>
                           )}
-                          <ListFields issue={issue} fields={view.fields} />
-                          <div className="issue-item-bottom muted small">
-                            <span className="ellipsis">{multiProject ? issue.project.name : ""}</span>
-                            <span className="nowrap"><Time value={issue.updated} /></span>
-                            {personOf(issue) && (
-                              <span className="nowrap person" title={mode === "mine" ? `报告人：${issue.reporter}` : `经办人：${issue.assignee}`}>
-                                <Avatar name={personOf(issue)!} size={18} />
-                                {mode !== "mine" && personOf(issue)}
-                              </span>
-                            )}
-                          </div>
                         </button>
                       </li>
                     ))}
