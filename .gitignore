@@ -13,3 +13,4 @@ apps/desktop/src-tauri/binaries/
 *.db-wal
 *.db-shm
 dev-credentials.json
+/target.noindex
