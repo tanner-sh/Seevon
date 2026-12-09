@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookText, ChevronDown, ChevronRight, Clock3, FileText, Folder, Globe, Loader2, Plus, RefreshCw, Search, Star } from "lucide-react";
 import { api, errorMessage, type WikiNode, type WikiPageDetail, type WikiPageHit, type WikiRecent, type WikiSpace } from "../../api";
@@ -5,7 +6,6 @@ import { ErrorBox, NotConfigured, Skeleton } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { openDetailWindow } from "../../components/DetailWindowActions";
-import { formatTime } from "../../lib/format";
 import { useFavorites } from "../../lib/wiki";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -191,7 +191,7 @@ function RecentList({ selected, onOpen }: { selected: string | null; onOpen: (id
             <button className={itemClass("doc-item", selected === p.id, menus.target === p.id)} onClick={() => onOpen(p.id)} onDoubleClick={openDetailWindow({ kind: "wiki", id: p.id })} onContextMenu={(e) => menus.open(e, menus.wikiPage(p), p.id)}>
               <span className="doc-item-title">{p.title}</span>
               <span className="doc-item-excerpt muted small">
-                {p.space} · {formatTime(new Date(p.at).toISOString())}
+                {p.space} · <Time value={p.at} />
                 {p.source === "web" && " · 网页上查看"}
               </span>
             </button>
@@ -577,7 +577,7 @@ function SearchPanel({ initial, spaces, selected, onOpen }: { initial?: string; 
                 {h.spaceName}
                 {h.ancestors.length > 0 && ` › ${h.ancestors[h.ancestors.length - 1].title}`}
                 {h.authorName && ` · ${h.authorName}`}
-                {h.modified && ` · ${formatTime(h.modified)}`}
+                {h.modified && <> · <Time value={h.modified} /></>}
               </span>
             </button>
           </li>

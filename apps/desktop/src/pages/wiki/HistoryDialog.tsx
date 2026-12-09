@@ -1,8 +1,8 @@
+import { Time } from "../../components/Time";
 import { useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type WikiPageDetail, type WikiVersion } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { RichHtml } from "../../components/RichHtml";
-import { formatTime } from "../../lib/format";
 import { parseDiff } from "../gitlab/DiffView";
 
 /** 页面的历史版本：选择一个版本查看它与上一版（或任意版本）的差异，也可以查看当时的完整内容。 */
@@ -35,7 +35,7 @@ export function HistoryDialog({ page, onClose }: { page: WikiPageDetail; onClose
                     {v.minorEdit && <span className="muted small"> · 小修改</span>}
                   </span>
                   <span className="doc-item-excerpt muted small">
-                    {v.by} · {formatTime(v.when)}
+                    {v.by} · <Time value={v.when} />
                     {v.message && ` · ${v.message}`}
                   </span>
                 </button>

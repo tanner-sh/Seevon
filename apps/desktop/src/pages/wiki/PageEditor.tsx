@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import DOMPurify from "dompurify";
 import { AlertTriangle, Bold, Code, Copy, GitCompare, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered, Minus, Paperclip, Pilcrow, Quote, Redo2, RefreshCw, Save, Strikethrough, Table, Underline, Undo2, Upload, X } from "lucide-react";
@@ -773,7 +774,7 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
           {conflictModal.data && (
             <>
               <p className="muted small">
-                远端最新版本：v{conflictModal.data.remoteVersion} · {conflictModal.data.remoteUpdatedBy || "其他协作者"} 修改于 {formatTime(conflictModal.data.remoteUpdatedWhen)}
+                远端最新版本：v{conflictModal.data.remoteVersion} · {conflictModal.data.remoteUpdatedBy || "其他协作者"} 修改于 <Time value={conflictModal.data.remoteUpdatedWhen} />
                 {" · "}你的草稿基于 v{conflictModal.draft.version}（下方「−」为远端最新版，「+」为你的草稿）
               </p>
               {conflictModal.draft.title.trim() !== conflictModal.data.remoteTitle.trim() && (

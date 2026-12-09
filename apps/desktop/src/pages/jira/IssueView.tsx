@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -363,7 +364,7 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
             <span className="field-name">{f.name}</span>
             <span className="field-value">
               {(f.id === "assignee" || f.id === "reporter") && <Avatar name={f.text} size={20} />}
-              {f.issueKey ? <IssueKeyValue issueKey={f.issueKey} /> : <span className="ellipsis">{/^\d{4}-\d{2}-\d{2}T/.test(f.text) ? formatTime(f.text) : f.text}</span>}
+              {f.issueKey ? <IssueKeyValue issueKey={f.issueKey} /> : <span className="ellipsis">{/^\d{4}-\d{2}-\d{2}T/.test(f.text) ? <Time value={f.text} /> : f.text}</span>}
             </span>
           </div>
         ))}
@@ -633,7 +634,7 @@ function WikiPages({ issueKey, onCount }: { issueKey: string; onCount?: (n: numb
             <span className="ellipsis grow">{p.title}</span>
             <span className="muted small nowrap">
               {p.spaceName}
-              {p.modified && ` · ${formatTime(p.modified)}`}
+              {p.modified && <> · <Time value={p.modified} /></>}
             </span>
           </li>
         ))}
@@ -785,7 +786,7 @@ function ChangesSince({ since, history, loading, issue, onDismiss }: { since: nu
       <div className="changes-title">
         <History size={14} />
         <span className="grow">
-          上次查看（{formatTime(new Date(since).toISOString())}）之后{loading ? "，正在查找变化…" : "的变化"}
+          上次查看（<Time value={since} />）之后{loading ? "，正在查找变化…" : "的变化"}
         </span>
         <button className="btn subtle icon" title="知道了" onClick={onDismiss}>
           <X size={14} />
@@ -807,7 +808,7 @@ function ChangesSince({ since, history, loading, issue, onDismiss }: { since: nu
                 )}
               </span>
             ))}
-            <span className="muted small"> · {formatTime(h.created)}</span>
+            <span className="muted small"> · <Time value={h.created} /></span>
           </li>
         ))}
         {history.length > recent.length && <li className="muted small">还有 {history.length - recent.length} 次修改，见“历史记录”</li>}

@@ -1,3 +1,5 @@
+import { useToday } from "../../lib/clock";
+import { Time } from "../../components/Time";
 import { useEffect, useMemo, useState } from "react";
 import { AtSign, BellRing, BookText, Check, CheckCheck, ExternalLink, CheckSquare, CircleDot, FilePen, MessageSquare, PencilLine, RefreshCw, Share2, ThumbsUp, UserRoundCheck, ArrowRightLeft, Bell, type LucideIcon } from "lucide-react";
 import { errorMessage, type ActivityEvent, type ActivityKind } from "../../api";
@@ -5,8 +7,8 @@ import { Avatar, ErrorBox, NotConfigured, Skeleton, SysImg } from "../../compone
 import { useContextMenu } from "../../components/ContextMenu";
 import { useMenus } from "../../components/MenuHost";
 import { action, activityTarget, detail, KIND_LABELS, loadNotifyKinds, markRead, pollActivity, storeNotifyKinds, useActivityFeed } from "../../lib/activity";
-import { formatTime, parseTime } from "../../lib/format";
-import { formatDay, today } from "../../lib/workspace";
+import { parseTime } from "../../lib/format";
+import { formatDay } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 
@@ -44,6 +46,8 @@ export function ActivityPage() {
   const { navigate } = useNav();
   const feed = useActivityFeed();
   const [filter, setFilter] = useState<Filter>("all");
+  // 跨天后“今天”“昨天”的分组标题随之更新
+  const t = useToday();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notifyKinds, setNotifyKinds] = useState(loadNotifyKinds);
@@ -107,8 +111,6 @@ export function ActivityPage() {
     storeNotifyKinds(next);
   };
 
-  const t = today();
-
   return (
     <section className="page activity-page">
       <header className="page-header">
@@ -116,7 +118,7 @@ export function ActivityPage() {
           <h1>动态</h1>
           <p className="muted small">
             你经办、报告、关注的问题和提到你的评论，以及 Wiki 上的评论、提到、分享和你关注的页面的修改。每 3 分钟检查一次
-            {feed?.lastCheck && `，上次检查 ${formatTime(feed.lastCheck)}`}
+            {feed?.lastCheck && <>，上次检查 <Time value={feed.lastCheck} /></>}
           </p>
         </div>
         <span className="spacer" />
@@ -189,7 +191,7 @@ export function ActivityPage() {
                           )}
                         </span>
                         <span className="spacer" />
-                        <span className="muted small nowrap">{formatTime(first.at)}</span>
+                        <span className="muted small nowrap"><Time value={first.at} /></span>
                       </div>
                       {/* 同一组按时间先后显示 */}
                       {[...group].reverse().map((e) => {

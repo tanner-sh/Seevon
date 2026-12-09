@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type CreateProject, type FieldInfo, type IndexStatus, type IssueDetail, type IssueHit, type IssueSummary, type JiraFilter, type SearchResult } from "../../api";
 import { Bookmark, ChevronDown, ChevronRight, Plus, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
@@ -5,7 +6,7 @@ import { Avatar, ErrorBox, Modal, NotConfigured, Skeleton, StatusPill, SysImg } 
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { toast } from "../../components/Toast";
-import { formatDateTime, formatTime, parseTime } from "../../lib/format";
+import { formatDateTime, parseTime } from "../../lib/format";
 import { matchesMyUnresolvedIssue, removeIssueFromResult, updateIssueInResult, useJiraIssueChange } from "../../lib/jiraChanges";
 import { reminderLabel, useReminders } from "../../lib/reminders";
 import { markViewed, useUnseen } from "../../lib/viewed";
@@ -552,7 +553,7 @@ export function JiraPage() {
                           <ListFields issue={issue} fields={view.fields} />
                           <div className="issue-item-bottom muted small">
                             <span className="ellipsis">{multiProject ? issue.project.name : ""}</span>
-                            <span className="nowrap">{formatTime(issue.updated)}</span>
+                            <span className="nowrap"><Time value={issue.updated} /></span>
                             {personOf(issue) && (
                               <span className="nowrap person" title={mode === "mine" ? `报告人：${issue.reporter}` : `经办人：${issue.assignee}`}>
                                 <Avatar name={personOf(issue)!} size={18} />

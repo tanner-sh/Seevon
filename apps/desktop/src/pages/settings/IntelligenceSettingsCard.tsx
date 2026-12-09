@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Cpu, FolderGit2, Loader2, Play, RefreshCw, ShieldCheck, Square } from "lucide-react";
@@ -12,7 +13,6 @@ import {
 } from "../../api";
 import { ErrorBox, SwitchRow } from "../../components/common";
 import { toast } from "../../components/Toast";
-import { formatTime } from "../../lib/format";
 import { CHECKOUT_MODE_LABELS, PERMISSION_MODE_LABELS } from "../intelligence/taskPresentation";
 
 function formatCommandLines(cmds: string[][]): string {
@@ -120,7 +120,7 @@ export function IntelligenceSettingsCard() {
                 : "未运行（桌面端内进程兜底执行）"}
             </span>
             {daemon.startedAt && daemon.online && (
-              <span className="muted small">启动于 {formatTime(new Date(daemon.startedAt).toISOString())}</span>
+              <span className="muted small">启动于 <Time value={daemon.startedAt} /></span>
             )}
             <span className="spacer" />
             <button

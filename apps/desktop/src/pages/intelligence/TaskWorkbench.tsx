@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -62,7 +63,6 @@ import {
 } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { toast } from "../../components/Toast";
-import { formatTime } from "../../lib/format";
 import { openLink } from "../../lib/links";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -951,7 +951,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               <div className="timeline-card-head">
                 <span className="pill small">任务目标</span>
                 <span className="muted small">
-                  {task.spec.workflowId} · v{task.revision} · 创建于 {formatTime(new Date(task.createdAt).toISOString())}
+                  {task.spec.workflowId} · v{task.revision} · 创建于 <Time value={task.createdAt} />
                 </span>
               </div>
               <p className="pre-wrap timeline-objective-text">{task.objective}</p>
@@ -973,7 +973,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                         <span className="tone-chip info">Turn #{item.turnSeq}</span>
                         {item.profileId && <span className="muted small">Agent: {item.profileId}</span>}
                         <span className="spacer" />
-                        <span className="muted small">{formatTime(new Date(item.at).toISOString())}</span>
+                        <span className="muted small"><Time value={item.at} /></span>
                       </div>
                       {item.prompt && <div className="timeline-user-prompt pre-wrap">{item.prompt}</div>}
                     </div>
@@ -984,7 +984,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                       <div className="timeline-turn-head">
                         <span className="tone-chip warn">实时引导 (Steer)</span>
                         <span className="spacer" />
-                        <span className="muted small">{formatTime(new Date(item.at).toISOString())}</span>
+                        <span className="muted small"><Time value={item.at} /></span>
                       </div>
                       <div className="pre-wrap">{item.message}</div>
                       {item.annotations.length > 0 && (
@@ -1686,7 +1686,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                       <div className="validation-meta small">
                         <div>候选哈希：<code>{shortHash(latestValidation.candidateHash)}</code></div>
                         <div>证据哈希：<code>{shortHash(latestValidation.evidenceHash)}</code></div>
-                        <div>时间：{formatTime(new Date(latestValidation.validatedAt).toISOString())}</div>
+                        <div>时间：<Time value={latestValidation.validatedAt} /></div>
                       </div>
 
                       {validationFailed && (
@@ -1812,7 +1812,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                                 <strong>Turn #{cp.turnSeq}</strong>{" "}
                                 <span className="muted small">· {cp.filesChanged} 个文件 · <code>{shortHash(cp.treeHash)}</code></span>
                               </div>
-                              <div className="muted small">{formatTime(new Date(cp.createdAt).toISOString())}</div>
+                              <div className="muted small"><Time value={cp.createdAt} /></div>
                             </div>
                             <button
                               type="button"

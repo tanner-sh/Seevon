@@ -1,8 +1,9 @@
+import { useToday } from "../../lib/clock";
 import { useCallback, useEffect, useState } from "react";
 import { BookText, ArrowRight, Check, CircleDot, GitPullRequest } from "lucide-react";
 import { api, type Todo } from "../../api";
 import { refreshAttention } from "../../lib/attention";
-import { formatDay, today, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
+import { formatDay, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useContextMenu } from "../../components/ContextMenu";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
@@ -14,7 +15,7 @@ export function TodayTodos() {
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [delegating, setDelegating] = useState<Todo | null>(null);
   const contextMenu = useContextMenu();
-  const day = today();
+  const day = useToday();
 
   const load = useCallback(() => {
     api.wsTodos().then((list) => setTodos(list.filter((t) => !t.done && t.due !== null && t.due <= day)), () => setTodos([]));

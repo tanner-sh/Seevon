@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, CircleDot, FilePlus2, FileText, History, MoreHorizontal, Paperclip, Pencil, RefreshCw, Star, Upload, WifiOff } from "lucide-react";
 import { api, errorMessage, WIKI_PAGE_CHANGED_EVENT, type Attachment, type IssueSummary, type WikiNode, type WikiPageDetail } from "../../api";
@@ -9,7 +10,7 @@ import { contributeMenu, useMenus } from "../../components/MenuHost";
 import { ErrorBox, Skeleton, StatusPill, useNetworkRetry, WebLoginHint } from "../../components/common";
 import { RichHtml } from "../../components/RichHtml";
 import { toast } from "../../components/Toast";
-import { formatSize, formatTime } from "../../lib/format";
+import { formatSize } from "../../lib/format";
 import { fetchIssues, fillJiraMacros, headingsOf, issueKeysIn, refreshFavorite, toggleFavorite, useFavorites, type TocItem } from "../../lib/wiki";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -217,11 +218,11 @@ export function PageView(props: {
           </div>
           <div className="muted small wiki-meta">
             <span>
-              {page.modifiedBy} 修改于 {formatTime(page.modified)} · 第 {page.version} 版
+              {page.modifiedBy} 修改于 <Time value={page.modified} /> · 第 {page.version} 版
             </span>
             {page.createdBy && (
               <span>
-                · {page.createdBy} 创建于 {formatTime(page.created)}
+                · {page.createdBy} 创建于 <Time value={page.created} />
               </span>
             )}
             {page.labels.map((l) => (
@@ -426,7 +427,7 @@ function WikiAttachments({ pageId, canUpload }: { pageId: string; canUpload: boo
             <Paperclip size={13} className="muted" />
             <span className="ellipsis grow">{a.filename}</span>
             <span className="muted small nowrap">
-              {formatSize(a.size)} · {a.author} · {formatTime(a.created)}
+              {formatSize(a.size)} · {a.author} · <Time value={a.created} />
             </span>
           </li>
         ))}

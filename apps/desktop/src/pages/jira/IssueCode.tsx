@@ -1,4 +1,5 @@
 // 问题详情中的“代码”：描述、评论里链接的分支、提交、合并请求，以及标题含问题键的合并请求、提交说明含问题键的提交。
+import { Time } from "../../components/Time";
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Code2, Copy, ExternalLink, GitBranch, GitCommitHorizontal, GitPullRequest, Link } from "lucide-react";
@@ -8,7 +9,6 @@ import type { MenuInput } from "../../components/ContextMenu";
 import { useMenus } from "../../components/MenuHost";
 import { guarded, toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
-import { formatTime } from "../../lib/format";
 import { useNav, type NavTarget } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { PIPELINE_LABELS, STATE_LABELS } from "../gitlab/labels";
@@ -145,13 +145,13 @@ function CodeRefItem({ item: r, issueKey }: { item: CodeRef; issueKey: string })
           <span className="ellipsis">
             · 最近提交：{r.title}
             {r.author && ` · ${r.author}`}
-            {r.at && ` · ${formatTime(r.at)}`}
+            {r.at && <> · <Time value={r.at} /></>}
           </span>
         )}
         {r.kind !== "branch" && r.author && (
           <span className="nowrap">
             · {r.author}
-            {r.at && ` · ${formatTime(r.at)}`}
+            {r.at && <> · <Time value={r.at} /></>}
           </span>
         )}
       </div>
@@ -232,7 +232,7 @@ function Sources({ sources, issueKey }: { sources: CodeRefSource[]; issueKey: st
         >
           {first.author ?? "某人"} 的评论
         </button>
-        {first.at && ` · ${formatTime(first.at)}`}
+        {first.at && <> · <Time value={first.at} /></>}
         {more}
       </span>
     );
@@ -252,7 +252,7 @@ function BranchCommit({ commit: c, onOpen }: { commit: Commit; onOpen: () => voi
         <code>{c.shortId}</code>
         <span className="ellipsis grow">{c.title}</span>
         <span className="muted nowrap">
-          {c.authorName} · {formatTime(c.authoredDate)}
+          {c.authorName} · <Time value={c.authoredDate} />
         </span>
       </button>
     </li>

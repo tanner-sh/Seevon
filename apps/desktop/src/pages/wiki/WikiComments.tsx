@@ -1,10 +1,10 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { MessageSquare, Reply } from "lucide-react";
 import { api, errorMessage, type WikiComment } from "../../api";
 import { Avatar, ErrorBox, Skeleton } from "../../components/common";
 import { CommentBox } from "../../components/CommentBox";
 import { RichHtml } from "../../components/RichHtml";
-import { formatTime } from "../../lib/format";
 
 /** 页面评论：页面底部的评论和行内评论，按回复关系缩进显示；可以发表评论和回复。 */
 export function WikiComments({ pageId }: { pageId: string }) {
@@ -52,7 +52,7 @@ export function WikiComments({ pageId }: { pageId: string }) {
               <div className="wiki-comment-head">
                 <Avatar name={c.author} size={22} />
                 <strong>{c.author}</strong>
-                <span className="muted small">{formatTime(c.created)}</span>
+                <span className="muted small"><Time value={c.created} /></span>
                 <span className="spacer" />
                 <button className="btn subtle small-btn" onClick={() => setReplyTo(replyTo === c.id ? null : c.id)}>
                   <Reply size={13} />

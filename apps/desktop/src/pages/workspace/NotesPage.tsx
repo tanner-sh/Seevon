@@ -1,10 +1,10 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { NotepadText, Pin, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { api, errorMessage, type DocSummary } from "../../api";
 import { ErrorBox } from "../../components/common";
 import { useContextMenu } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
-import { formatTime } from "../../lib/format";
 import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { DocPane } from "./DocPane";
@@ -107,7 +107,7 @@ export function NotesPage() {
               <li key={n.id} className="doc-item" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <div className="grow ellipsis">
                   <div className="doc-item-title">{n.title || "无标题"}</div>
-                  <div className="muted small">删除于 {formatTime(new Date(n.updatedAt).toISOString())}</div>
+                  <div className="muted small">删除于 <Time value={n.updatedAt} /></div>
                 </div>
                 <button className="btn small-btn" onClick={() => void restore(n.id)}>
                   <RotateCcw size={12} /> 恢复
@@ -144,7 +144,7 @@ export function NotesPage() {
                   </span>
                   {n.excerpt && <span className="doc-item-excerpt muted small">{n.excerpt}</span>}
                   <span className="muted small">
-                    {formatTime(new Date(n.updatedAt).toISOString())}
+                    <Time value={n.updatedAt} />
                     {n.tags.length > 0 && ` · ${n.tags.map((t) => `#${t}`).join(" ")}`}
                   </span>
                 </button>

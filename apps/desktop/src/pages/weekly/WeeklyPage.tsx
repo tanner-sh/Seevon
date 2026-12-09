@@ -1,10 +1,10 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type Draft, type DraftGroup, type OutlineItem, type WeeklyView } from "../../api";
 import { CalendarPlus, ExternalLink, History, RefreshCw, Save, Sparkles } from "lucide-react";
 import { ErrorBox, Modal, NotConfigured, Skeleton } from "../../components/common";
-import { formatTime } from "../../lib/format";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { OutlineEditor, withIds, withoutIds, type EditorItem } from "./OutlineEditor";
@@ -196,7 +196,7 @@ export function WeeklyPage() {
               <button className="link" onClick={() => openUrl(view.pageUrl)}>
                 {view.pageTitle} <ExternalLink size={11} />
               </button>{" "}
-              · 版本 {view.version} · {view.modifiedBy} 于 {formatTime(view.modifiedAt)} 更新
+              · 版本 {view.version} · {view.modifiedBy} 于 <Time value={view.modifiedAt} /> 更新
             </p>
           </div>
           <div className="actions">

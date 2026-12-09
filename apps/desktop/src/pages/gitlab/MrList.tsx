@@ -1,10 +1,10 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useState } from "react";
 import { CircleAlert, MessageSquare } from "lucide-react";
 import { api, errorMessage, type GlProjectRef, type MergeRequest, type MrScope, type MrState } from "../../api";
 import { Avatar, ErrorBox, Skeleton } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
 import { useDetailRowOpen } from "../../components/DetailWindowActions";
-import { formatTime } from "../../lib/format";
 import { useNav, usePageReturn } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
@@ -124,7 +124,7 @@ export function MrListItem({
               {mr.userNotesCount}
             </>
           )}
-          <span>{formatTime(mr.updatedAt)}</span>
+          <span><Time value={mr.updatedAt} /></span>
         </span>
       </div>
     </div>

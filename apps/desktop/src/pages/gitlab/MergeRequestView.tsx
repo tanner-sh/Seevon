@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -310,7 +311,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
           <MrStatePill mr={mr} />
           <Avatar name={mr.author.name} size={18} />
           <span>
-            {mr.author.name} 创建于 {formatTime(mr.createdAt)}
+            {mr.author.name} 创建于 <Time value={mr.createdAt} />
           </span>
           <span className="mr-branches">
             <code title="源分支">{mr.sourceBranch}</code>
@@ -420,7 +421,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
                           <CircleDot size={12} />
                           <strong>{n.author.name}</strong>
                           <span className="ellipsis">{systemText(n.body)}</span>
-                          <span className="mr-note-time">{formatTime(n.createdAt)}</span>
+                          <span className="mr-note-time"><Time value={n.createdAt} /></span>
                         </li>
                       ))
                     ) : (
@@ -711,7 +712,7 @@ function Thread({ discussion: d, actions, compact, outdated, onShowDiff }: { dis
             <div className="wiki-comment-head">
               <Avatar name={n.author.name} size={22} />
               <strong>{n.author.name}</strong>
-              <span className="muted small">{formatTime(n.createdAt)}</span>
+              <span className="muted small"><Time value={n.createdAt} /></span>
               <span className="spacer" />
               {actions.me?.id === n.author.id && editing !== n.id && (
                 <>

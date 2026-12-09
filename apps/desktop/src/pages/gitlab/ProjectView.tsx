@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type Branch, type Commit, type CommitDetail, type Comparison, type Pipeline, type PipelineJob, type Project } from "../../api";
@@ -5,7 +6,6 @@ import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Circle
 import { Avatar, ErrorBox, Skeleton, Spinner } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
 import { DetailWindowContext, useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
-import { formatTime } from "../../lib/format";
 import { useNav } from "../../state/nav";
 import { CodeBrowser, type CodeLocation } from "./CodeView";
 import { branchMenu, commitMenu } from "./gitlabMenu";
@@ -324,7 +324,7 @@ export function PipelineJobsPanel({ projectId, pipelineId }: { projectId: number
                   {failReason && <span className="due-chip overdue">{failReason}</span>}
                   <span className="spacer" />
                   {dur && <span className="muted small nowrap">{dur}</span>}
-                  {job.finishedAt && <span className="muted small nowrap">{formatTime(job.finishedAt)}</span>}
+                  {job.finishedAt && <span className="muted small nowrap"><Time value={job.finishedAt} /></span>}
                   {job.webUrl && (
                     <button
                       type="button"
@@ -425,7 +425,7 @@ function PipelinesTab({ projectId, branch }: { projectId: number; branch: string
                   {p.sha && <code className="muted small">{p.sha.slice(0, 8)}</code>}
                   {p.source && <span className="muted small">· {p.source}</span>}
                   <span className="spacer" />
-                  {at && <span className="muted small nowrap">{formatTime(at)}</span>}
+                  {at && <span className="muted small nowrap"><Time value={at} /></span>}
                   {p.webUrl && (
                     <button
                       type="button"
@@ -509,7 +509,7 @@ export function CommitList({ projectId, commits, onOpen }: { projectId: number; 
             <span className="commit-text">
               <span className="commit-title ellipsis">{c.title}</span>
               <span className="muted small">
-                {c.authorName} · {formatTime(c.authoredDate)}
+                {c.authorName} · <Time value={c.authoredDate} />
               </span>
             </span>
             <code>{c.shortId}</code>
@@ -553,7 +553,7 @@ export function CommitDetailView({ projectId, projectPath, sha, onBack }: { proj
           <div className="commit-head">
             <h2>{detail.commit.title}</h2>
             <p className="muted small">
-              {detail.commit.authorName} · {formatTime(detail.commit.authoredDate)} · <code>{detail.commit.shortId}</code>
+              {detail.commit.authorName} · <Time value={detail.commit.authoredDate} /> · <code>{detail.commit.shortId}</code>
               {detail.commit.webUrl && (
                 <>
                   {" "}
@@ -631,7 +631,7 @@ function BranchesTab({ branches, projectUrl, onOpen, onCreateMr }: { branches: B
                 {b.merged && <span className="tag muted-tag">已合并</span>}
               </span>
               <span className="muted small ellipsis">
-                {b.commit.title} · {b.commit.authorName} · {formatTime(b.commit.authoredDate)}
+                {b.commit.title} · {b.commit.authorName} · <Time value={b.commit.authoredDate} />
               </span>
               </span>
               {!b.default && !b.merged && (

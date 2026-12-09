@@ -43,6 +43,15 @@ export function today(): string {
   return dayString(new Date());
 }
 
+/** 从 `from` 到 `to` 相差的天数（日期格式 YYYY-MM-DD）。 */
+export function daysBetween(from: string, to: string): number {
+  const utc = (day: string) => {
+    const [y, m, d] = day.split("-").map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((utc(to) - utc(from)) / 86400000);
+}
+
 export function addDays(day: string, days: number): string {
   const [y, m, d] = day.split("-").map(Number);
   return dayString(new Date(y, m - 1, d + days));

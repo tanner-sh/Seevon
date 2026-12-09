@@ -2008,7 +2008,8 @@ html.mac .shell.sidebar-hidden { --toolbar-slot-left: 118px; }
 .toolbar-slot > .segmented { align-self: center; }
 .toolbar-segmented { flex-wrap: nowrap; }
 .hub-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.hub-body { flex: 1; min-height: 0; overflow: hidden; }
+/* 分栏视图（问题列表、Wiki）占满高度、各栏自己滚动；动态、统计、周报等普通页面在这里整体滚动 */
+.hub-body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 
 /* ============ 网络不可用：安静的灰色提示 ============ */
 

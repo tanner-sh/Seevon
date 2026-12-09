@@ -1,31 +1,53 @@
 // 我的问题的到期、停滞提醒：定期检查，每天发一次系统通知，各界面共享最新结果。
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api, type Reminder, type ReminderIssueChange, type ReminderKind, type Reminders } from "../api";
 import { useJiraIssueChange } from "./jiraChanges";
 import { parseTime } from "./format";
 import { notify } from "./notify";
-import { today } from "./workspace";
+import { useToday } from "./clock";
+import { daysBetween, today } from "./workspace";
 
 const REMINDERS_EVENT = "seevon-reminders";
 const NOTIFIED_KEY = "seevon.jira.remindedToday";
 /** 早于这个钟点不发每天的汇总通知。 */
 const NOTIFY_HOUR = 9;
 
-let latest: Reminders | null = null;
+/** 检查结果及检查当天的日期：结果里的天数是相对那一天算的。 */
+interface Snapshot {
+  reminders: Reminders;
+  day: string;
+}
+
+let latest: Snapshot | null = null;
 let requestId = 0;
 let initialCheck: Promise<Reminders> | null = null;
+/** 已经为哪一天重新检查过，避免多个界面同时跨天时重复请求。 */
+let newDayCheck = "";
 const pendingChanges = new Map<string, ReminderIssueChange>();
 
 function publish(reminders: Reminders) {
-  latest = reminders;
-  window.dispatchEvent(new CustomEvent(REMINDERS_EVENT, { detail: reminders }));
+  latest = { reminders, day: today() };
+  window.dispatchEvent(new CustomEvent(REMINDERS_EVENT, { detail: latest }));
 }
 
-/** 最近一次检查的结果；尚未检查时为 null。 */
+/** 把旧结果推算到 `day`：到期天数减少、未更新天数增加，并相应更新类型（快到期→今天→逾期）。 */
+function rebase({ reminders, day: checkedOn }: Snapshot, day: string): Reminders {
+  const shift = daysBetween(checkedOn, day);
+  if (shift === 0) return reminders;
+  const items = reminders.items.map((r): Reminder => {
+    if (r.kind === "stale") return { ...r, days: r.days + shift };
+    const days = r.days - shift;
+    return { ...r, days, kind: days < 0 ? "overdue" : days === 0 ? "today" : "soon" };
+  });
+  return { ...reminders, items };
+}
+
+/** 最近一次检查的结果（天数按当前日期计算）；尚未检查时为 null。 */
 export function useReminders(): Reminders | null {
-  const [reminders, setReminders] = useState<Reminders | null>(latest);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(latest);
+  const day = useToday();
   useEffect(() => {
-    const onChange = (e: Event) => setReminders((e as CustomEvent<Reminders>).detail);
+    const onChange = (e: Event) => setSnapshot((e as CustomEvent<Snapshot>).detail);
     window.addEventListener(REMINDERS_EVENT, onChange);
     if (!latest && !initialCheck) {
       initialCheck = checkReminders(false);
@@ -33,7 +55,13 @@ export function useReminders(): Reminders | null {
     }
     return () => window.removeEventListener(REMINDERS_EVENT, onChange);
   }, []);
-  return reminders;
+  // 跨天后重新检查一次，收入新进入提醒范围的问题；结果回来前（或检查失败时）先按日期推算
+  useEffect(() => {
+    if (!latest || latest.day === day || newDayCheck === day) return;
+    newDayCheck = day;
+    void checkReminders(false).catch(() => {});
+  }, [day]);
+  return useMemo(() => (snapshot ? rebase(snapshot, day) : null), [snapshot, day]);
 }
 
 /** 检查一次；`withNotify` 为真时按设置发送系统通知（每天一次汇总，之后只通知新出现的）。 */

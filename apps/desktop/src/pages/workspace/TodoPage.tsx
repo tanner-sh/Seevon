@@ -1,3 +1,5 @@
+import { useMinute, useToday } from "../../lib/clock";
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
@@ -21,7 +23,6 @@ import { useContextMenu } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { toast } from "../../components/Toast";
 import { refreshAttention } from "../../lib/attention";
-import { formatTime } from "../../lib/format";
 import {
   addDays,
   formatDay,
@@ -96,7 +97,7 @@ export function TodoPage() {
   const [view, setView] = useState<View>("today");
   const [selected, setSelected] = useState<string | null>(current.todoId ?? null);
   const [syncNote, setSyncNote] = useState<string | null>(null);
-  const day = today();
+  const day = useToday();
 
   const load = useCallback(async () => {
     try {
@@ -286,7 +287,7 @@ export function TodoPage() {
               <li key={t.id} className="doc-item" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <div className="grow ellipsis">
                   <div className="doc-item-title">{t.title || "无标题"}</div>
-                  <div className="muted small">删除于 {formatTime(new Date(t.updatedAt).toISOString())}</div>
+                  <div className="muted small">删除于 <Time value={t.updatedAt} /></div>
                 </div>
                 <button type="button" className="btn small-btn" onClick={() => void restoreTodo(t.id)}>
                   <RotateCcw size={12} /> 恢复
@@ -449,6 +450,8 @@ function TodoRow(props: {
   onContextMenu: (e: React.MouseEvent) => void;
 }) {
   const { todo, day, selected, menuOpen, delegatedTask, onOpenTask, onSelect, onToggle } = props;
+  // 提醒时间是否已过随时间变化
+  useMinute();
   const overdue = !todo.done && todo.due !== null && todo.due < day;
   return (
     <li className={`todo-row${selected ? " selected" : ""}${menuOpen ? " menu-target" : ""}${todo.done ? " done" : ""}`} onClick={onSelect} onContextMenu={props.onContextMenu}>

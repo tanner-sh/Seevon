@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useMinute, useToday } from "../lib/clock";
+import { Time } from "../components/Time";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, Clock3, ExternalLink, PackageCheck, Plug, Plus, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type Artifact, type Project, type Task, type WeeklyView, type WikiRecent } from "../api";
 import { ErrorBox, Skeleton, StatusPill, SysImg } from "../components/common";
-import { formatTime } from "../lib/format";
 import { matchesMyUnresolvedIssue, removeIssueFromResult, updateIssueInResult, useJiraIssueChange } from "../lib/jiraChanges";
 import { openLink } from "../lib/links";
 import { reminderLabel, useReminders } from "../lib/reminders";
@@ -15,7 +16,7 @@ import { useIssueMenu } from "./jira/issueMenu";
 import { MY_UNRESOLVED_JQL } from "./jira/jql";
 import { AttentionCalm, AttentionCard } from "./workspace/AttentionCard";
 import { TodayTodos } from "./workspace/TodayTodos";
-import { today, useWorkspaceRefresh } from "../lib/workspace";
+import { useWorkspaceRefresh } from "../lib/workspace";
 import { clock, eventTarget, reportText, ReportDialog, timeline, WORK_ICONS } from "./workspace/WorkLog";
 import { DelegateTaskGate, TaskStatusPillGate } from "../components/DelegateTaskGate";
 
@@ -105,6 +106,8 @@ export function HomePage() {
     return api.subscribe(TASKS_EVENT, loadIntelligence);
   }, []);
 
+  // 问候语随时间更新
+  useMinute();
   const now = new Date();
   const greeting = now.getHours() < 12 ? "上午好" : now.getHours() < 18 ? "下午好" : "晚上好";
 
@@ -159,7 +162,7 @@ export function HomePage() {
                         <Sparkles size={13} className="muted" />
                         <span className="ellipsis grow">{t.title}</span>
                         <TaskStatusPillGate status={t.status} small />
-                        <span className="muted small nowrap">{formatTime(new Date(t.updatedAt).toISOString())}</span>
+                        <span className="muted small nowrap"><Time value={t.updatedAt} /></span>
                       </button>
                     </li>
                   ))}
@@ -191,7 +194,7 @@ export function HomePage() {
                           {a.title}
                         </button>
                         <span className="pill small">{ARTIFACT_KIND_LABELS?.[a.kind] ?? a.kind}</span>
-                        <span className="muted small nowrap">{formatTime(new Date(a.createdAt).toISOString())}</span>
+                        <span className="muted small nowrap"><Time value={a.createdAt} /></span>
                         {a.externalUrl && (
                           <button
                             type="button"
@@ -264,7 +267,7 @@ export function HomePage() {
                               </span>
                             )}
                             <StatusPill status={i.status} />
-                            <span className="muted small nowrap">{formatTime(i.updated)}</span>
+                            <span className="muted small nowrap"><Time value={i.updated} /></span>
                           </button>
                         </li>
                       ))}
@@ -295,7 +298,7 @@ export function HomePage() {
                           <span className="ellipsis grow">
                             {p.title} <span className="muted small">{p.space}</span>
                           </span>
-                          <span className="muted small nowrap">{formatTime(new Date(p.at).toISOString())}</span>
+                          <span className="muted small nowrap"><Time value={p.at} /></span>
                         </button>
                       </li>
                     ))}
@@ -323,7 +326,7 @@ export function HomePage() {
                         <span className="ellipsis grow">
                           <strong>{p.name}</strong> <span className="muted small">{p.pathWithNamespace}</span>
                         </span>
-                        <span className="muted small nowrap">{formatTime(p.lastActivityAt)}</span>
+                        <span className="muted small nowrap"><Time value={p.lastActivityAt} /></span>
                       </button>
                     </li>
                   ))}
@@ -357,10 +360,12 @@ export function HomePage() {
 
 function WorkLogCard() {
   const { navigate } = useNav();
-  const day = today();
+  const day = useToday();
   const [wsRev, setWsRev] = useState({});
   useWorkspaceRefresh(() => setWsRev({}));
-  const [log] = useLoad(true, () => api.wsWorklog(day), undefined, wsRev);
+  // 跨天后改为加载新一天的日志
+  const revision = useMemo(() => ({ wsRev, day }), [wsRev, day]);
+  const [log] = useLoad(true, () => api.wsWorklog(day), undefined, revision);
   const [report, setReport] = useState<string | null>(null);
   return (
     <div className="card home-card">

@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
@@ -28,7 +29,6 @@ import { DocPane } from "./DocPane";
 import { copyTitleItem, deleteItem } from "./docMenu";
 import { guarded, toast } from "../../components/Toast";
 import { issueToPage, reclipWikiPage, wikiToPage, wikiVersionOf } from "./kbImport";
-import { formatTime } from "../../lib/format";
 import { pageIdOf } from "../../lib/wiki";
 import { WikiDiff } from "../wiki/HistoryDialog";
 
@@ -279,7 +279,7 @@ export function KnowledgePage() {
               <li key={p.id} className="doc-item" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <div className="grow ellipsis">
                   <div className="doc-item-title">{p.title || "无标题"}</div>
-                  <div className="muted small">删除于 {formatTime(new Date(p.updatedAt).toISOString())}</div>
+                  <div className="muted small">删除于 <Time value={p.updatedAt} /></div>
                 </div>
                 <button type="button" className="btn small-btn" onClick={() => void restore(p.id)}>
                   <RotateCcw size={12} /> 恢复
@@ -468,7 +468,7 @@ function ClipStatus({ doc }: { doc: Doc }) {
     <div className="notice info">
       <FileInput size={14} />
       <span className="grow">
-        Wiki 原页面已更新到第 {latest.version} 版（{latest.by}，{formatTime(latest.when)}），这里剪藏的是第 {clipped} 版。
+        Wiki 原页面已更新到第 {latest.version} 版（{latest.by}，<Time value={latest.when} />），这里剪藏的是第 {clipped} 版。
       </span>
       <button className="btn small-btn" onClick={() => setDialog("diff")}>
         查看变化

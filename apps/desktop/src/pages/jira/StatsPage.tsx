@@ -1,3 +1,4 @@
+import { useToday } from "../../lib/clock";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { api, errorMessage, type BucketCount, type IssueSummary, type JiraPersonalStats } from "../../api";
@@ -62,7 +63,10 @@ export function StatsPage() {
   const [stats, setStats] = useState<JiraPersonalStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const previewRange = useMemo(() => rangeOf(period), [period]);
+  // 跨天后“本周”“本月”等时间段随之变化，重新统计
+  const day = useToday();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const previewRange = useMemo(() => rangeOf(period), [period, day]);
   const activeRange = useMemo(
     () => (stats && stats.period === period ? { from: stats.from, to: stats.to } : stats ? { from: stats.from, to: stats.to } : previewRange),
     [stats, period, previewRange],
@@ -90,7 +94,7 @@ export function StatsPage() {
     return () => {
       alive = false;
     };
-  }, [period, isReady]);
+  }, [period, isReady, day]);
 
   if (!isReady("jira")) {
     return (

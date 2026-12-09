@@ -1,8 +1,8 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useState } from "react";
 import { Blocks, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { api, errorMessage, SETTINGS_CHANGED_EVENT, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
 import { CodeSnippet, ErrorBox, SwitchRow } from "../../components/common";
-import { formatTime } from "../../lib/format";
 
 const WRITE_SERVICES: { service: Service; title: string; description: string }[] = [
   { service: "jira", title: "允许写入 Jira", description: "建单、流转、评论、记工时" },
@@ -240,7 +240,7 @@ export function CliMcpSettingsCard() {
                     <span className={`tone-chip ${item.allowed ? "ok" : "error"}`}>{item.allowed ? "已放行" : "已拦截"}</span>
                   </div>
                   <div className="muted small">
-                    {formatTime(new Date(item.at).toISOString())} · {item.actor}
+                    <Time value={item.at} /> · {item.actor}
                     {item.detail ? ` · ${item.detail}` : ""}
                     {!item.allowed && item.error ? ` · ${item.error}` : ""}
                   </div>

@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type GlProjectRef, type MrScope, type MrState, type Project } from "../../api";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -8,7 +9,6 @@ import { ResizableSplit } from "../../components/ResizableSplit";
 import { detailWindowMenuItem, openDetailWindow } from "../../components/DetailWindowActions";
 import { toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
-import { formatTime } from "../../lib/format";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { MergeRequestView } from "./MergeRequestView";
@@ -312,7 +312,7 @@ export function GitlabPage() {
               >
                 <div className="issue-item-top">
                   <span className="issue-key ellipsis">{p.name}</span>
-                  <span className="muted small nowrap project-time">{formatTime(p.lastActivityAt)}</span>
+                  <span className="muted small nowrap project-time"><Time value={p.lastActivityAt} /></span>
                   <button
                     className={`star${starred.includes(p.id) ? " on" : ""}`}
                     onClick={(e) => {

@@ -1,3 +1,5 @@
+import { useMinute } from "../../lib/clock";
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, Clock, Copy, GitCommitHorizontal, History, Link, Lock, MessageSquare, Pencil, Plus, Reply, Trash2 } from "lucide-react";
 import { api, errorMessage, type Comment, type CommentLevel, type CommentVisibility, type HistoryEntry, type IssueDetail, type Worklog } from "../../api";
@@ -211,7 +213,7 @@ function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDelete
             </span>
           )}
           <span className="muted small" title={edited ? `修改于 ${formatTime(c.updated)}` : undefined}>
-            {formatTime(c.created)}
+            <Time value={c.created} />
             {edited && "（已编辑）"}
           </span>
           <span className="spacer" />
@@ -365,7 +367,7 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
                     <strong>{w.author}</strong>
                     <span className="muted small">记录了</span>
                     <strong>{localizeDuration(w.timeSpent)}</strong>
-                    <span className="muted small">· 开始于 {formatTime(w.started)}</span>
+                    <span className="muted small">· 开始于 <Time value={w.started} /></span>
                   </div>
                   {w.comment && <div className="pre-wrap">{w.comment}</div>}
                 </div>
@@ -488,6 +490,8 @@ function formatSpan(ms: number): string {
 
 /** 状态流转记录：每次流转、执行人，以及在原状态停留的时间；下面汇总每个状态累计停留的时间。 */
 function StatusFlow({ issue }: { issue: IssueDetail }) {
+  // 当前状态的停留时间算到现在，随时间更新
+  useMinute();
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -531,7 +535,7 @@ function StatusFlow({ issue }: { issue: IssueDetail }) {
               </td>
               <td className="nowrap">{formatSpan(r.stay)}</td>
               <td className="nowrap">{r.author}</td>
-              <td className="nowrap muted">{formatTime(r.at)}</td>
+              <td className="nowrap muted"><Time value={r.at} /></td>
             </tr>
           ))}
           <tr className="muted">
@@ -586,7 +590,7 @@ function HistoryList({ issueKey, created, reporter }: { issueKey: string; create
           <div className="history-card">
             <div className="comment-meta">
               <strong>{h.author}</strong>
-              <span className="muted small">{formatTime(h.created)}</span>
+              <span className="muted small"><Time value={h.created} /></span>
             </div>
             {h.items.map((item, i) => (
               <div className="history-item" key={i}>
@@ -607,7 +611,7 @@ function HistoryList({ issueKey, created, reporter }: { issueKey: string; create
         <div className="history-card">
           <div className="comment-meta">
             <strong>{reporter ?? "未知"}</strong>
-            <span className="muted small">创建了问题 · {formatTime(created)}</span>
+            <span className="muted small">创建了问题 · <Time value={created} /></span>
           </div>
         </div>
       </li>

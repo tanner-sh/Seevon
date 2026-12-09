@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
@@ -20,7 +21,6 @@ import {
 } from "../../api";
 import { CodeSnippet, ErrorBox, Modal, Skeleton } from "../../components/common";
 import { toast } from "../../components/Toast";
-import { formatTime } from "../../lib/format";
 import { openLink } from "../../lib/links";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -166,7 +166,7 @@ export function ArtifactsPage() {
                       {a.summary && <div className="muted small ellipsis">{a.summary}</div>}
                     </div>
 
-                    <span className="muted small nowrap">{formatTime(new Date(a.createdAt).toISOString())}</span>
+                    <span className="muted small nowrap"><Time value={a.createdAt} /></span>
 
                     <button type="button" className="btn subtle small-btn" onClick={() => setPreviewing(a)}>
                       <Eye size={13} /> 预览

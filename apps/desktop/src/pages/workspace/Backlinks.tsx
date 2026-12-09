@@ -1,7 +1,7 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpen, CheckSquare, Link2, NotepadText, Sparkles, Square } from "lucide-react";
 import { api, TASKS_EVENT, type Backlink } from "../../api";
-import { formatTime } from "../../lib/format";
 import { useWorkspaceRefresh } from "../../lib/workspace";
 import { useNav, type NavTarget } from "../../state/nav";
 
@@ -77,7 +77,7 @@ export function Backlinks(props: {
                   <Icon size={14} className="muted" />
                   <span className="muted small nowrap">{KIND_LABEL[l.kind]}</span>
                   <span className={`ellipsis grow${l.done ? " strike" : ""}`}>{l.title || "无标题"}</span>
-                  <span className="muted small nowrap">{formatTime(new Date(l.updatedAt).toISOString())}</span>
+                  <span className="muted small nowrap"><Time value={l.updatedAt} /></span>
                 </button>
               </li>
             );

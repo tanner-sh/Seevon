@@ -1,3 +1,5 @@
+import { useToday } from "../../lib/clock";
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useState } from "react";
 import {
   BookText,
@@ -15,7 +17,6 @@ import {
 import { api, errorMessage, type AttentionItem, type Todo } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
-import { formatTime } from "../../lib/format";
 import {
   attentionTarget,
   attentionToTodo,
@@ -23,7 +24,7 @@ import {
   refreshAttention,
   useAttention,
 } from "../../lib/attention";
-import { addDays, today, useWorkspaceRefresh } from "../../lib/workspace";
+import { addDays, useWorkspaceRefresh } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 
 /**
@@ -38,7 +39,7 @@ export function AttentionCard() {
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const day = today();
+  const day = useToday();
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -137,7 +138,7 @@ export function AttentionCard() {
                 </button>
                 {item.reason && <span className="muted small ellipsis">{item.reason}</span>}
               </div>
-              {item.at > 0 && <span className="muted small nowrap">{formatTime(new Date(item.at).toISOString())}</span>}
+              {item.at > 0 && <span className="muted small nowrap"><Time value={item.at} /></span>}
               <span className="row-actions">
                 {item.source === "task" || item.source === "todo" ? (
                   <button className="btn small-btn" onClick={() => open(item)}>

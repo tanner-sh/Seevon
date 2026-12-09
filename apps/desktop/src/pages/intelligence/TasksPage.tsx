@@ -1,3 +1,4 @@
+import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, Plus, Search, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type AgentProfile, type Task } from "../../api";
@@ -5,7 +6,6 @@ import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { toast } from "../../components/Toast";
-import { formatTime } from "../../lib/format";
 import { useNav } from "../../state/nav";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
 import { FastThreadComposer } from "./FastThreadComposer";
@@ -145,7 +145,7 @@ export function TasksPage() {
                     </span>
                     <span className="doc-item-excerpt muted small">{t.objective}</span>
                     <span className="muted small">
-                      {TRACK_LABELS[track]} · v{t.revision} · {formatTime(new Date(t.updatedAt).toISOString())}
+                      {TRACK_LABELS[track]} · v{t.revision} · <Time value={t.updatedAt} />
                     </span>
                   </button>
                 </li>
