@@ -103,7 +103,8 @@ codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier "com.seev
 # macOS securityd 对无 TeamIdentifier 的本地自签证书仍按二进制 cdhash 校验钥匙串 Partition ID，每次重编译都会重复弹框。
 # 因此本地自签构建自动启用 Seevon 原生 0600 私有凭据文件（credentials.json），优先复用当前已运行/已授权旧版无损导出，后续永久零弹窗。
 HAS_TEAM_ID=0
-if ! codesign -dvv "$BUILT_APP" 2>&1 | grep -Fq "TeamIdentifier=not set"; then
+CODESIGN_INFO="$(codesign -dvv "$BUILT_APP" 2>&1 || true)"
+if [[ "$CODESIGN_INFO" != *"TeamIdentifier=not set"* ]]; then
   HAS_TEAM_ID=1
 fi
 LOCAL_CRED_DIR="$HOME/Library/Application Support/com.seevon.desktop"
