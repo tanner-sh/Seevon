@@ -99,6 +99,20 @@ for bin in "$BUILT_APP/Contents/MacOS/"*; do
 done
 codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier "com.seevon.desktop" "$BUILT_APP"
 
+# 检测当前签名是否具备付费 Apple Developer TeamIdentifier：
+# macOS securityd 对无 TeamIdentifier 的本地自签证书仍按二进制 cdhash 校验钥匙串 Partition ID，每次重编译都会重复弹框。
+# 因此本地自签构建自动启用 Seevon 原生 0600 私有凭据文件（credentials.json），优先复用当前已运行/已授权旧版无损导出，后续永久零弹窗。
+HAS_TEAM_ID=0
+if ! codesign -dvv "$BUILT_APP" 2>&1 | grep -Fq "TeamIdentifier=not set"; then
+  HAS_TEAM_ID=1
+fi
+LOCAL_CRED_DIR="$HOME/Library/Application Support/com.seevon.desktop"
+LOCAL_CRED_FILE="$LOCAL_CRED_DIR/credentials.json"
+
+if [[ "$HAS_TEAM_ID" -eq 0 && ! -f "$LOCAL_CRED_FILE" && -x "/Applications/Seevon.app/Contents/MacOS/seevon" ]]; then
+  /Applications/Seevon.app/Contents/MacOS/seevon auth use-local-store >/dev/null 2>&1 || true
+fi
+
 echo "[install-macos-local] 正在退出运行中的 Seevon..."
 osascript -e 'tell application "Seevon" to quit' 2>/dev/null || true
 for _ in 1 2 3 4 5 6; do
@@ -111,6 +125,17 @@ echo "[install-macos-local] 正在安装到 /Applications/Seevon.app..."
 rm -rf /Applications/Seevon.app
 ditto "$BUILT_APP" /Applications/Seevon.app
 xattr -dr com.apple.quarantine /Applications/Seevon.app 2>/dev/null || true
+
+if [[ "$HAS_TEAM_ID" -eq 0 && ! -f "$LOCAL_CRED_FILE" ]]; then
+  if security find-generic-password -s "com.seevon.desktop" "$KEYCHAIN" >/dev/null 2>&1; then
+    echo "[install-macos-local] 检测到历史钥匙串凭据，正在执行一次性迁移至本机 0600 私有存储（以后重装将不再弹出密码框）..."
+    /Applications/Seevon.app/Contents/MacOS/seevon --standalone auth use-local-store || true
+  else
+    mkdir -p "$LOCAL_CRED_DIR"
+    (umask 077 && printf '{}' > "$LOCAL_CRED_FILE")
+    echo "[install-macos-local] 已初始化本机 0600 私有凭据存储: $LOCAL_CRED_FILE"
+  fi
+fi
 
 LSR="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [[ -x "$LSR" ]]; then

@@ -123,7 +123,7 @@ pub struct AppContext {
     pub issue_index: Arc<IssueIndex>,
     pub wiki_index: Arc<WikiIndex>,
     events: Arc<dyn EventSink>,
-    store: Store,
+    store: RwLock<Store>,
     inner: RwLock<Inner>,
     jira_user: RwLock<Option<(String, String)>>,
     wiki_user: RwLock<Option<(String, (String, String))>>,
@@ -170,7 +170,7 @@ impl AppContext {
             wiki_index: Arc::new(WikiIndex::open(&paths.wiki_index_db())?),
             paths,
             events,
-            store,
+            store: RwLock::new(store),
             inner: RwLock::new(Inner { config, http, transfer_http, secrets: None }),
             jira_user: RwLock::new(None),
             wiki_user: RwLock::new(None),
@@ -313,7 +313,7 @@ impl AppContext {
         let mut inner = self.inner.write().unwrap();
         let old_secrets = match &inner.secrets {
             Some(s) => s.clone(),
-            None => self.store.load()?,
+            None => self.store.read().unwrap().load()?,
         };
         let mut next_secrets = old_secrets.clone();
         let next_config = mutate(&inner.config, &mut next_secrets)?;
@@ -335,7 +335,7 @@ impl AppContext {
         }
 
         if next_secrets != old_secrets {
-            self.store.save(&next_secrets)?;
+            self.store.read().unwrap().save(&next_secrets)?;
         }
         next_config.save(&self.paths.config_file())?;
 
@@ -357,7 +357,7 @@ impl AppContext {
         if self.inner.read().unwrap().secrets.is_some() {
             return Ok(());
         }
-        let loaded = self.store.load()?;
+        let loaded = self.store.read().unwrap().load()?;
         let mut inner = self.inner.write().unwrap();
         if inner.secrets.is_none() {
             inner.secrets = Some(loaded);
@@ -405,14 +405,15 @@ impl AppContext {
 
     fn update_secrets(&self, change: impl FnOnce(&mut HashMap<String, String>) -> bool) -> Result<bool> {
         let mut inner = self.inner.write().unwrap();
+        let store_snapshot = self.store.read().unwrap().clone();
         let mut secrets = match &inner.secrets {
             Some(secrets) => secrets.clone(),
-            None => self.store.load()?,
+            None => store_snapshot.load()?,
         };
         if !change(&mut secrets) {
             return Ok(false);
         }
-        self.store.save(&secrets)?;
+        store_snapshot.save(&secrets)?;
         inner.secrets = Some(secrets);
         Ok(true)
     }
@@ -438,23 +439,23 @@ impl AppContext {
     }
 
     pub fn agent_secret(&self, profile_id: &str) -> Result<Option<String>> {
-        self.store.get_agent_secret(profile_id)
+        self.store.read().unwrap().get_agent_secret(profile_id)
     }
 
     pub fn has_agent_secret(&self, profile_id: &str) -> Result<bool> {
-        self.store.has_agent_secret(profile_id)
+        self.store.read().unwrap().has_agent_secret(profile_id)
     }
 
     pub fn set_agent_secret(&self, profile_id: &str, secret: &str) -> Result<()> {
-        self.store.set_agent_secret(profile_id, secret)
+        self.store.read().unwrap().set_agent_secret(profile_id, secret)
     }
 
     pub fn delete_agent_secret(&self, profile_id: &str) -> Result<()> {
-        self.store.delete_agent_secret(profile_id)
+        self.store.read().unwrap().delete_agent_secret(profile_id)
     }
 
     pub fn webhook_secrets(&self, endpoint_id: &str) -> Result<secrets::WebhookEndpointSecrets> {
-        self.store.get_webhook_secrets(endpoint_id)
+        self.store.read().unwrap().get_webhook_secrets(endpoint_id)
     }
 
     pub fn set_webhook_secrets(
@@ -462,11 +463,64 @@ impl AppContext {
         endpoint_id: &str,
         secrets: &secrets::WebhookEndpointSecrets,
     ) -> Result<()> {
-        self.store.set_webhook_secrets(endpoint_id, secrets)
+        self.store
+            .read()
+            .unwrap()
+            .set_webhook_secrets(endpoint_id, secrets)
     }
 
     pub fn delete_webhook_secrets(&self, endpoint_id: &str) -> Result<()> {
-        self.store.delete_webhook_secrets(endpoint_id)
+        self.store.read().unwrap().delete_webhook_secrets(endpoint_id)
+    }
+
+    /// 将当前连接器、Agent 与 Webhook 凭据平滑固化到本机私有 `0600` 文件存储（`<config_dir>/credentials.json`），
+    /// 供无 Apple Developer `TeamIdentifier` 的本地自签构建彻底消除重编译后的钥匙串 `cdhash` Partition ID 弹窗。
+    pub fn migrate_secrets_to_local_files(&self) -> Result<Value> {
+        let target = self.paths.config_dir.join("credentials.json");
+        if target.is_file() {
+            *self.store.write().unwrap() = Store::File(target.clone());
+            return Ok(serde_json::json!({
+                "ok": true,
+                "path": target,
+                "created": false,
+                "migratedCount": 0,
+            }));
+        }
+
+        let all_secrets = self.secrets().unwrap_or_default();
+        let creds: HashMap<String, String> = all_secrets
+            .into_iter()
+            .filter(|(k, _)| !secrets::is_session_key(k))
+            .collect();
+        let migrated_count = creds.len();
+        secrets::write_private_atomic(&target, &serde_json::to_string(&creds)?)?;
+
+        let file_store = Store::File(target.clone());
+        if let Ok(endpoints) = self.workspace.list_webhook_endpoints() {
+            for ep in endpoints {
+                if let Ok(sec) = self.webhook_secrets(&ep.id)
+                    && !sec.is_empty()
+                {
+                    let _ = file_store.set_webhook_secrets(&ep.id, &sec);
+                }
+            }
+        }
+        #[cfg(feature = "intelligence")]
+        if let Ok(profiles) = self.workspace.list_agent_profiles() {
+            for ap in profiles {
+                if let Ok(Some(sec)) = self.agent_secret(&ap.id) {
+                    let _ = file_store.set_agent_secret(&ap.id, &sec);
+                }
+            }
+        }
+
+        *self.store.write().unwrap() = file_store;
+        Ok(serde_json::json!({
+            "ok": true,
+            "path": target,
+            "created": true,
+            "migratedCount": migrated_count,
+        }))
     }
 
     pub fn replace_web_session(&self, service: Service, previous: &str, next: Option<&str>) -> Result<()> {
@@ -487,9 +541,10 @@ impl AppContext {
         if inner.config.endpoint(service).base_url != expected_base {
             return Ok(());
         }
+        let store_snapshot = self.store.read().unwrap().clone();
         let mut secrets = match &inner.secrets {
             Some(s) => s.clone(),
-            None => self.store.load()?,
+            None => store_snapshot.load()?,
         };
         if secrets.get(&key).map(String::as_str) != Some(previous) {
             inner.secrets = Some(secrets);
@@ -500,7 +555,7 @@ impl AppContext {
         } else {
             secrets.remove(&key);
         }
-        self.store.save(&secrets)?;
+        store_snapshot.save(&secrets)?;
         inner.secrets = Some(secrets);
         drop(inner);
         if next.is_none() {
@@ -515,12 +570,13 @@ impl AppContext {
         if inner.config.endpoint(service).base_url != expected_base {
             return Ok(false);
         }
+        let store_snapshot = self.store.read().unwrap().clone();
         let mut secrets = match &inner.secrets {
             Some(s) => s.clone(),
-            None => self.store.load()?,
+            None => store_snapshot.load()?,
         };
         secrets.insert(secrets::key(service, Secret::Session), cookie.to_string());
-        self.store.save(&secrets)?;
+        store_snapshot.save(&secrets)?;
         inner.secrets = Some(secrets);
         Ok(true)
     }

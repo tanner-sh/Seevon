@@ -81,7 +81,7 @@ pub fn key(service: Service, kind: Secret) -> String {
     }
 }
 
-fn is_session_key(k: &str) -> bool {
+pub fn is_session_key(k: &str) -> bool {
     Service::ALL.iter().any(|svc| k == key(*svc, Secret::Session))
 }
 

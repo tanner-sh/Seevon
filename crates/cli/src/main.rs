@@ -328,6 +328,7 @@ mod tests {
             &["seevon", "jira", "upload", "ABC-1", "a.png", "b.log"],
             &["seevon", "wiki", "attachments", "12345"],
             &["seevon", "wiki", "upload", "12345", "arch.png"],
+            &["seevon", "auth", "use-local-store"],
             &["seevon", "wiki", "comments", "12345"],
             &["seevon", "gitlab", "pipelines", "group/repo", "--ref", "main"],
             &["seevon", "gitlab", "jobs", "group/repo", "8899"],

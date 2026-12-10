@@ -532,6 +532,8 @@ pub enum AuthCmd {
     ClearToken { service: String },
     /// 测试连接器连通性（不传服务名则测试全部已配置服务）
     Test { service: Option<String> },
+    /// 将当前连接器凭据切换并固化至本机私有 0600 文件存储（供无 Apple Team ID 的本地自签构建消除重装钥匙串弹窗）
+    UseLocalStore,
 }
 
 #[derive(Subcommand, Debug)]
@@ -1293,6 +1295,21 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode
             }
             if let Some(err) = first_err {
                 return Err(err);
+            }
+        }
+        AuthCmd::UseLocalStore => {
+            let res = b.call(c, "auth_use_local_store", json!({})).await?;
+            if json_mode {
+                print_json(&res);
+            } else {
+                let created = res.get("created").and_then(Value::as_bool).unwrap_or(false);
+                let count = res.get("migratedCount").and_then(Value::as_u64).unwrap_or(0);
+                let path = s(&res, "path");
+                if created {
+                    println!("✓ 已切换为本机私有 0600 凭据存储：{path}（无损迁移 {count} 项凭据，后续重装零钥匙串弹窗）");
+                } else {
+                    println!("✓ 当前已启用本机私有 0600 凭据存储：{path}");
+                }
             }
         }
     }

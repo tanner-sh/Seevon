@@ -202,6 +202,14 @@ async fn dispatch_inner(
             guard(RiskLevel::PrivilegedAdmin, service.key(), "清除服务凭据")?;
             out(settings_ops::clear_token(ctx, service)?)
         }
+        "auth_use_local_store" => {
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "credentials",
+                "切换并迁移凭据至本机私有 0600 文件存储",
+            )?;
+            out(ctx.migrate_secrets_to_local_files()?)
+        }
         "test_connection" => {
             let service: Service = parse_field(&params, "service")?;
             guard(RiskLevel::ReadOnly, service.key(), "")?;
@@ -2862,6 +2870,7 @@ mod tests {
             ("webhook_settings_get", json!({})),
             ("webhook_endpoints_list", json!({})),
             ("webhook_deliveries_list", json!({})),
+            ("auth_use_local_store", json!({})),
             (
                 "webhook_endpoint_save",
                 json!({
@@ -2885,7 +2894,25 @@ mod tests {
                 .iter()
                 .filter(|a| a.channel == "mcp" && !a.allowed && a.risk_level == "L3_PRIVILEGED")
                 .count()
-                >= 4
+                >= 5
+        );
+
+        // CLI 正常调用 auth_use_local_store：首次无损写出 0600 credentials.json，二次调用严格幂等
+        ctx.set_secret(Service::Jira, Secret::Token, "jira_pat_test")
+            .unwrap();
+        let mig1 = dispatch(&ctx, &cli_rw, "auth_use_local_store", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(mig1["created"].as_bool(), Some(true));
+        assert_eq!(mig1["migratedCount"].as_u64(), Some(1));
+        assert!(paths.config_dir.join("credentials.json").is_file());
+        let mig2 = dispatch(&ctx, &cli_rw, "auth_use_local_store", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(mig2["created"].as_bool(), Some(false));
+        assert_eq!(
+            ctx.secret(Service::Jira, Secret::Token).unwrap().as_deref(),
+            Some("jira_pat_test")
         );
     }
 }
