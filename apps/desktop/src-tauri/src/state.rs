@@ -22,6 +22,7 @@ impl EventSink for TauriEventSink {
 pub struct AppState {
     pub ctx: Arc<AppContext>,
     ipc: Mutex<Option<IpcServerHandle>>,
+    webhook_stop: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     #[cfg(feature = "intelligence")]
     daemon_bridge_stop: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
@@ -40,6 +41,7 @@ impl AppState {
         Ok(Self {
             ctx,
             ipc: Mutex::new(None),
+            webhook_stop: Mutex::new(None),
             #[cfg(feature = "intelligence")]
             daemon_bridge_stop: Mutex::new(None),
         })
@@ -69,6 +71,9 @@ impl AppState {
             let stop_tx = seevon_application::intelligence::spawn_daemon_event_bridge(self.ctx.clone());
             *self.daemon_bridge_stop.lock().unwrap() = Some(stop_tx);
         }
+        let webhook_stop_tx =
+            seevon_application::webhook::spawn_webhook_background_loops(self.ctx.clone());
+        *self.webhook_stop.lock().unwrap() = Some(webhook_stop_tx);
     }
 }
 

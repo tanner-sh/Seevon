@@ -273,11 +273,6 @@ pub fn run() {
             tauri::async_runtime::spawn(jira_index::sync_loop(app.handle().clone()));
             tauri::async_runtime::spawn(wiki::sync_loop(app.handle().clone()));
             tauri::async_runtime::spawn(attention::alert_loop(app.handle().clone()));
-            {
-                let ctx = app.state::<state::AppState>().ctx.clone();
-                let _webhook_stop = seevon_application::webhook::spawn_webhook_background_loops(ctx);
-                app.manage(_webhook_stop);
-            }
             tray::setup(app.handle())?;
             capture::setup(app.handle())?;
             // 本机测试通道只在开发构建中启动
