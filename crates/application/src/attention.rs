@@ -272,6 +272,17 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
         }
     }
 
+    if let Ok(endpoints) = ctx.run_ws(|ws| ws.list_webhook_endpoints()).await {
+        for ep in endpoints {
+            if ep.enabled && ep.consecutive_failures >= crate::webhook::CIRCUIT_WARNING_THRESHOLD {
+                notes.push(format!(
+                    "Webhook「{}」已连续投递失败 {} 次，请在设置中检查接收地址",
+                    ep.name, ep.consecutive_failures
+                ));
+            }
+        }
+    }
+
     Ok(AttentionView { items, notes })
 }
 

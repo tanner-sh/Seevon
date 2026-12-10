@@ -116,6 +116,23 @@ pub fn enforce_and_audit(
     decision
 }
 
+/// 针对仅允许 Desktop / CLI 读取、但严禁向 MCP 通道暴露的 L3 敏感元数据读取（如出站 Webhook 地址与投递记录）：
+/// - 对 `Desktop` 与 `Cli`（含 `--read-only`）按 `ReadOnly` 放行且不制造冗余审计日志；
+/// - 对 `Mcp` 按 `PrivilegedAdmin`（L3）硬性拒绝并写入本地拒绝审计记录。
+pub fn enforce_privileged_read(
+    ctx: &AppContext,
+    caller: &CallerInfo,
+    action: &str,
+    resource: &str,
+    detail: &str,
+) -> Result<()> {
+    if caller.channel == Channel::Mcp {
+        enforce_and_audit(ctx, caller, action, resource, RiskLevel::PrivilegedAdmin, detail)
+    } else {
+        enforce_and_audit(ctx, caller, action, resource, RiskLevel::ReadOnly, "")
+    }
+}
+
 /// 记录已在网关侧（如 MCP 工具门禁）被提前拦截拒绝的操作审计（仅非桌面端通道写入，`allowed = false`）。
 pub fn record_denied_audit(
     ctx: &AppContext,

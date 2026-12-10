@@ -7,13 +7,57 @@
 //!   `web-sessions-<profile>.json`）中，不挤占钥匙串容量；
 //! - 无 Secret Service 的无头 Linux 或受限环境下钥匙串不可用/超限时，平滑降级到私有文件存储。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use keyring::Entry;
+use serde::{Deserialize, Serialize};
 
 use crate::{Result, Service, paths};
+
+/// 独立存储于系统钥匙串或私有 `0600` 文件中的单个出站 Webhook 端点敏感凭据。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebhookEndpointSecrets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_headers: BTreeMap<String, String>,
+}
+
+impl WebhookEndpointSecrets {
+    pub fn normalized(&self) -> Self {
+        let signing_secret = self
+            .signing_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let mut secret_headers = BTreeMap::new();
+        for (k, v) in &self.secret_headers {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                secret_headers.insert(key.to_string(), val.to_string());
+            }
+        }
+        Self {
+            signing_secret,
+            secret_headers,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.signing_secret
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+            && self
+                .secret_headers
+                .iter()
+                .all(|(k, v)| k.trim().is_empty() || v.trim().is_empty())
+    }
+}
 
 const KEYCHAIN_SERVICE: &str = "com.seevon.desktop";
 const KEYCHAIN_ACCOUNT: &str = "credentials";
@@ -218,6 +262,159 @@ impl Store {
 
     pub fn delete_agent_secret(&self, agent_profile_id: &str) -> Result<()> {
         self.delete_agent_secret_with(&OsKeyring, None, agent_profile_id)
+    }
+
+    /// 独立于连接器与 Agent 的出站 Webhook 钥匙串命名空间（`credentials:webhook:<endpoint_id>`）。
+    pub fn keychain_webhook_account(&self, endpoint_id: &str) -> Result<Option<String>> {
+        validate_secret_slot_id(endpoint_id, "Webhook 端点")?;
+        Ok(match self {
+            Store::Keychain => Some(format!("{KEYCHAIN_ACCOUNT}:webhook:{endpoint_id}")),
+            Store::KeychainProfile(profile) => {
+                Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:webhook:{endpoint_id}"))
+            }
+            Store::File(_) => None,
+        })
+    }
+
+    /// 独立保存出站 Webhook 敏感凭据的私有文件（`webhook-credentials.json`，0600）。
+    pub fn webhook_credentials_file(&self) -> Result<PathBuf> {
+        self.resolve_webhook_credentials_file(None)
+    }
+
+    fn resolve_webhook_credentials_file(&self, base_override: Option<&Path>) -> Result<PathBuf> {
+        match self {
+            Store::Keychain => {
+                let base = match base_override {
+                    Some(dir) => dir.to_path_buf(),
+                    None => paths::config_dir()?,
+                };
+                Ok(base.join("webhook-credentials.json"))
+            }
+            Store::KeychainProfile(profile) => {
+                let base = match base_override {
+                    Some(dir) => dir.to_path_buf(),
+                    None => paths::config_dir()?,
+                };
+                Ok(base
+                    .join("profiles")
+                    .join(profile)
+                    .join("webhook-credentials.json"))
+            }
+            Store::File(path) => {
+                let is_standard_file = matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("credentials.json" | "dev-credentials.json")
+                );
+                if is_standard_file && let Some(parent) = path.parent() {
+                    return Ok(parent.join("webhook-credentials.json"));
+                }
+                Ok(path.with_extension("webhook-credentials.json"))
+            }
+        }
+    }
+
+    pub fn get_webhook_secrets(&self, endpoint_id: &str) -> Result<WebhookEndpointSecrets> {
+        self.get_webhook_secrets_with(&OsKeyring, None, endpoint_id)
+    }
+
+    pub fn set_webhook_secrets(
+        &self,
+        endpoint_id: &str,
+        secrets: &WebhookEndpointSecrets,
+    ) -> Result<()> {
+        self.set_webhook_secrets_with(&OsKeyring, None, endpoint_id, secrets)
+    }
+
+    pub fn delete_webhook_secrets(&self, endpoint_id: &str) -> Result<()> {
+        self.delete_webhook_secrets_with(&OsKeyring, None, endpoint_id)
+    }
+
+    fn get_webhook_secrets_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+        endpoint_id: &str,
+    ) -> Result<WebhookEndpointSecrets> {
+        validate_secret_slot_id(endpoint_id, "Webhook 端点")?;
+        let fallback_file = self.resolve_webhook_credentials_file(base_override)?;
+        let load_from_file = || -> Result<WebhookEndpointSecrets> {
+            let map = read_json_map_if_exists(&fallback_file)?;
+            match map.get(endpoint_id) {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Ok(serde_json::from_str::<WebhookEndpointSecrets>(raw)?.normalized())
+                }
+                _ => Ok(WebhookEndpointSecrets::default()),
+            }
+        };
+        match self.keychain_webhook_account(endpoint_id)? {
+            Some(account) => match backend.get_password(&account) {
+                Ok(raw) if !raw.trim().is_empty() => {
+                    Ok(serde_json::from_str::<WebhookEndpointSecrets>(&raw)?.normalized())
+                }
+                Ok(_) | Err(keyring::Error::NoEntry) => load_from_file(),
+                Err(e) if should_fallback_to_file(&e) => load_from_file(),
+                Err(e) => Err(e.into()),
+            },
+            None => load_from_file(),
+        }
+    }
+
+    fn set_webhook_secrets_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+        endpoint_id: &str,
+        secrets: &WebhookEndpointSecrets,
+    ) -> Result<()> {
+        validate_secret_slot_id(endpoint_id, "Webhook 端点")?;
+        let cleaned = secrets.normalized();
+        if cleaned.is_empty() {
+            return self.delete_webhook_secrets_with(backend, base_override, endpoint_id);
+        }
+        let encoded = serde_json::to_string(&cleaned)?;
+        let fallback_file = self.resolve_webhook_credentials_file(base_override)?;
+        let save_to_file = || -> Result<()> {
+            let mut map = read_json_map_if_exists(&fallback_file)?;
+            map.insert(endpoint_id.to_string(), encoded.clone());
+            write_private_atomic(&fallback_file, &serde_json::to_string(&map)?)?;
+            Ok(())
+        };
+        match self.keychain_webhook_account(endpoint_id)? {
+            Some(account) => match backend.set_password(&account, &encoded) {
+                Ok(()) => Ok(()),
+                Err(e) if should_fallback_to_file(&e) => save_to_file(),
+                Err(e) => Err(e.into()),
+            },
+            None => save_to_file(),
+        }
+    }
+
+    fn delete_webhook_secrets_with(
+        &self,
+        backend: &dyn KeyringBackend,
+        base_override: Option<&Path>,
+        endpoint_id: &str,
+    ) -> Result<()> {
+        validate_secret_slot_id(endpoint_id, "Webhook 端点")?;
+        if let Some(account) = self.keychain_webhook_account(endpoint_id)? {
+            match backend.delete_credential(&account) {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(e) if should_fallback_to_file(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let fallback_file = self.resolve_webhook_credentials_file(base_override)?;
+        if fallback_file.exists() {
+            let mut map = read_json_map_if_exists(&fallback_file)?;
+            if map.remove(endpoint_id).is_some() {
+                if map.is_empty() {
+                    let _ = std::fs::remove_file(&fallback_file);
+                } else {
+                    write_private_atomic(&fallback_file, &serde_json::to_string(&map)?)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn get_agent_secret_with(
@@ -516,13 +713,17 @@ fn extract_profile_from_dir(config_dir: &Path) -> Option<String> {
 }
 
 fn validate_agent_profile_id(id: &str) -> Result<()> {
+    validate_secret_slot_id(id, "Agent Profile")
+}
+
+fn validate_secret_slot_id(id: &str, kind_label: &str) -> Result<()> {
     let valid = !id.is_empty()
         && id.len() <= 128
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
     if !valid || id == "." || id == ".." {
-        return Err(crate::Error::Other(format!("非法的 Agent Profile 标识：{id}")));
+        return Err(crate::Error::Other(format!("非法的 {kind_label} 标识：{id}")));
     }
     Ok(())
 }
@@ -859,6 +1060,52 @@ mod tests {
         assert!(!dir.join("dev-credentials.json").exists());
         assert_eq!(file_store.get_agent_secret("claude-rev").unwrap().as_deref(), Some("sk-ant-999"));
         assert!(file_store.set_agent_secret("../escape", "bad").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolates_webhook_secrets_from_connectors_and_agents() {
+        let dir = temp_test_dir("webhook-secrets");
+        let keyring = MockKeyring::default();
+        let store = Store::Keychain;
+
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".into(), "Bearer hook-token-1".into());
+        let wh_secrets = WebhookEndpointSecrets {
+            signing_secret: Some("whsec_test_123".into()),
+            secret_headers: headers,
+        };
+        store
+            .set_webhook_secrets_with(&keyring, Some(&dir), "ep-1", &wh_secrets)
+            .unwrap();
+        assert_eq!(
+            store
+                .get_webhook_secrets_with(&keyring, Some(&dir), "ep-1")
+                .unwrap(),
+            wh_secrets
+        );
+        {
+            let raw = keyring.entries.lock().unwrap();
+            assert!(raw.contains_key("credentials:webhook:ep-1"));
+        }
+
+        // 文件回退模式写入独立 0600 webhook-credentials.json
+        let file_store = Store::File(dir.join("dev-credentials.json"));
+        file_store.set_webhook_secrets("ep-file", &wh_secrets).unwrap();
+        let cred_file = dir.join("webhook-credentials.json");
+        assert!(cred_file.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cred_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert_eq!(file_store.get_webhook_secrets("ep-file").unwrap(), wh_secrets);
+        file_store.delete_webhook_secrets("ep-file").unwrap();
+        assert!(file_store.get_webhook_secrets("ep-file").unwrap().is_empty());
+        assert!(!cred_file.exists());
+        assert!(file_store.set_webhook_secrets("../bad", &wh_secrets).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

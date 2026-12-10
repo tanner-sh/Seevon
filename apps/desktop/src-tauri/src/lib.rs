@@ -12,7 +12,10 @@ mod tray;
 
 #[cfg(feature = "intelligence")]
 use commands::tasks;
-use commands::{activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session, settings, weekly, wiki, worklog, workspace};
+use commands::{
+    activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session,
+    settings, webhooks, weekly, wiki, worklog, workspace,
+};
 use seevon_core::secrets::Store;
 use tauri::Manager;
 
@@ -34,6 +37,15 @@ macro_rules! app_invoke_handler {
             settings::audit_logs,
             settings::cli_mcp_status,
             settings::cli_install_path,
+            webhooks::webhook_settings_get,
+            webhooks::webhook_settings_save,
+            webhooks::webhook_endpoints_list,
+            webhooks::webhook_endpoint_save,
+            webhooks::webhook_endpoint_delete,
+            webhooks::webhook_endpoint_test,
+            webhooks::webhook_deliveries_list,
+            webhooks::webhook_delivery_retry,
+            webhooks::webhook_poll_now,
             jira::jira_cached_search,
             jira::jira_search,
             jira::jira_lookup_issue,
@@ -261,6 +273,11 @@ pub fn run() {
             tauri::async_runtime::spawn(jira_index::sync_loop(app.handle().clone()));
             tauri::async_runtime::spawn(wiki::sync_loop(app.handle().clone()));
             tauri::async_runtime::spawn(attention::alert_loop(app.handle().clone()));
+            {
+                let ctx = app.state::<state::AppState>().ctx.clone();
+                let _webhook_stop = seevon_application::webhook::spawn_webhook_background_loops(ctx);
+                app.manage(_webhook_stop);
+            }
             tray::setup(app.handle())?;
             capture::setup(app.handle())?;
             // 本机测试通道只在开发构建中启动

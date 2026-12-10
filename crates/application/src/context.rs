@@ -29,6 +29,7 @@ pub const TRANSFER_PROGRESS_EVENT: &str = "transfer-progress";
 pub const SETTINGS_CHANGED_EVENT: &str = "settings-changed";
 pub const ACTIVITY_CHANGED_EVENT: &str = "activity-changed";
 pub const JIRA_ISSUE_CHANGED_EVENT: &str = "seevon-jira-issue-changed";
+pub const WEBHOOKS_CHANGED_EVENT: &str = "webhooks-changed";
 
 /// 事件发布端口：桌面端实现为 `AppHandle::emit`，独立 CLI/MCP 实现为空操作，未来服务端实现为 SSE 广播。
 pub trait EventSink: Send + Sync {
@@ -87,6 +88,10 @@ impl CacheScope {
         self.0.is_some()
     }
 
+    pub fn id(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
     fn full_key(&self, key: &str) -> Option<String> {
         self.0.as_ref().map(|prefix| format!("{prefix}:{key}"))
     }
@@ -123,6 +128,9 @@ pub struct AppContext {
     jira_user: RwLock<Option<(String, String)>>,
     wiki_user: RwLock<Option<(String, (String, String))>>,
     pub(crate) activity_lock: tokio::sync::Mutex<()>,
+    pub(crate) webhook_poll_lock: tokio::sync::Mutex<()>,
+    pub(crate) webhook_dispatch_lock: tokio::sync::Mutex<()>,
+    pub(crate) webhook_wake: Notify,
     pub(crate) last_ws_sync: Mutex<Option<std::result::Result<SyncReport, String>>>,
     pub(crate) jira_sync_state: Mutex<JiraSyncState>,
     pub(crate) jira_wake: Notify,
@@ -167,6 +175,9 @@ impl AppContext {
             jira_user: RwLock::new(None),
             wiki_user: RwLock::new(None),
             activity_lock: tokio::sync::Mutex::new(()),
+            webhook_poll_lock: tokio::sync::Mutex::new(()),
+            webhook_dispatch_lock: tokio::sync::Mutex::new(()),
+            webhook_wake: Notify::new(),
             last_ws_sync: Mutex::new(None),
             jira_sync_state: Mutex::new(JiraSyncState::default()),
             jira_wake: Notify::new(),
@@ -440,6 +451,22 @@ impl AppContext {
 
     pub fn delete_agent_secret(&self, profile_id: &str) -> Result<()> {
         self.store.delete_agent_secret(profile_id)
+    }
+
+    pub fn webhook_secrets(&self, endpoint_id: &str) -> Result<secrets::WebhookEndpointSecrets> {
+        self.store.get_webhook_secrets(endpoint_id)
+    }
+
+    pub fn set_webhook_secrets(
+        &self,
+        endpoint_id: &str,
+        secrets: &secrets::WebhookEndpointSecrets,
+    ) -> Result<()> {
+        self.store.set_webhook_secrets(endpoint_id, secrets)
+    }
+
+    pub fn delete_webhook_secrets(&self, endpoint_id: &str) -> Result<()> {
+        self.store.delete_webhook_secrets(endpoint_id)
     }
 
     pub fn replace_web_session(&self, service: Service, previous: &str, next: Option<&str>) -> Result<()> {

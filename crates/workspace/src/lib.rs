@@ -5,6 +5,7 @@
 mod model;
 pub mod sync;
 pub mod tasks;
+pub mod webhooks;
 #[cfg(test)]
 mod tests;
 
@@ -21,8 +22,13 @@ use seevon_domain::LinkRelation;
 pub use model::*;
 pub use seevon_document::markdown::plain_text;
 pub use tasks::{CreateTaskInput, SaveAgentProfileInput, TaskRecord};
+pub use webhooks::{
+    EnqueueWebhookDeliveryInput, SaveWebhookEndpointRecordInput, WebhookDeliveryRecord,
+    WebhookDeliveryStatus, WebhookEndpointRecord, WebhookFilters, WebhookLocalAction,
+    WebhookPayloadFormat,
+};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -286,6 +292,60 @@ CREATE TABLE IF NOT EXISTS cli_mcp_audit_logs (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_logs_at ON cli_mcp_audit_logs(at DESC);
+
+-- 出站 Webhook 配置、投递队列与增量状态表（仅本机存储，严禁参与 Seevon/v1/ 文件夹同步）
+CREATE TABLE IF NOT EXISTS webhook_endpoints (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    payload_format TEXT NOT NULL DEFAULT 'json',
+    custom_template TEXT,
+    events_json TEXT NOT NULL DEFAULT '[]',
+    filters_json TEXT NOT NULL DEFAULT '{}',
+    local_action_json TEXT NOT NULL DEFAULT '{}',
+    headers_meta_json TEXT NOT NULL DEFAULT '[]',
+    proxy_mode TEXT NOT NULL DEFAULT 'auto',
+    timeout_ms INTEGER NOT NULL DEFAULT 10000,
+    max_retries INTEGER NOT NULL DEFAULT 4,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_status_at INTEGER,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    id TEXT PRIMARY KEY,
+    endpoint_id TEXT NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+    dedup_key TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    object_key TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    request_body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempt INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 5,
+    next_retry_at INTEGER NOT NULL,
+    http_status INTEGER,
+    duration_ms INTEGER,
+    response_excerpt TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(endpoint_id, dedup_key)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due
+    ON webhook_deliveries(status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint
+    ON webhook_deliveries(endpoint_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS webhook_source_state (
+    scope_key TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(item_type UNINDEXED, item_id UNINDEXED, title, body, tokenize = 'trigram');
 "#;
 
@@ -1739,7 +1799,10 @@ fn table_has_rows(conn: &Connection, table: &str) -> Result<bool> {
 }
 
 fn has_user_records(conn: &Connection) -> Result<bool> {
-    Ok(table_has_rows(conn, "todos")? || table_has_rows(conn, "docs")? || table_has_rows(conn, "tasks")?)
+    Ok(table_has_rows(conn, "todos")?
+        || table_has_rows(conn, "docs")?
+        || table_has_rows(conn, "tasks")?
+        || table_has_rows(conn, "webhook_endpoints")?)
 }
 
 fn read_schema_version(conn: &Connection) -> Result<Option<u32>> {
@@ -1922,11 +1985,13 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
     let artifacts_missing_v3 =
         has_table(conn, "artifacts")? && !has_column(conn, "artifacts", "candidate_hash")?;
     let missing_task_events = !has_table(conn, "task_events")?;
+    let missing_webhooks = !has_table(conn, "webhook_endpoints")?;
     let needs_upgrade = from_version < CURRENT_SCHEMA_VERSION
         || docs_missing_attachments
         || approvals_missing_v3
         || artifacts_missing_v3
-        || missing_task_events;
+        || missing_task_events
+        || missing_webhooks;
 
     if needs_upgrade {
         if let Some(db_file) = pre_backup_db_path

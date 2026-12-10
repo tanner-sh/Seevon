@@ -19,6 +19,7 @@ pub struct AppConfig {
     pub jira_tools: JiraToolsConfig,
     pub wiki_tools: WikiToolsConfig,
     pub mcp: McpAccessConfig,
+    pub webhooks: WebhookSettingsConfig,
     pub intelligence: IntelligenceConfig,
 }
 
@@ -146,6 +147,38 @@ impl McpAccessConfig {
                 .enabled_toolsets
                 .clone()
                 .unwrap_or_else(|| self.enabled_toolsets.clone()),
+        }
+    }
+}
+
+/// 出站 Webhook 与事件联动全局轮询设置（保存在本机 `config.json`，不参与跨设备同步）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WebhookSettingsConfig {
+    /// 是否启用后台定时增量检查并触发出站 Webhook 与本机联动规则。
+    pub enabled: bool,
+    /// 后台增量轮询间隔（秒，允许范围 60..=1800，默认 180 秒）。
+    pub poll_interval_seconds: u32,
+}
+
+pub const MIN_WEBHOOK_POLL_SECONDS: u32 = 60;
+pub const MAX_WEBHOOK_POLL_SECONDS: u32 = 1800;
+pub const DEFAULT_WEBHOOK_POLL_SECONDS: u32 = 180;
+
+impl WebhookSettingsConfig {
+    pub fn normalized(mut self) -> Self {
+        self.poll_interval_seconds = self
+            .poll_interval_seconds
+            .clamp(MIN_WEBHOOK_POLL_SECONDS, MAX_WEBHOOK_POLL_SECONDS);
+        self
+    }
+}
+
+impl Default for WebhookSettingsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            poll_interval_seconds: DEFAULT_WEBHOOK_POLL_SECONDS,
         }
     }
 }

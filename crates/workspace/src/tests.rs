@@ -826,7 +826,10 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
 
     // 2. 打开 v1 数据库：应自动生成 workspace-pre-v1-*.db 快照并平滑升级至最新 Schema
     let ws = Workspace::open(&v1_db_path).unwrap();
-    assert_eq!(ws.get_meta("schema_version").unwrap().as_deref(), Some("3"));
+    assert_eq!(
+        ws.get_meta("schema_version").unwrap().as_deref(),
+        Some(CURRENT_SCHEMA_VERSION.to_string().as_str())
+    );
     assert_eq!(ws.device_id(), "v1-device-001");
     assert_eq!(ws.todos().unwrap().len(), 1);
     assert_eq!(ws.docs("note").unwrap().len(), 1);
@@ -1132,7 +1135,10 @@ fn v2_to_v3_migration_preserves_legacy_tasks_and_creates_pre_v2_backup() {
     }
 
     let ws = Workspace::open(&v2_db_path).unwrap();
-    assert_eq!(ws.get_meta("schema_version").unwrap().as_deref(), Some("3"));
+    assert_eq!(
+        ws.get_meta("schema_version").unwrap().as_deref(),
+        Some(CURRENT_SCHEMA_VERSION.to_string().as_str())
+    );
 
     let backups_dir = dir.join("backups");
     let pre_v2_backups: Vec<_> = std::fs::read_dir(&backups_dir)
@@ -1377,6 +1383,144 @@ fn event_sourced_projector_matches_cursor_replay_and_never_syncs_runtime_tables(
     peer_ws.sync(&sync_root).unwrap();
     assert!(peer_ws.list_tasks().unwrap().is_empty());
     assert!(peer_ws.list_task_events(None, 0, 100).unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn webhook_outbox_deduplication_retry_and_sync_exclusion() {
+    let dir = temp_dir("webhooks-v4");
+    let ws = Workspace::open(&dir.join("a.db")).unwrap();
+    let peer_ws = Workspace::open(&dir.join("b.db")).unwrap();
+    let sync_root = dir.join("sync");
+
+    let ep = ws
+        .save_webhook_endpoint(SaveWebhookEndpointRecordInput {
+            name: "Local OpenClaw".into(),
+            url: "http://127.0.0.1:18789/hooks/seevon".into(),
+            enabled: true,
+            payload_format: WebhookPayloadFormat::Json,
+            events: vec!["jira.issue.assigned".into(), "gitlab.mr.review_requested".into()],
+            filters: WebhookFilters {
+                projects: vec!["AUTH".into(), "team/".into()],
+                keywords: Vec::new(),
+                ignore_self_actions: true,
+            },
+            local_action: WebhookLocalAction {
+                auto_create_todo: true,
+                ..Default::default()
+            },
+            proxy_mode: "auto".into(),
+            timeout_ms: Some(8_000),
+            max_retries: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(ep.payload_format, WebhookPayloadFormat::Json);
+
+    // 同一 (endpoint_id, dedup_key) 重复入队严格幂等：首次返回 Some，再次返回 None
+    let first = ws
+        .enqueue_webhook_delivery(EnqueueWebhookDeliveryInput {
+            id: Some("deliv-explicit-001".into()),
+            endpoint_id: ep.id.clone(),
+            dedup_key: "jira:issue:AUTH-12:assigned:100".into(),
+            event_type: "jira.issue.assigned".into(),
+            object_key: "AUTH-12".into(),
+            title: "修复 OAuth 回调超时".into(),
+            request_body: r#"{"eventType":"jira.issue.assigned"}"#.into(),
+            max_attempts: 4,
+            due_at: 1000,
+        })
+        .unwrap()
+        .expect("首次入队应成功");
+    assert_eq!(first.id, "deliv-explicit-001");
+    let dup = ws
+        .enqueue_webhook_delivery(EnqueueWebhookDeliveryInput {
+            id: None,
+            endpoint_id: ep.id.clone(),
+            dedup_key: "jira:issue:AUTH-12:assigned:100".into(),
+            event_type: "jira.issue.assigned".into(),
+            object_key: "AUTH-12".into(),
+            title: "修复 OAuth 回调超时".into(),
+            request_body: r#"{"eventType":"jira.issue.assigned"}"#.into(),
+            max_attempts: 4,
+            due_at: 1000,
+        })
+        .unwrap();
+    assert!(dup.is_none(), "重复 dedup_key 必须被幂等忽略");
+
+    assert_eq!(ws.list_due_webhook_deliveries(2000, 10).unwrap().len(), 1);
+
+    // 首次失败调度重试 -> 连续失败计数 +1
+    ws.record_webhook_delivery_failure(
+        &first.id,
+        Some(502),
+        120,
+        Some("bad gateway"),
+        "HTTP 502",
+        Some(5000),
+    )
+    .unwrap();
+    assert_eq!(
+        ws.get_webhook_endpoint(&ep.id).unwrap().unwrap().consecutive_failures,
+        1
+    );
+    assert!(ws.list_due_webhook_deliveries(3000, 10).unwrap().is_empty());
+    assert_eq!(ws.list_due_webhook_deliveries(5000, 10).unwrap().len(), 1);
+
+    // 重试投递成功 -> 连续失败计数清零
+    ws.complete_webhook_delivery_success(&first.id, 200, 35, r#"{"ok":true}"#)
+        .unwrap();
+    let refreshed_ep = ws.get_webhook_endpoint(&ep.id).unwrap().unwrap();
+    assert_eq!(refreshed_ep.consecutive_failures, 0);
+    assert!(refreshed_ep.last_error.is_none());
+
+    // 编辑或启停已有端点不得触发外键级联删除，必须完整保留历史投递记录与 dedup_key 幂等锁
+    let updated_ep = ws
+        .save_webhook_endpoint(SaveWebhookEndpointRecordInput {
+            id: Some(ep.id.clone()),
+            name: "Local OpenClaw Updated".into(),
+            url: ep.url.clone(),
+            enabled: false,
+            payload_format: ep.payload_format,
+            events: ep.events.clone(),
+            filters: ep.filters.clone(),
+            local_action: ep.local_action.clone(),
+            proxy_mode: ep.proxy_mode.clone(),
+            timeout_ms: Some(ep.timeout_ms),
+            max_retries: Some(ep.max_retries),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!updated_ep.enabled);
+    assert_eq!(
+        ws.list_webhook_deliveries(Some(&ep.id), 20).unwrap().len(),
+        1,
+        "编辑/禁用端点后必须保留既有投递日志"
+    );
+    let dup_after_edit = ws
+        .enqueue_webhook_delivery(EnqueueWebhookDeliveryInput {
+            id: None,
+            endpoint_id: ep.id.clone(),
+            dedup_key: "jira:issue:AUTH-12:assigned:100".into(),
+            event_type: "jira.issue.assigned".into(),
+            object_key: "AUTH-12".into(),
+            title: "修复 OAuth 回调超时".into(),
+            request_body: r#"{"eventType":"jira.issue.assigned"}"#.into(),
+            max_attempts: 4,
+            due_at: 9000,
+        })
+        .unwrap();
+    assert!(
+        dup_after_edit.is_none(),
+        "编辑端点后既有 dedup_key 仍须保持幂等拦截"
+    );
+
+    // Seevon/v1/ 多设备同步绝不导出 Webhook 配置或投递记录
+    ws.sync(&sync_root).unwrap();
+    peer_ws.sync(&sync_root).unwrap();
+    assert!(peer_ws.list_webhook_endpoints().unwrap().is_empty());
+    assert!(peer_ws.list_webhook_deliveries(None, 20).unwrap().is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

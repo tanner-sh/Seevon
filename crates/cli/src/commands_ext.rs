@@ -1500,9 +1500,9 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
 
 pub fn print_completions(shell: &str) -> Result<()> {
     #[cfg(feature = "intelligence")]
-    let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef task daemon sync backup restore doctor config auth audit preview mcp completions";
+    let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef task daemon webhook sync backup restore doctor config auth audit preview mcp completions";
     #[cfg(not(feature = "intelligence"))]
-    let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef sync backup restore doctor config auth audit preview mcp completions";
+    let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef webhook sync backup restore doctor config auth audit preview mcp completions";
     match shell {
         "zsh" => println!(
             "#compdef seevon\n_seevon() {{\n  local -a subcmds\n  subcmds=({subs})\n  if (( CURRENT == 2 )); then\n    _describe 'command' subcmds\n  fi\n}}\ncompdef _seevon seevon"

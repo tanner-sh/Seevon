@@ -91,12 +91,14 @@ pub async fn run_daemon_serve(ctx: Arc<AppContext>) -> Result<()> {
     let server = start_daemon_ipc_server(ctx.clone()).await?;
     let runtime = ctx.intelligence();
     let _ = runtime.recover_unfinished_runs().await;
+    let webhook_stop = crate::webhook::spawn_webhook_background_loops(ctx.clone());
 
     tokio::select! {
         _ = runtime.wait_for_daemon_shutdown() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
 
+    let _ = webhook_stop.send(true);
     runtime.graceful_stop_all().await;
     server.shutdown();
     Ok(())

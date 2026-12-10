@@ -1682,3 +1682,122 @@ export interface AuditLogEntry {
   detail: string;
   error: string | null;
 }
+
+// ---------- 出站 Webhook 与事件联动 ----------
+
+export type WebhookPayloadFormat = "json" | "feishu" | "dingtalk" | "wecom" | "slack" | "custom_template";
+export type WebhookProxyMode = "auto" | "direct" | "app_proxy";
+export type WebhookDeliveryStatus = "pending" | "retrying" | "delivered" | "failed";
+
+export interface WebhookSettingsConfig {
+  enabled: boolean;
+  pollIntervalSeconds: number;
+}
+
+export interface WebhookEventCatalogItem {
+  eventType: string;
+  group: string;
+  label: string;
+  description: string;
+}
+
+export interface WebhookSettingsView {
+  settings: WebhookSettingsConfig;
+  catalog: WebhookEventCatalogItem[];
+}
+
+export interface WebhookFilters {
+  projects: string[];
+  keywords: string[];
+  ignoreSelfActions: boolean;
+}
+
+export interface WebhookLocalAction {
+  autoCreateTodo: boolean;
+  autoCreateTask?: boolean;
+  autoTaskMode?: string;
+  autoTaskWorkspacePath?: string | null;
+}
+
+export interface WebhookEndpointView {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  payloadFormat: WebhookPayloadFormat;
+  customTemplate: string | null;
+  events: string[];
+  filters: WebhookFilters;
+  localAction: WebhookLocalAction;
+  proxyMode: string;
+  timeoutMs: number;
+  maxRetries: number;
+  hasSigningSecret: boolean;
+  secretHeaderNames: string[];
+  consecutiveFailures: number;
+  lastStatusAt: number | null;
+  lastError: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SaveWebhookEndpointInput {
+  id?: string | null;
+  name: string;
+  url: string;
+  enabled: boolean;
+  payloadFormat: WebhookPayloadFormat;
+  customTemplate?: string | null;
+  events: string[];
+  filters: WebhookFilters;
+  localAction: WebhookLocalAction;
+  proxyMode?: string;
+  timeoutMs?: number | null;
+  maxRetries?: number | null;
+  signingSecret?: string | null;
+  clearSigningSecret?: boolean;
+  secretHeaders?: Record<string, string> | null;
+  clearSecretHeaders?: boolean;
+}
+
+export interface WebhookDeliveryRecord {
+  id: string;
+  endpointId: string;
+  endpointName: string;
+  dedupKey: string;
+  eventType: string;
+  objectKey: string;
+  title: string;
+  requestBody: string;
+  status: WebhookDeliveryStatus;
+  attempt: number;
+  maxAttempts: number;
+  nextRetryAt: number;
+  httpStatus: number | null;
+  durationMs: number | null;
+  responseExcerpt: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookTestResult {
+  ok: boolean;
+  endpointId: string;
+  eventType: string;
+  httpStatus: number | null;
+  durationMs: number;
+  requestBody: string;
+  responseExcerpt: string;
+  error: string | null;
+}
+
+export interface WebhookPollReport {
+  eventsDetected: number;
+  deliveriesEnqueued: number;
+  deliveriesSucceeded: number;
+  deliveriesFailed: number;
+  todosCreated: number;
+  tasksCreated: number;
+  errors: string[];
+}

@@ -809,3 +809,99 @@ fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {
     assert!(doc_human.contains("stable"));
     assert!(!doc_human.contains("自主任务"));
 }
+
+#[test]
+fn cli_webhook_lifecycle_test_ping_and_secret_isolation() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let home = tempfile::tempdir().unwrap();
+    let creds_file = home.path().join("dev-credentials.json");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hook_url = format!("http://{addr}/hooks/e2e");
+
+    let srv = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"code":0,"msg":"ok"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            return req;
+        }
+        String::new()
+    });
+
+    let run = |args: &[&str]| -> Value {
+        let out = Command::new(bin())
+            .env("SEEVON_HOME", home.path())
+            .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "cmd {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let added = run(&[
+        "--json",
+        "webhook",
+        "add",
+        "--name",
+        "E2E Hook",
+        "--url",
+        &hook_url,
+        "--format",
+        "json",
+        "--events",
+        "jira.issue.assigned,gitlab.mr.review_requested",
+        "--secret",
+        "whsec_e2e_super_secret",
+        "--header",
+        "X-Custom-Auth: bearer-e2e-99",
+    ]);
+    let ep_id = added["id"].as_str().unwrap().to_string();
+    assert_eq!(added["hasSigningSecret"], true);
+    // 列表与回执绝不回显明文密钥
+    let added_str = serde_json::to_string(&added).unwrap();
+    assert!(!added_str.contains("whsec_e2e_super_secret"));
+    assert!(!added_str.contains("bearer-e2e-99"));
+
+    let tested = run(&[
+        "--json",
+        "webhook",
+        "test",
+        &ep_id,
+        "--event",
+        "gitlab.mr.review_requested",
+    ]);
+    assert_eq!(tested["ok"], true);
+    assert_eq!(tested["httpStatus"], 200);
+
+    let captured_req = srv.join().unwrap();
+    let lower_req = captured_req.to_ascii_lowercase();
+    assert!(lower_req.contains("x-seevon-signature-256: sha256="));
+    assert!(lower_req.contains("x-custom-auth: bearer-e2e-99"));
+    assert!(captured_req.contains("gitlab.mr.review_requested"));
+
+    let deliveries = run(&["--json", "webhook", "deliveries", "--endpoint", &ep_id]);
+    assert_eq!(deliveries.as_array().unwrap().len(), 1);
+    assert_eq!(deliveries[0]["status"], "delivered");
+
+    let disabled = run(&["--json", "webhook", "disable", &ep_id]);
+    assert_eq!(disabled["enabled"], false);
+
+    let removed = run(&["--json", "webhook", "remove", &ep_id]);
+    assert_eq!(removed["deleted"], true);
+}

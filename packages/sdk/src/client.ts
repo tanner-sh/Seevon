@@ -78,6 +78,7 @@ import type {
   Reminders,
   SaveAgentProfileInput,
   SaveResult,
+  SaveWebhookEndpointInput,
   SearchOptions,
   SearchResult,
   SearchResults,
@@ -102,6 +103,12 @@ import type {
   Votes,
   Watchers,
   WebAccess,
+  WebhookDeliveryRecord,
+  WebhookEndpointView,
+  WebhookPollReport,
+  WebhookSettingsConfig,
+  WebhookSettingsView,
+  WebhookTestResult,
   WeeklyView,
   WikiAttachmentSource,
   WikiComment,
@@ -148,6 +155,7 @@ export const TRANSFER_PROGRESS_EVENT = "transfer-progress";
 export const SETTINGS_CHANGED_EVENT = "settings-changed";
 export const ACTIVITY_CHANGED_EVENT = "activity-changed";
 export const JIRA_ISSUE_CHANGED_EVENT = "seevon-jira-issue-changed";
+export const WEBHOOKS_CHANGED_EVENT = "webhooks-changed";
 export const CAPTURE_OPEN_EVENT = "capture-open";
 
 export type DetailWindowTarget =
@@ -187,6 +195,22 @@ export function createSeevonClient(transport: SeevonTransport) {
     cliMcpStatus: () => call<CliMcpStatus>("cli_mcp_status"),
     cliInstallPath: () => call<CliMcpStatus>("cli_install_path"),
     auditLogs: (limit = 50) => call<AuditLogEntry[]>("audit_logs", { limit }),
+
+    // ---------- 出站 Webhook 与事件联动 ----------
+    webhookSettingsGet: () => call<WebhookSettingsView>("webhook_settings_get"),
+    webhookSettingsSave: (settings: WebhookSettingsConfig) =>
+      call<WebhookSettingsView>("webhook_settings_save", { settings }),
+    webhookEndpointsList: () => call<WebhookEndpointView[]>("webhook_endpoints_list"),
+    webhookEndpointSave: (input: SaveWebhookEndpointInput) =>
+      call<WebhookEndpointView>("webhook_endpoint_save", { input }),
+    webhookEndpointDelete: (id: string) => call<boolean>("webhook_endpoint_delete", { id }),
+    webhookEndpointTest: (id: string, eventType: string | null = null) =>
+      call<WebhookTestResult>("webhook_endpoint_test", { id, eventType }),
+    webhookDeliveriesList: (endpointId: string | null = null, limit = 40) =>
+      call<WebhookDeliveryRecord[]>("webhook_deliveries_list", { endpointId, limit }),
+    webhookDeliveryRetry: (id: string) =>
+      call<WebhookDeliveryRecord>("webhook_delivery_retry", { id }),
+    webhookPollNow: () => call<WebhookPollReport>("webhook_poll_now"),
 
     // ---------- Today 实时关注（无 Inbox 表） ----------
     todayAttention: () => call<AttentionView>("today_attention"),

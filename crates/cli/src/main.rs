@@ -2,6 +2,7 @@
 
 mod commands_ext;
 mod commands_gitlab;
+mod commands_webhook;
 mod commands_ws;
 mod output;
 
@@ -13,6 +14,7 @@ use seevon_core::Result;
 use serde_json::json;
 
 use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
+use commands_webhook::WebhookCmd;
 #[cfg(feature = "intelligence")]
 use commands_ws::{DaemonCmd, TaskCmd};
 use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TodoCmd, WeeklyCmd};
@@ -152,6 +154,11 @@ enum Commands {
         #[command(subcommand)]
         cmd: AuthCmd,
     },
+    /// 出站 Webhook 推送与事件自动化联动管理（Jira / GitLab MR / Wiki 动态主动回调）
+    Webhook {
+        #[command(subcommand)]
+        cmd: Option<WebhookCmd>,
+    },
     /// 查看本机 CLI / MCP 写操作审计记录
     Audit {
         #[arg(short, long, default_value_t = 30)]
@@ -279,6 +286,9 @@ async fn execute(cli: Cli) -> Result<()> {
         Commands::Doctor { offline } => commands_ext::run_doctor(&backend, &caller, offline, json_mode).await,
         Commands::Config { cmd } => commands_ext::run_config(&backend, &caller, cmd).await,
         Commands::Auth { cmd } => commands_ext::run_auth(&backend, &caller, cmd, json_mode).await,
+        Commands::Webhook { cmd } => {
+            commands_webhook::run_webhook(&backend, &caller, cmd, json_mode).await
+        }
         Commands::Audit { limit } => {
             let v = backend.call(&caller, "audit_logs", json!({ "limit": limit })).await?;
             output::print_json(&v);
@@ -325,6 +335,13 @@ mod tests {
             &["seevon", "gitlab", "mr", "update", "group/repo", "4", "--clear-reviewers", "--state", "reopen"],
             &["seevon", "gitlab", "read", "job-trace", "--project", "group/repo", "--job-id", "42"],
             &["seevon", "gitlab", "write", "issue-update", "--project", "group/repo", "--iid", "4", "--assignee-ids", "9", "--assignee-ids", "10"],
+            &["seevon", "webhook"],
+            &["seevon", "webhook", "list"],
+            &["seevon", "webhook", "add", "--name", "OpenClaw", "--url", "http://127.0.0.1:18789/hook", "--format", "json", "--events", "jira.issue.assigned,gitlab.mr.review_requested", "--auto-todo"],
+            &["seevon", "webhook", "test", "ep-1", "--event", "gitlab.mr.review_requested"],
+            &["seevon", "webhook", "poll"],
+            &["seevon", "webhook", "deliveries", "--limit", "10"],
+            &["seevon", "webhook", "retry", "deliv-1"],
         ];
         for argv in cases {
             Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("解析失败 {argv:?}: {e}"));

@@ -9,7 +9,10 @@ pub mod paths;
 pub mod secrets;
 pub mod service;
 
-pub use config::{AppConfig, Endpoint, IntelligenceConfig, McpAccessConfig, McpPolicyOverride};
+pub use config::{
+    AppConfig, Endpoint, IntelligenceConfig, McpAccessConfig, McpPolicyOverride,
+    WebhookSettingsConfig,
+};
 pub use error::{Error, Result};
 pub use paths::AppPaths;
 pub use service::{ConnectionInfo, Service};

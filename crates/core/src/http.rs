@@ -1,8 +1,40 @@
 use std::time::Duration;
 
 use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
+
+/// 出站 Webhook 请求代理路由策略。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookProxyMode {
+    /// 默认策略：本机回环地址（`localhost` / `127.0.0.1` / `::1`）强制直连，其余遵循应用或系统代理。
+    #[default]
+    Auto,
+    /// 强制直连，绕过应用代理与系统代理（适合企业内网机器人或局域网接收端）。
+    Direct,
+    /// 显式使用应用配置代理（未配置应用代理时沿用系统代理；本机回环地址仍默认免代理防死循环）。
+    AppProxy,
+}
+
+impl WebhookProxyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Direct => "direct",
+            Self::AppProxy => "app_proxy",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "direct" => Self::Direct,
+            "app_proxy" | "appproxy" => Self::AppProxy,
+            _ => Self::Auto,
+        }
+    }
+}
 
 /// 构建所有连接器共用的安全 HTTP 客户端：
 /// - 拦截跨源重定向，避免 `Authorization` / `PRIVATE-TOKEN` / `Cookie` 泄露至外部主机；
@@ -42,6 +74,70 @@ pub fn build_transfer_client(proxy: Option<&str>) -> Result<Client> {
         .redirect(same_origin_redirect_policy());
     if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
         builder = builder.proxy(parse_proxy(proxy)?);
+    }
+    Ok(builder.build()?)
+}
+
+/// 判断目标 URL 是否指向本机回环地址（`localhost` / `127.0.0.0/8` / `::1`）。
+pub fn is_loopback_url(url: &reqwest::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(d)) => {
+            d.eq_ignore_ascii_case("localhost") || d.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// 校验并规范化出站 Webhook URL：仅允许 `http` / `https`，禁止空主机名、换行控制字符或内嵌账号密码。
+pub fn validate_webhook_url(raw: &str) -> Result<reqwest::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n', '\0']) {
+        return Err(Error::InvalidUrl(raw.to_string()));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| Error::InvalidUrl(trimmed.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::InvalidUrl(trimmed.to_string()));
+    }
+    if parsed.host_str().filter(|h| !h.is_empty()).is_none() {
+        return Err(Error::InvalidUrl(trimmed.to_string()));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::Other(
+            "Webhook URL 中禁止内嵌用户名或密码，请改用安全请求头配置鉴权凭据".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+/// 构建专用于单次出站 Webhook 投递的 HTTP 客户端：
+/// - 严格禁止自动跟随任何 `3xx` 重定向（`Policy::none()`），防止 POST 降级或签名/鉴权头跨源泄露；
+/// - 针对本机回环地址（如 `http://127.0.0.1:18789`）或 `WebhookProxyMode::Direct` 显式关闭代理。
+pub fn build_webhook_client_for_url(
+    target_url: &reqwest::Url,
+    app_proxy: Option<&str>,
+    proxy_mode: WebhookProxyMode,
+    timeout: Duration,
+) -> Result<Client> {
+    let clamped_timeout = timeout.clamp(Duration::from_secs(2), Duration::from_secs(60));
+    let mut builder = Client::builder()
+        .user_agent(concat!("Seevon-Webhook/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(8).min(clamped_timeout))
+        .timeout(clamped_timeout)
+        .pool_idle_timeout(Duration::from_secs(10))
+        .redirect(Policy::none());
+
+    let bypass_proxy = proxy_mode == WebhookProxyMode::Direct
+        || (proxy_mode == WebhookProxyMode::Auto && is_loopback_url(target_url));
+    if bypass_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(proxy) = app_proxy.map(str::trim).filter(|p| !p.is_empty()) {
+        let mut p = parse_proxy(proxy)?;
+        if is_loopback_url(target_url) {
+            p = p.no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
+        }
+        builder = builder.proxy(p);
     }
     Ok(builder.build()?)
 }
@@ -354,6 +450,33 @@ mod tests {
         assert_eq!(
             merge_set_cookies("token=a", &response(&["nonexistent=; Max-Age=0"])),
             None
+        );
+    }
+
+    #[test]
+    fn validates_webhook_urls_and_detects_loopback() {
+        let local = validate_webhook_url("http://127.0.0.1:18789/hooks/seevon").unwrap();
+        assert!(is_loopback_url(&local));
+        let local_v6 = validate_webhook_url("http://[::1]:8080/hook").unwrap();
+        assert!(is_loopback_url(&local_v6));
+        let localhost = validate_webhook_url("http://localhost:3000/webhook").unwrap();
+        assert!(is_loopback_url(&localhost));
+
+        let remote = validate_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc").unwrap();
+        assert!(!is_loopback_url(&remote));
+
+        assert!(validate_webhook_url("file:///etc/passwd").is_err());
+        assert!(validate_webhook_url("ftp://example.com/hook").is_err());
+        assert!(validate_webhook_url("https://user:pass@example.com/hook").is_err());
+        assert!(validate_webhook_url("").is_err());
+        assert!(
+            build_webhook_client_for_url(
+                &local,
+                Some("http://127.0.0.1:65530"),
+                WebhookProxyMode::Auto,
+                Duration::from_secs(5),
+            )
+            .is_ok()
         );
     }
 }
