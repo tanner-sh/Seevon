@@ -32,6 +32,7 @@ import type {
   DocKind,
   DocSummary,
   Draft,
+  EpicIssues,
   FieldInfo,
   FieldMeta,
   FileContent,
@@ -359,6 +360,8 @@ export function createSeevonClient(transport: SeevonTransport) {
     jiraSuggestedAssignees: (key: string) => call<UserRef[]>("jira_suggested_assignees", { key }),
     jiraSuggestLabels: (query: string) => call<string[]>("jira_suggest_labels", { query }),
     jiraSearchEpics: (query: string, projectKey: string) => call<IssueRef[]>("jira_search_epics", { query, projectKey }),
+    jiraEpicIssues: (key: string, startAt = 0, maxResults = 100) =>
+      call<EpicIssues>("jira_epic_issues", { key, startAt, maxResults }),
     jiraPickIssues: (query: string, projectKey: string | null, standardOnly: boolean) =>
       call<IssueSummary[]>("jira_pick_issues", { query, projectKey, standardOnly }),
     jiraLinkTypes: () => call<LinkType[]>("jira_link_types"),

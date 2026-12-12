@@ -1,13 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { GitBranch, Link2, Plus, X } from "lucide-react";
-import { api, errorMessage, type IssueChoice, type IssueDetail, type IssueRef, type LinkType } from "../../api";
-import { ErrorBox, StatusPill, SysImg } from "../../components/common";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { GitBranch, Layers, Link2, Plus, X } from "lucide-react";
+import { api, errorMessage, type EpicIssues, type IssueChoice, type IssueDetail, type IssueRef, type IssueSummary, type LinkType } from "../../api";
+import { Avatar, ErrorBox, Skeleton, StatusPill, SysImg } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
+import { useJiraIssueChange } from "../../lib/jiraChanges";
 import { useNav } from "../../state/nav";
 import { Picker } from "./fieldForm";
 
+const EPIC_PAGE_SIZE = 100;
+
 /** 在工作台内打开另一个问题。 */
-function IssueRow({ issue, prefix, actions }: { issue: IssueRef; prefix?: string; actions?: ReactNode }) {
+function IssueRow({ issue, prefix, meta, actions }: { issue: IssueRef | IssueSummary; prefix?: string; meta?: ReactNode; actions?: ReactNode }) {
   const { navigate } = useNav();
   const menus = useMenus();
   return (
@@ -17,10 +20,126 @@ function IssueRow({ issue, prefix, actions }: { issue: IssueRef; prefix?: string
       <button className="link nowrap" onClick={() => navigate({ page: "jira", issueKey: issue.key })}>
         {issue.key}
       </button>
-      <span className="ellipsis grow">{issue.summary}</span>
+      <span className="ellipsis grow" title={issue.summary}>{issue.summary}</span>
+      {meta}
       {issue.status && <StatusPill status={issue.status} />}
       {actions}
     </li>
+  );
+}
+
+/** Epic 详情中的「Epic 中的问题」区块：列出通过 Epic 链接归属到此 Epic 下的所有问题。 */
+export function EpicIssuesList({ issueKey }: { issueKey: string }) {
+  const { navigate } = useNav();
+  const [result, setResult] = useState<EpicIssues | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const load = useCallback(async () => {
+    setError(null);
+    setResult(null);
+    try {
+      setResult(await api.jiraEpicIssues(issueKey, 0, EPIC_PAGE_SIZE));
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [issueKey]);
+
+  useEffect(() => {
+    let alive = true;
+    setError(null);
+    setResult(null);
+    api.jiraEpicIssues(issueKey, 0, EPIC_PAGE_SIZE).then(
+      (res) => alive && setResult(res),
+      (e) => alive && setError(errorMessage(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [issueKey]);
+
+  useJiraIssueChange((updated) => {
+    setResult((cur) => {
+      if (!cur || !cur.issues.some((i) => i.key === updated.key)) return cur;
+      return {
+        ...cur,
+        issues: cur.issues.map((i) => (i.key === updated.key ? { ...i, ...updated } : i)),
+      };
+    });
+  });
+
+  const loadMore = async () => {
+    if (!result || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const next = await api.jiraEpicIssues(issueKey, result.issues.length, EPIC_PAGE_SIZE);
+      setResult((cur) =>
+        cur
+          ? {
+              ...cur,
+              total: next.total,
+              issues: [...cur.issues, ...next.issues.filter((i) => !cur.issues.some((x) => x.key === i.key))],
+            }
+          : next,
+      );
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const done = (result?.issues ?? []).filter((i) => i.status.category === "done").length;
+
+  return (
+    <section className="block" id="issue-epic">
+      <div className="block-title">
+        <h2>
+          <Layers size={16} className="muted" />
+          Epic 中的问题
+          {result && result.total > 0 && (
+            <span className="count">
+              {result.issues.length >= result.total ? `${done}/${result.total}` : result.total}
+            </span>
+          )}
+        </h2>
+        {result && result.total > 0 && (
+          <button className="btn subtle small-btn" onClick={() => navigate({ page: "jira", jql: result.jql })}>
+            在列表中查看
+          </button>
+        )}
+      </div>
+      {error && <ErrorBox message={error} onRetry={() => void load()} />}
+      {!result && !error && <Skeleton lines={3} />}
+      {result && result.issues.length === 0 && <p className="muted small">暂无关联问题</p>}
+      {result && result.issues.length > 0 && (
+        <>
+          <ul className="links">
+            {result.issues.map((item) => (
+              <IssueRow
+                key={item.key}
+                issue={item}
+                meta={
+                  item.assignee && (
+                    <span className="similar-person nowrap" title={`经办人：${item.assignee}`}>
+                      <Avatar name={item.assignee} size={18} />
+                      {item.assignee}
+                    </span>
+                  )
+                }
+              />
+            ))}
+          </ul>
+          {result.total > result.issues.length && (
+            <div>
+              <button className="btn subtle small-btn" disabled={loadingMore} onClick={() => void loadMore()}>
+                {loadingMore ? "加载中…" : `加载更多（还有 ${result.total - result.issues.length} 条）`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

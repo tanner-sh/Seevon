@@ -630,6 +630,13 @@ async fn dispatch_inner(
             let key = req_str(&params, "key")?;
             out(jira_ops::load_issue(ctx, &ctx.jira()?, &key).await?)
         }
+        "jira_epic_issues" => {
+            guard(RiskLevel::ReadOnly, "jira", "")?;
+            let key = req_str(&params, "key")?;
+            let start_at = opt_u64(&params, "startAt").unwrap_or(0) as u32;
+            let max_results = opt_u64(&params, "maxResults").unwrap_or(100) as u32;
+            out(jira_ops::epic_issues(ctx, &key, start_at, max_results).await?)
+        }
         "jira_issue_context" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
             let key = req_str(&params, "key")?;
@@ -2121,6 +2128,7 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "jira_me",
     "jira_search",
     "jira_issue",
+    "jira_epic_issues",
     "jira_issue_context",
     "jira_transitions",
     "jira_priorities",

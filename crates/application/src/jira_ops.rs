@@ -12,8 +12,8 @@ use seevon_core::{Error, Result, Service};
 use seevon_document::convert::html_to_markdown;
 use seevon_jira::index::{IndexQuery, IndexScope, IndexStats, IssueHit, sync};
 use seevon_jira::{
-    Attachment, Comment, CommentLevel, CommentVisibility, CreateProject, FieldInfo, IssueDetail,
-    IssueSummary, JiraClient, Priority, SearchResult, UserRef, parse_comment_levels,
+    Attachment, Comment, CommentLevel, CommentVisibility, CreateProject, EpicIssues, FieldInfo,
+    IssueDetail, IssueSummary, JiraClient, Priority, SearchResult, UserRef, parse_comment_levels,
     parse_suggested_assignees, parse_time, similar_jql,
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ use crate::context::{AppContext, JIRA_INDEX_EVENT, JiraSyncState, TRANSFER_PROGR
 use crate::wiki_ops;
 
 const FIELDS_CACHE: &str = "jira:fields";
+const EPIC_LINK_FIELD_CACHE: &str = "jira:epicLinkField";
 const PRIORITIES_CACHE: &str = "jira:priorities";
 const CREATE_PROJECTS_CACHE: &str = "jira:createProjects";
 /// 附件在线预览与本地直接预览的最大输入字节数（64 MiB）。
@@ -138,6 +139,32 @@ pub async fn load_issue(ctx: &AppContext, jira: &JiraClient, key: &str) -> Resul
     let me = me.unwrap_or_default();
     issue.comments.iter_mut().for_each(|c| c.mark_mine(&me));
     Ok(issue)
+}
+
+/// 查询某个 Epic 下关联的问题列表（缓存「Epic 链接」字段 id 以构造跨语言 JQL）。
+pub async fn epic_issues(
+    ctx: &AppContext,
+    key: &str,
+    start_at: u32,
+    max_results: u32,
+) -> Result<EpicIssues> {
+    let scope = ctx.cache_scope(Service::Jira);
+    let jira = ctx.jira()?;
+    let field_id = match scope.get::<String>(&ctx.cache, EPIC_LINK_FIELD_CACHE) {
+        Some(cached) => (!cached.is_empty()).then_some(cached),
+        None => match jira.epic_link_field_id().await {
+            Ok(Some(id)) => {
+                scope.put(&ctx.cache, EPIC_LINK_FIELD_CACHE, &id);
+                Some(id)
+            }
+            Ok(None) => {
+                scope.put(&ctx.cache, EPIC_LINK_FIELD_CACHE, &String::new());
+                None
+            }
+            Err(_) => None,
+        },
+    };
+    jira.epic_issues(key, field_id.as_deref(), start_at, max_results).await
 }
 
 pub async fn mark_comment_mine(ctx: &AppContext, mut comment: Comment) -> Comment {
@@ -1130,6 +1157,94 @@ mod tests {
             .unwrap();
         assert_eq!(detailed.handled_issues.as_ref().unwrap().len(), 2);
         assert_eq!(detailed.resolved_issues.as_ref().unwrap().len(), 2);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn epic_issues_caches_epic_link_field_id_and_queries_epic_children() {
+        let field_hits = Arc::new(AtomicU64::new(0));
+        let field_hits_srv = field_hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET /rest/api/2/field") {
+                    field_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    serde_json::to_string(&json!([
+                        { "id": "customfield_10200", "name": "Epic 链接", "schema": { "custom": "com.pyxis.greenhopper.jira:gh-epic-link" } }
+                    ]))
+                    .unwrap()
+                } else if first_line.starts_with("GET /rest/agile/1.0/epic/PRJ-100/issue") {
+                    serde_json::to_string(&json!({
+                        "total": 2,
+                        "issues": [
+                            {
+                                "key": "PRJ-101",
+                                "fields": {
+                                    "summary": "子任务一",
+                                    "status": { "name": "已完成", "statusCategory": { "key": "done" } },
+                                    "issuetype": { "name": "任务" },
+                                    "project": { "name": "测试项目" },
+                                    "created": "2026-12-01T10:00:00.000+0800",
+                                    "updated": "2026-12-02T10:00:00.000+0800"
+                                }
+                            },
+                            {
+                                "key": "PRJ-102",
+                                "fields": {
+                                    "summary": "子任务二",
+                                    "status": { "name": "进行中", "statusCategory": { "key": "indeterminate" } },
+                                    "issuetype": { "name": "缺陷" },
+                                    "project": { "name": "测试项目" },
+                                    "created": "2026-12-01T10:00:00.000+0800",
+                                    "updated": "2026-12-03T10:00:00.000+0800"
+                                }
+                            }
+                        ]
+                    }))
+                    .unwrap()
+                } else {
+                    serde_json::to_string(&json!({ "total": 0, "issues": [] })).unwrap()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let mut cfg = ctx.config();
+        cfg.jira.base_url = base;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat").unwrap();
+
+        let first = epic_issues(&ctx, "PRJ-100", 0, 100).await.unwrap();
+        assert_eq!(first.total, 2);
+        assert_eq!(first.issues.len(), 2);
+        assert_eq!(first.jql, r#"cf[10200] = "PRJ-100" ORDER BY updated DESC"#);
+        assert_eq!(field_hits.load(Ordering::Relaxed), 1);
+
+        // 第二次调用应命中缓存，不再请求 /rest/api/2/field
+        let second = epic_issues(&ctx, "PRJ-100", 0, 100).await.unwrap();
+        assert_eq!(second.total, 2);
+        assert_eq!(second.jql, first.jql);
+        assert_eq!(field_hits.load(Ordering::Relaxed), 1);
 
         srv.abort();
     }

@@ -13,6 +13,15 @@ pub struct SearchResult {
     pub issues: Vec<IssueSummary>,
 }
 
+/// Epic 下关联的问题列表及对应的 JQL。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpicIssues {
+    pub total: u32,
+    pub jql: String,
+    pub issues: Vec<IssueSummary>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueSummary {
@@ -77,6 +86,8 @@ pub struct IssueDetail {
     pub id: String,
     #[serde(flatten)]
     pub summary: IssueSummary,
+    /// 是否为 Epic（史诗）类型问题；用于决定是否加载「Epic 中的问题」。
+    pub is_epic: bool,
     pub description_html: Option<String>,
     /// 其余有值的字段，按“系统字段在前、自定义字段按名称排序”的顺序。
     pub fields: Vec<DisplayField>,
@@ -531,9 +542,12 @@ impl IssueDetail {
             })
             .collect();
 
+        let is_epic = is_epic_issue(fields, &raw["schema"], &raw["editmeta"], &summary.issue_type.name);
+
         Ok(IssueDetail {
             id: value_text(&raw["id"]),
             summary,
+            is_epic,
             description_html: rendered["description"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
@@ -547,6 +561,32 @@ impl IssueDetail {
             comments,
         })
     }
+}
+
+/// 判断问题是否为 Epic：
+/// 1. 优先识别标准层次级别（`hierarchyLevel == 1`）或常见类型名（Epic / 史诗）；
+/// 2. 再检查 GreenHopper 的 `gh-epic-label`（Epic 名称）字段是否有值或位于当前问题的编辑界面上，
+///    从而兼容将 Epic 重命名为「项目」「专题」等自定义名称的 Jira 实例。
+fn is_epic_issue(fields: &Value, schema: &Value, editmeta: &Value, issue_type_name: &str) -> bool {
+    if fields["issuetype"]["hierarchyLevel"].as_i64() == Some(1) {
+        return true;
+    }
+    let type_name = issue_type_name.trim();
+    if type_name.eq_ignore_ascii_case("epic") || type_name == "史诗" {
+        return true;
+    }
+    if let Some(map) = schema.as_object() {
+        for (id, meta) in map {
+            if meta["custom"].as_str().is_some_and(|c| c.ends_with("gh-epic-label")) {
+                let has_value = !value_text(&fields[id.as_str()]).is_empty();
+                let on_screen = editmeta["fields"].get(id.as_str()).is_some();
+                if has_value || on_screen {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// 问题界面上的字段 id，按界面顺序；没有编辑权限时 Jira 不返回，结果为空。

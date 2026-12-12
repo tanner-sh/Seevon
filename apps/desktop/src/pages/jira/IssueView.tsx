@@ -27,7 +27,7 @@ import { CreateIssueDialog } from "./CreateIssueDialog";
 import { EditIssueDialog } from "./EditIssueDialog";
 import { IssueActivity } from "./IssueActivity";
 import { IssueCode } from "./IssueCode";
-import { Links, Subtasks } from "./IssueRelations";
+import { EpicIssuesList, Links, Subtasks } from "./IssueRelations";
 import { Backlinks } from "../workspace/Backlinks";
 import { issueToPage } from "../workspace/kbImport";
 import { addIssueTodo, createIssueNote } from "../workspace/issueActions";
@@ -432,6 +432,8 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
         </section>
       ))}
 
+      {issue.isEpic && <EpicIssuesList issueKey={issue.key} />}
+
       <Subtasks issue={issue} onCreate={() => setCreatingSubtask(true)} />
 
       <Links issue={issue} onChanged={applyUpdate} />
@@ -651,7 +653,15 @@ function IssueKeyValue({ issueKey }: { issueKey: string }) {
   const menus = useMenus();
   const [summary, setSummary] = useState<string | null>(null);
   useEffect(() => {
-    api.jiraPickIssues(issueKey, null, false).then((list) => setSummary(list.find((i) => i.key === issueKey)?.summary ?? null), () => {});
+    let alive = true;
+    setSummary(null);
+    api.jiraPickIssues(issueKey, null, false).then(
+      (list) => alive && setSummary(list.find((i) => i.key === issueKey)?.summary ?? null),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
   }, [issueKey]);
   return (
     <button className="link ellipsis" onClick={() => navigate({ page: "jira", issueKey })} onContextMenu={(e) => menus.open(e, menus.issue({ key: issueKey, summary: summary ?? undefined }))} title={summary ? `${issueKey} ${summary}` : issueKey}>

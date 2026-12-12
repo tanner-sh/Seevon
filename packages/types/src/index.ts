@@ -837,8 +837,15 @@ export interface Priority {
   iconUrl: string | null;
 }
 
+export interface EpicIssues {
+  total: number;
+  jql: string;
+  issues: IssueSummary[];
+}
+
 export interface IssueDetail extends IssueSummary {
   id: string;
+  isEpic: boolean;
   descriptionHtml: string | null;
   fields: DisplayField[];
   timeTracking: TimeTracking | null;

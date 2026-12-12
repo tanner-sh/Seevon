@@ -150,6 +150,7 @@ export function JiraPage() {
       setMode("jql");
       setCustomJql(current.jql);
       setQuery({ jql: current.jql });
+      setFilter("");
     }
   }, [current]);
 

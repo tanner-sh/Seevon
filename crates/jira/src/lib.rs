@@ -487,6 +487,64 @@ impl JiraClient {
         Ok(epics)
     }
 
+    /// 查找 Jira Software 的「Epic 链接」自定义字段 id（如 `customfield_10008`）。
+    pub async fn epic_link_field_id(&self) -> Result<Option<String>> {
+        let raw = self.get_json(self.get("/rest/api/2/field")).await?;
+        Ok(find_epic_link_field_id(&raw))
+    }
+
+    /// 查询某个 Epic 下关联的所有问题：
+    /// 优先使用 Jira Software Agile 接口（`/rest/agile/1.0/epic/{key}/issue`），
+    /// 若服务端不支持该接口则自动降级到 JQL 搜索（`cf[id]` / `"Epic Link"`，再兜底 `parent`）。
+    pub async fn epic_issues(
+        &self,
+        epic_key: &str,
+        epic_link_field_id: Option<&str>,
+        start_at: u32,
+        max_results: u32,
+    ) -> Result<EpicIssues> {
+        let key = normalize_issue_key(epic_key)
+            .ok_or_else(|| Error::Other("无效的 Jira 问题号".into()))?;
+        let jql = epic_issues_jql(&key, epic_link_field_id);
+        let fields = LIST_FIELDS.join(",");
+        let agile_res = self
+            .get(&format!("/rest/agile/1.0/epic/{key}/issue"))
+            .query(&[
+                ("startAt", start_at.to_string()),
+                ("maxResults", max_results.to_string()),
+                ("fields", fields),
+            ])
+            .send()
+            .await;
+        if let Ok(resp) = agile_res {
+            let status = resp.status();
+            if status.is_success() {
+                let raw: Value = resp.json().await?;
+                let issues = raw["issues"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .map(|item| summarize_issue(item, &[]))
+                    .collect::<Result<Vec<_>>>()?;
+                let total = raw["total"].as_u64().unwrap_or(issues.len() as u64) as u32;
+                return Ok(EpicIssues { total, jql, issues });
+            }
+            if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+                check(resp).await?;
+            }
+        }
+        match self.search(&jql, start_at, max_results).await {
+            Ok(result) => Ok(EpicIssues { total: result.total, jql, issues: result.issues }),
+            Err(Error::Http { status: 400, .. }) => {
+                let parent_jql = format!("parent = \"{}\" ORDER BY updated DESC", jql_escape(&key));
+                let result = self.search(&parent_jql, start_at, max_results).await?;
+                Ok(EpicIssues { total: result.total, jql: parent_jql, issues: result.issues })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// 按问题键或概要搜索问题，用于选择父任务、添加链接。
     /// `project_key` 限定项目；`standard_only` 时排除子任务（父任务不能是子任务）。
     pub async fn pick_issues(
@@ -898,6 +956,27 @@ fn looks_like_key(s: &str) -> bool {
         && number.chars().all(|c| c.is_ascii_digit())
 }
 
+fn find_epic_link_field_id(raw: &Value) -> Option<String> {
+    raw.as_array()?
+        .iter()
+        .find(|f| f["schema"]["custom"].as_str().is_some_and(|c| c.ends_with("gh-epic-link")))
+        .and_then(|f| f["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// 构造查询某个 Epic 下关联问题的 JQL：有自定义字段 id 时优先用 `cf[id]`（不受界面语言影响）。
+pub fn epic_issues_jql(epic_key: &str, epic_link_field_id: Option<&str>) -> String {
+    let key = jql_escape(epic_key.trim());
+    let clause = match epic_link_field_id.and_then(|id| id.strip_prefix("customfield_")) {
+        Some(num) if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) => {
+            format!("cf[{num}] = \"{key}\"")
+        }
+        _ => format!("\"Epic Link\" = \"{key}\""),
+    };
+    format!("{clause} ORDER BY updated DESC")
+}
+
 fn jql_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -1029,5 +1108,175 @@ mod tests {
     #[test]
     fn escapes_jql_strings() {
         assert_eq!(jql_escape(r#"a"b\c"#), r#"a\"b\\c"#);
+    }
+
+    #[test]
+    fn detects_epic_issues_and_builds_jql() {
+        assert_eq!(
+            find_epic_link_field_id(&json!([
+                {"id": "summary", "schema": {"type": "string"}},
+                {"id": "customfield_10105", "schema": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"}}
+            ]))
+            .as_deref(),
+            Some("customfield_10105")
+        );
+        assert_eq!(find_epic_link_field_id(&json!([{"id": "summary"}])), None);
+        assert_eq!(
+            epic_issues_jql("PROJ-10", Some("customfield_10105")),
+            r#"cf[10105] = "PROJ-10" ORDER BY updated DESC"#
+        );
+        assert_eq!(
+            epic_issues_jql("PROJ-10", None),
+            r#""Epic Link" = "PROJ-10" ORDER BY updated DESC"#
+        );
+
+        let make_detail = |raw: Value| IssueDetail::from_raw(raw).unwrap();
+
+        // 标准 Epic / 中文史诗 / hierarchyLevel == 1
+        assert!(make_detail(json!({
+            "id": "1", "key": "PRJ-1",
+            "fields": {"summary": "E", "issuetype": {"name": "Epic"}}
+        })).is_epic);
+        assert!(make_detail(json!({
+            "id": "2", "key": "PRJ-2",
+            "fields": {"summary": "E", "issuetype": {"name": "史诗"}}
+        })).is_epic);
+        assert!(make_detail(json!({
+            "id": "3", "key": "PRJ-3",
+            "fields": {"summary": "E", "issuetype": {"name": "自定义", "hierarchyLevel": 1}}
+        })).is_epic);
+
+        // 自定义名称（如「项目」）但带有 gh-epic-label 字段值
+        assert!(make_detail(json!({
+            "id": "4", "key": "PRJ-4",
+            "fields": {"summary": "某项目", "issuetype": {"name": "项目"}, "customfield_10011": "某项目"},
+            "schema": {"customfield_10011": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"}}
+        })).is_epic);
+
+        // 自定义名称且 gh-epic-label 出现在 editmeta 界面上
+        assert!(make_detail(json!({
+            "id": "5", "key": "PRJ-5",
+            "fields": {"summary": "某项目", "issuetype": {"name": "项目"}, "customfield_10011": null},
+            "schema": {"customfield_10011": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"}},
+            "editmeta": {"fields": {"customfield_10011": {}}}
+        })).is_epic);
+
+        // 普通任务：即使引用了 Epic 链接且 schema 含 null 的 gh-epic-label，也不应判定为 Epic
+        assert!(!make_detail(json!({
+            "id": "6", "key": "PRJ-6",
+            "fields": {
+                "summary": "子需求",
+                "issuetype": {"name": "任务"},
+                "customfield_10008": "PRJ-4",
+                "customfield_10011": null
+            },
+            "schema": {
+                "customfield_10008": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
+                "customfield_10011": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"}
+            }
+        })).is_epic);
+    }
+
+    async fn spawn_mock_jira<F>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = handler(first_line);
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    404 => "Not Found",
+                    _ => "Error",
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        (base, handle)
+    }
+
+    #[tokio::test]
+    async fn epic_issues_prefers_agile_api_and_falls_back_to_jql_and_parent() {
+        let sample_issue = json!({
+            "key": "PRJ-20",
+            "fields": {
+                "summary": "关联任务",
+                "status": {"name": "进行中", "statusCategory": {"key": "indeterminate"}},
+                "issuetype": {"name": "任务"},
+                "project": {"name": "测试项目"},
+                "created": "2026-12-01T10:00:00.000+0800",
+                "updated": "2026-12-02T10:00:00.000+0800"
+            }
+        });
+
+        // 1. 优先走 Agile 接口
+        let sample_1 = sample_issue.clone();
+        let (base, srv) = spawn_mock_jira(move |line| {
+            if line.starts_with("GET /rest/agile/1.0/epic/PRJ-10/issue") {
+                (200, json!({"total": 1, "issues": [sample_1]}).to_string())
+            } else {
+                (404, json!({"errorMessages": ["unexpected"]}).to_string())
+            }
+        })
+        .await;
+        let http = || Client::builder().no_proxy().build().unwrap();
+        let client = JiraClient::new(http(), base, "pat");
+        let res = client.epic_issues("prj-10", Some("customfield_10008"), 0, 50).await.unwrap();
+        assert_eq!(res.total, 1);
+        assert_eq!(res.issues.len(), 1);
+        assert_eq!(res.issues[0].key, "PRJ-20");
+        assert_eq!(res.jql, r#"cf[10008] = "PRJ-10" ORDER BY updated DESC"#);
+        srv.abort();
+
+        // 2. Agile 返回 404 时降级到 JQL cf[id]
+        let sample_2 = sample_issue.clone();
+        let (base, srv) = spawn_mock_jira(move |line| {
+            if line.starts_with("GET /rest/agile/1.0/epic/") {
+                (404, json!({"errorMessages": ["not found"]}).to_string())
+            } else if line.starts_with("GET /rest/api/2/search") && line.contains("cf%5B10008%5D") {
+                (200, json!({"total": 1, "issues": [sample_2]}).to_string())
+            } else {
+                (400, json!({"errorMessages": ["bad jql"]}).to_string())
+            }
+        })
+        .await;
+        let client = JiraClient::new(http(), base, "pat");
+        let res = client.epic_issues("PRJ-10", Some("customfield_10008"), 0, 50).await.unwrap();
+        assert_eq!(res.total, 1);
+        assert_eq!(res.issues[0].key, "PRJ-20");
+        assert_eq!(res.jql, r#"cf[10008] = "PRJ-10" ORDER BY updated DESC"#);
+        srv.abort();
+
+        // 3. Agile 404 且 Epic Link JQL 返回 400 时兜底 parent = "KEY"
+        let sample_3 = sample_issue;
+        let (base, srv) = spawn_mock_jira(move |line| {
+            if line.starts_with("GET /rest/agile/1.0/epic/") {
+                (404, json!({}).to_string())
+            } else if line.starts_with("GET /rest/api/2/search") && line.contains("parent") {
+                (200, json!({"total": 1, "issues": [sample_3]}).to_string())
+            } else {
+                (400, json!({"errorMessages": ["Field does not exist"]}).to_string())
+            }
+        })
+        .await;
+        let client = JiraClient::new(http(), base, "pat");
+        let res = client.epic_issues("PRJ-10", None, 0, 50).await.unwrap();
+        assert_eq!(res.total, 1);
+        assert_eq!(res.issues[0].key, "PRJ-20");
+        assert_eq!(res.jql, r#"parent = "PRJ-10" ORDER BY updated DESC"#);
+        srv.abort();
     }
 }

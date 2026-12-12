@@ -100,6 +100,7 @@ macro_rules! app_invoke_handler {
             jira::jira_suggested_assignees,
             jira::jira_suggest_labels,
             jira::jira_search_epics,
+            jira::jira_epic_issues,
             jira::jira_pick_issues,
             jira::jira_link_types,
             jira::jira_add_link,

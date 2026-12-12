@@ -5,9 +5,9 @@ use std::path::Path;
 use seevon_application::jira_ops::{self, CreatedIssue, WorklogSum};
 use seevon_core::{Result, Service};
 use seevon_jira::{
-    Attachment, Comment, CommentLevel, CommentVisibility, CreateProject, FieldInfo, FieldMeta,
-    Filter, HistoryEntry, IssueDetail, IssueRef, IssueSummary, LinkType, Priority, SearchResult,
-    Transition, UserRef, Votes, Watchers, Worklog, WorklogInput,
+    Attachment, Comment, CommentLevel, CommentVisibility, CreateProject, EpicIssues, FieldInfo,
+    FieldMeta, Filter, HistoryEntry, IssueDetail, IssueRef, IssueSummary, LinkType, Priority,
+    SearchResult, Transition, UserRef, Votes, Watchers, Worklog, WorklogInput,
 };
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
@@ -293,6 +293,22 @@ pub async fn jira_search_epics(
     project_key: String,
 ) -> Result<Vec<IssueRef>> {
     state.jira()?.search_epics(&query, &project_key).await
+}
+
+#[tauri::command]
+pub async fn jira_epic_issues(
+    state: State<'_, AppState>,
+    key: String,
+    start_at: Option<u32>,
+    max_results: Option<u32>,
+) -> Result<EpicIssues> {
+    jira_ops::epic_issues(
+        &state.ctx,
+        &key,
+        start_at.unwrap_or(0),
+        max_results.unwrap_or(100),
+    )
+    .await
 }
 
 #[tauri::command]
