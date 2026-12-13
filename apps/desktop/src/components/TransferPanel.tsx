@@ -1,5 +1,7 @@
+import { confirm } from "@tauri-apps/plugin-dialog";
+import { toolbarStatus } from "../lib/transferState";
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, FolderOpen, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Pause, FolderOpen, X } from "lucide-react";
 import { api, SETTINGS_CHANGED_EVENT } from "../api";
 import { formatDateTime, formatSize } from "../lib/format";
 import { act, needsAction, notifyChanges, pending, percent, useTransfers, type Transfer } from "../lib/transfers";
@@ -7,7 +9,7 @@ import { useNav } from "../state/nav";
 import { guarded } from "./Toast";
 
 const states = {
-  queued: "排队中", running: "传输中", saving: "正在保存", paused: "已暂停", pausing: "正在暂停",
+  disconnected: "连接已变更", queued: "排队中", running: "传输中", saving: "正在保存", paused: "已暂停", pausing: "正在暂停",
   cancelling: "正在取消", cancelled: "已取消", done: "已完成", failed: "失败", uncertain: "结果待确认",
 };
 const group = (r: Transfer) => pending(r) ? 0 : needsAction(r) ? 1 : 2;
@@ -23,10 +25,9 @@ export function TransferPanel() {
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef<Transfer[] | null>(null);
   const { navigate } = useNav();
-  const active = rows.filter(pending);
+  const { count, paused, uploads, downloads } = toolbarStatus(rows);
   const failed = rows.filter(needsAction).length;
-  const uploads = active.filter((r) => r.upload).length;
-  const count = active.length === 1 && active[0].phase === "running" && active[0].total ? percent(active[0]) : active.length || "";
+  const summary = `文件传输 · 下载 ${downloads} · 上传 ${uploads} · 已暂停 ${paused} · 需处理 ${failed}`;
   const list = rows.filter((r) => [true, !r.upload, r.upload, needsAction(r)][tab])
     .sort((a, b) => group(a) - group(b) || b.ended - a.ended);
   function close() {
@@ -61,10 +62,10 @@ export function TransferPanel() {
   return <div className="transfer-root" ref={root} onKeyDown={(e) => {
     if (open && e.key === "Escape") { e.stopPropagation(); close(); }
   }}>
-    <button ref={trigger} className="btn subtle transfer-trigger" aria-label="文件传输" aria-expanded={open}
-      title={`文件传输 · 下载 ${active.length - uploads} · 上传 ${uploads} · 需处理 ${failed}`}
+    <button ref={trigger} className="btn subtle transfer-trigger" aria-label={summary} aria-expanded={open}
+      title={summary}
       onClick={() => { setTarget(""); setTab(0); setOpen(!open); }}>
-      <ArrowUpDown size={16} />{count}{failed > 0 && <i />}
+      <ArrowUpDown size={16} />{count}{paused > 0 && <span className="transfer-paused"><Pause size={12} />{paused}</span>}{failed > 0 && <i />}
     </button>
     {open && <div ref={panel} className="transfer-panel" tabIndex={-1} role="dialog" aria-label="文件传输">
       <div className="transfer-line"><strong>文件传输</strong><span className="spacer" />
@@ -79,6 +80,10 @@ export function TransferPanel() {
           const action = (name: string) => guarded(() => act(r.id, name));
           const source = services[r.service] + (r.source ? " · " + r.source : "");
           const running = r.phase === "running";
+          const goToSource = () => {
+            close();
+            navigate(r.service === "jira" ? { page: "jira", issueKey: r.source } : { page: "wiki", wikiPage: r.source });
+          };
           return <div className="transfer-item" id={"transfer-" + r.id} key={r.id} tabIndex={-1}>
             <div className="transfer-line">
               {r.upload ? <ArrowUp size={16} /> : <ArrowDown size={16} />}
@@ -87,17 +92,24 @@ export function TransferPanel() {
             </div>
             {running && <progress aria-label={r.name} max={r.total || 1} value={r.total ? r.sent : undefined} />}
             <div className="transfer-line muted">
-              {r.source ? <button onClick={() => {
-                close();
-                navigate(r.service === "jira" ? { page: "jira", issueKey: r.source } : { page: "wiki", wikiPage: r.source });
-              }}>{source}</button> : source}
+              {r.source ? <button onClick={goToSource}>{source}</button> : source}
               <span className="spacer" />
-              {r.phase !== "queued" && <span>{formatSize(r.sent)}{r.total > 0 && r.sent !== r.total && " / " + formatSize(r.total)}</span>}
+              {r.phase !== "queued" && r.phase !== "disconnected" && <span>{formatSize(r.sent)}{r.total > 0 && r.sent !== r.total && " / " + formatSize(r.total)}</span>}
               {running && r.speed > 0 && <span>{formatSize(r.speed)}/s</span>}
               {r.phase === "done" && <span>{formatDateTime(new Date(r.ended).toISOString())}</span>}
             </div>
             {r.error && <div className="transfer-error">{r.error}{r.linked && " · 请返回原编辑器处理"}</div>}
             <div className="transfer-line transfer-actions">
+              {r.phase === "disconnected" && <>
+                {r.canRebind && <button onClick={action("rebind")}>核验并重新关联</button>}
+                <button onClick={guarded(async () => {
+                  if (await confirm("清理后将删除这条旧连接的下载记录和未完成文件，无法继续下载。", { title: "清理未完成下载", kind: "warning" })) {
+                    await act(r.id, "discard");
+                  }
+                })}>清理临时文件</button>
+              </>}
+              {r.upload && r.source && (r.phase === "done" || r.phase === "uncertain") &&
+                <button onClick={goToSource}>{r.service === "jira" ? "查看问题" : "查看页面"}</button>}
               {running && !r.upload && <button onClick={action("pause")}>暂停</button>}
               {r.phase === "paused" && <button title="若服务器不支持安全续传，将从头下载" onClick={action("resume")}>继续下载</button>}
               {(!r.linked && (r.phase === "queued" || r.phase === "paused" || (running && !r.upload))) && <button onClick={action("cancel")}>取消</button>}
@@ -109,7 +121,7 @@ export function TransferPanel() {
               {r.error.includes("网页登录") && <button onClick={guarded(() => api.webLogin(r.service))}>重新登录</button>}
               {r.error.includes("Token") && <button onClick={() => {close(); navigate({page:"settings"});}}>连接设置</button>}
               {!r.linked && (r.phase === "failed" || r.phase === "cancelled") && <button onClick={action("retry")}>重试</button>}
-              {!pending(r) && <button onClick={action("remove")}>移除记录</button>}
+              {!pending(r) && r.phase !== "disconnected" && <button onClick={action("remove")}>移除记录</button>}
             </div>
           </div>;
         })}

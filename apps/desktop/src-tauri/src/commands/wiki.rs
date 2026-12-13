@@ -178,12 +178,42 @@ pub async fn wiki_preview_save(
     wiki_ops::wiki_preview_save(&state.ctx, page.as_deref(), &xhtml, &fragments).await
 }
 
+// Opaque, process-local handle; never send a reusable token digest to the editor.
+fn wiki_handle(c: &seevon_application::context::ServiceContext) -> String {
+    use sha2::{Digest, Sha256};
+    static NONCE: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}:{}", *NONCE, crate::transfers::account(c)))
+    )
+}
+#[tauri::command]
+pub fn wiki_binding(state: State<'_, AppState>) -> Result<String> {
+    Ok(wiki_handle(
+        &state.ctx.context(seevon_core::Service::Confluence)?,
+    ))
+}
+fn wiki_context(
+    state: &AppState,
+    binding: Option<String>,
+) -> Result<seevon_application::context::ServiceContext> {
+    let c = state.ctx.context(seevon_core::Service::Confluence)?;
+    if binding.is_some_and(|b| b != wiki_handle(&c)) {
+        return Err(seevon_core::Error::Other(
+            "Wiki 连接已更改，请返回原连接继续编辑".into(),
+        ));
+    }
+    Ok(c)
+}
+
 #[tauri::command]
 #[allow(
     clippy::too_many_arguments,
     reason = "维持现有 Wiki 保存接口的命名参数兼容性"
 )]
 pub async fn wiki_save(
+    binding: Option<String>,
+    editor_session: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
     page: String,
@@ -195,12 +225,15 @@ pub async fn wiki_save(
     message: String,
     attachment_ids: Option<Vec<String>>,
 ) -> Result<u64> {
+    let c = wiki_context(&state, binding)?;
+    let acc = crate::transfers::account(&c);
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(seevon_core::Error::Other("页面标题不能为空".into()));
+    }
+    let storage = seevon_confluence::edit::from_editable(&xhtml, &fragments)?;
+    let client = seevon_confluence::ConfluenceClient::new(c.transfer_http, &c.base_url, &c.token);
     if let Some(ids) = attachment_ids.as_deref().filter(|v| !v.is_empty()) {
-        if title.trim().is_empty() {
-            return Err(seevon_core::Error::Other("页面标题不能为空".into()));
-        }
-        seevon_confluence::edit::from_editable(&xhtml, &fragments)?;
-        let client = state.ctx.confluence_transfer()?;
         let pending =
             wiki_ops::pending_staged(&state.ctx, &client, &page, base_version, ids).await?;
         let files = pending
@@ -216,26 +249,34 @@ pub async fn wiki_save(
             seevon_core::Service::Confluence,
             &page,
             files,
-            crate::transfers::UploadMode::Editor,
+            crate::transfers::UploadMode::Editor(
+                editor_session.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+            ),
+            &acc,
         )
         .await?;
     }
-    wiki_ops::wiki_save(
-        &state.ctx,
-        &page,
-        &title,
-        &xhtml,
-        &fragments,
-        base_version,
-        minor_edit,
-        &message,
-        None,
-    )
-    .await
+    crate::transfers::bound(&state.ctx, seevon_core::Service::Confluence, &acc)?;
+    let version = seevon_confluence::ConfluenceClient::new(c.http, c.base_url, c.token)
+        .save_page(
+            &page,
+            title,
+            &storage,
+            base_version,
+            minor_edit,
+            message.trim(),
+        )
+        .await?;
+    state
+        .ctx
+        .emit(seevon_application::WIKI_PAGE_CHANGED_EVENT, &page);
+    wiki_ops::wake_wiki_index(&state.ctx);
+    Ok(version)
 }
 
 #[tauri::command]
 pub async fn wiki_create(
+    binding: Option<String>,
     state: State<'_, AppState>,
     space: String,
     parent: Option<String>,
@@ -243,15 +284,17 @@ pub async fn wiki_create(
     xhtml: String,
     fragments: Vec<String>,
 ) -> Result<String> {
-    wiki_ops::wiki_create(
-        &state.ctx,
-        &space,
-        parent.as_deref(),
-        &title,
-        &xhtml,
-        &fragments,
-    )
-    .await
+    let c = wiki_context(&state, binding)?;
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(seevon_core::Error::Other("页面标题不能为空".into()));
+    }
+    let storage = seevon_confluence::edit::from_editable(&xhtml, &fragments)?;
+    let id = seevon_confluence::ConfluenceClient::new(c.http, c.base_url, c.token)
+        .create_in(&space, parent.as_deref(), title, &storage)
+        .await?;
+    wiki_ops::wake_wiki_index(&state.ctx);
+    Ok(id)
 }
 
 #[tauri::command]

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, isDesktopRuntime, SETTINGS_CHANGED_EVENT, type Service } from "../api";
 import { guarded, toast } from "../components/Toast";
 
-import { completedBatches, needsAction, pending, percent, type Transfer } from "./transferState";
+import { batchSummary, completedBatches, needsAction, pending, percent, type Transfer } from "./transferState";
 export { needsAction, pending, percent, type Transfer } from "./transferState";
 export const showTransfers = (id = "") => api.transport.request<void>("transfer_show", { id });
 export const act = (id: string, action: string) => api.transport.request<void>("transfer_action", { id, action });
@@ -89,9 +89,8 @@ export function notifyChanges(before: Transfer[], after: Transfer[]) {
   for (const batch of completedBatches(before, after)) {
     const row = batch.find(needsAction) ?? batch[0];
     if (row.upload) {
-      const failed = batch.filter(needsAction).length;
-      const done = batch.filter((r) => r.phase === "done").length;
-      toast(`已上传 ${done} 个附件${failed ? `，${failed} 个需处理` : ""}`, !!failed,
+      const { failed, done, cancelled } = batchSummary(batch);
+      toast(`已上传 ${done} 个附件${failed ? `，${failed} 个需处理` : ""}${cancelled ? `，${cancelled} 个取消` : ""}`, !!failed,
         { label: "查看", run: guarded(() => showTransfers(row.id)) });
     } else if (row.phase === "done") {
       toast(`${row.name} 已保存`, false, { label: "在文件夹中显示", run: guarded(() => act(row.id, "reveal")) });

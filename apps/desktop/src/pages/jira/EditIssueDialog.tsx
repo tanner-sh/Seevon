@@ -18,6 +18,7 @@ export function EditIssueDialog(props: { issueKey: string; onClose: () => void; 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [images, setImages] = useState<PendingImage[]>([]);
+  const [session] = useState(() => crypto.randomUUID());
 
   const load = async () => {
     setLoadError(null);
@@ -51,8 +52,8 @@ export function EditIssueDialog(props: { issueKey: string; onClose: () => void; 
     try {
       // 先上传正文中引用的粘贴图片，保存后 !文件名! 才能显示
       const used = referencedImages(images, Object.values(changes).filter((v): v is string => typeof v === "string"));
-      if (used.length > 0) await api.jiraUploadAttachments(issueKey, used.map((img) => img.path));
-      props.onDone(await api.jiraUpdateIssue(issueKey, changes));
+      const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
+      props.onDone(await api.jiraUpdateIssue(issueKey, changes, editor));
     } catch (e) {
       setError(explainError(errorMessage(e), fields));
       setSaving(false);

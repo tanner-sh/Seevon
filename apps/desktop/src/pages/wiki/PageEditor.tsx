@@ -131,6 +131,8 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
   const pendingDraft = useRef<Draft | null>(null);
   const stagedFiles = useRef<WikiDraftAttachment[]>([]);
   const fragments = useRef<string[]>([]);
+  const [editorSession] = useState(() => crypto.randomUUID());
+  const connection = useRef<string | null>(null);
   const createdPage = useRef<string | null>(null);
   const currentTitle = useRef("");
   const staging = useRef(false);
@@ -140,7 +142,10 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
 
   useEffect(() => {
     let alive = true;
-    const load = target.kind === "edit" ? api.wikiEdit(target.pageId) : api.wikiNewPage(target.request.space, target.request.template, target.request.storage);
+    const load = api.transport.request<string>("wiki_binding").then((binding) => {
+      if (alive) connection.current = binding;
+      return target.kind === "edit" ? api.wikiEdit(target.pageId) : api.wikiNewPage(target.request.space, target.request.template, target.request.storage);
+    });
     load.then(
       (s) => {
         if (!alive) return;
@@ -729,6 +734,8 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
           session={session}
           title={title}
           preview={preview}
+          binding={connection.current!}
+          editorSession={editorSession}
           createdPage={createdPage.current}
           onLoadConflictDiff={async () => {
             const targetPageId = session.pageId ?? pageId;
@@ -884,6 +891,8 @@ function SaveDialog(props: {
   session: WikiEditSession;
   title: string;
   preview: { doc: SerializedPage; initial?: SerializedPage; result: WikiSavePreview };
+  binding: string;
+  editorSession: string;
   createdPage: string | null;
   onLoadConflictDiff: () => Promise<WikiConflictDiff>;
   onRefreshConflict: () => void;
@@ -917,12 +926,13 @@ function SaveDialog(props: {
     setConflict(null);
     try {
       if (target.kind === "edit") {
-        await api.wikiSave({ page: target.pageId, title, ...doc, baseVersion: session.version, minorEdit: minor, message });
+        await api.wikiSave({ binding: props.binding, editorSession: props.editorSession, page: target.pageId, title, ...doc, baseVersion: session.version, minorEdit: minor, message });
         toast("已保存到 Wiki");
         props.onSaved(target.pageId);
       } else {
         const first = initial ?? doc;
         const id = created ?? await api.wikiCreate({
+          binding: props.binding,
           space: target.request.space, parent: target.request.parent, title, xhtml: first.xhtml, fragments: first.fragments,
         });
         if (initial || created) {
@@ -930,7 +940,7 @@ function SaveDialog(props: {
             setCreated(id);
             props.onCreated(id);
           }
-          await api.wikiSave({ page: id, title, ...doc, baseVersion: 1, minorEdit: true, message: "" });
+          await api.wikiSave({ binding: props.binding, editorSession: props.editorSession, page: id, title, ...doc, baseVersion: 1, minorEdit: true, message: "" });
         }
         toast("已创建页面");
         props.onSaved(id);

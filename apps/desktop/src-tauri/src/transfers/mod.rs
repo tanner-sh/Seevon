@@ -29,6 +29,7 @@ enum Phase {
     Done,
     Failed,
     Uncertain,
+    Disconnected,
 }
 use Phase::*;
 
@@ -51,6 +52,10 @@ pub struct Row {
     linked: bool,
     #[serde(default)]
     attachment_id: String,
+    #[serde(default)]
+    batch_counts: Option<BatchCounts>,
+    #[serde(default)]
+    can_rebind: bool,
 }
 impl Row {
     fn active(&self) -> bool {
@@ -64,6 +69,14 @@ struct Spec {
     input: String,
     mime: String,
     etag: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    original: String,
+    #[serde(default)]
+    prefix: Option<(u64, String)>,
+    #[serde(skip)]
+    editor: Option<(String, String)>,
 }
 impl Spec {
     fn new(
@@ -76,6 +89,10 @@ impl Spec {
     ) -> Self {
         let id = Uuid::new_v4().to_string();
         Self {
+            owner: None,
+            original: name.clone(),
+            prefix: None,
+            editor: None,
             row: Row {
                 id: id.clone(),
                 batch: id,
@@ -92,6 +109,8 @@ impl Spec {
                 ended: 0,
                 linked: false,
                 attachment_id: String::new(),
+                batch_counts: None,
+                can_rebind: false,
             },
             account,
             input,
@@ -100,7 +119,53 @@ impl Spec {
         }
     }
 }
+
+// Each job retains the batch counters even if completed siblings are cleared or evicted.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct BatchCounts {
+    done: usize,
+    failed: usize,
+    cancelled: usize,
+}
+impl BatchCounts {
+    fn change(&mut self, phase: Phase, add: bool) {
+        let count = match phase {
+            Done => &mut self.done,
+            Failed | Uncertain => &mut self.failed,
+            Cancelled => &mut self.cancelled,
+            _ => return,
+        };
+        if add {
+            *count += 1
+        } else {
+            *count = count.saturating_sub(1)
+        }
+    }
+}
+impl Spec {
+    fn redownload(&self) -> Self {
+        let mut next = Self::new(
+            self.row.service,
+            &self.row.source,
+            self.original.clone(),
+            self.input.clone(),
+            self.account.clone(),
+            false,
+        );
+        next.row.attachment_id = self.row.attachment_id.clone();
+        next.owner = self.owner.clone();
+        next
+    }
+    fn same_download(&self, other: &Self) -> bool {
+        !self.row.upload
+            && self.row.service == other.row.service
+            && self.account == other.account
+            && self.input == other.input
+            && (self.row.active() || self.row.phase == Paused)
+    }
+}
 struct Job {
+    counts: Option<Arc<Mutex<BatchCounts>>>,
     spec: Spec,
     path: Option<PathBuf>,
     signal: Option<watch::Sender<bool>>,
@@ -108,9 +173,44 @@ struct Job {
     sample: (Instant, u64),
 }
 impl Job {
+    fn expire_speed(&mut self) -> bool {
+        let row = &mut self.spec.row;
+        let stale = row.phase == Running && row.speed > 0 && self.sample.0.elapsed().as_secs() >= 2;
+        if stale {
+            row.speed = 0;
+        }
+        stale
+    }
+
+    fn snapshot(&self, current: bool) -> Option<Row> {
+        let mut r = self.spec.row.clone();
+        if !current {
+            if r.upload || !matches!(r.phase, Paused | Failed) {
+                return None;
+            }
+            r.phase = Disconnected;
+            r.can_rebind = self.spec.owner.is_some();
+            r.name = "原连接的下载".into();
+            r.source.clear();
+            r.attachment_id.clear();
+            r.sent = 0;
+            r.total = 0;
+            r.ended = 0;
+            r.speed = 0;
+            r.error = if self.spec.owner.is_some() {
+                "连接已变更，核验原账号后可恢复".into()
+            } else {
+                "无法验证原账号，请切回原连接或清理".into()
+            };
+        }
+        r.batch_counts = self.counts.as_ref().map(|c| c.lock().unwrap().clone());
+        Some(r)
+    }
+
     fn new(spec: Spec) -> Self {
         Self {
             spec,
+            counts: None,
             path: None,
             signal: None,
             reply: None,
@@ -185,18 +285,88 @@ impl Transfers {
         Self(Mutex::new(Queue { jobs, version: 1 }))
     }
 }
-fn account(c: &ServiceContext) -> String {
+pub(crate) fn account(c: &ServiceContext) -> String {
     format!(
         "{:x}",
         Sha256::digest(format!("{}\0{}", c.base_url, c.token))
     )
 }
-fn connection(ctx: &AppContext, s: &Spec) -> Result<ServiceContext> {
-    let c = ctx.context(s.row.service)?;
-    if account(&c) != s.account {
-        return Err(Error::Other("连接已更改，请使用原账号".into()));
+fn changed_connection() -> Error {
+    Error::Other("企业连接已更改，已停止操作，请返回原连接重试".into())
+}
+pub(crate) fn bound(ctx: &AppContext, service: Service, expected: &str) -> Result<ServiceContext> {
+    let c = ctx.context(service)?;
+    require_account(c, expected)
+}
+fn require_account(c: ServiceContext, expected: &str) -> Result<ServiceContext> {
+    if account(&c) != expected {
+        return Err(changed_connection());
     }
     Ok(c)
+}
+fn connection(ctx: &AppContext, s: &Spec) -> Result<ServiceContext> {
+    bound(ctx, s.row.service, &s.account)
+}
+
+#[derive(Deserialize)]
+pub struct EditorFiles {
+    session: String,
+    paths: Vec<String>,
+}
+
+pub async fn editor_client(
+    app: &AppHandle,
+    ctx: &AppContext,
+    key: &str,
+    editor: Option<EditorFiles>,
+) -> Result<seevon_jira::JiraClient> {
+    let c = ctx.context(Service::Jira)?;
+    let acc = account(&c);
+    if let Some(files) = editor {
+        uploads(
+            app,
+            Service::Jira,
+            key,
+            files.paths.into_iter().map(Into::into).collect(),
+            UploadMode::Editor(files.session),
+            &acc,
+        )
+        .await?;
+        bound(ctx, Service::Jira, &acc)?;
+    }
+    Ok(seevon_jira::JiraClient::new(c.http, c.base_url, c.token))
+}
+async fn fingerprint(path: &Path) -> Result<String> {
+    use tokio::io::AsyncReadExt;
+    let mut file = tokio::fs::File::open(path).await?;
+    if !file.metadata().await?.is_file() {
+        return Err(Error::Other("请选择文件".into()));
+    }
+    let mut buf = vec![0; 128 * 1024];
+    let mut hash = Sha256::new();
+    loop {
+        let n = file.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn same_edit(
+    spec: &Spec,
+    service: Service,
+    source: &str,
+    acc: &str,
+    path: &str,
+    editor: &Option<(String, String)>,
+) -> bool {
+    editor.is_some()
+        && spec.account == acc
+        && spec.row.service == service
+        && spec.row.source == source
+        && spec.input == path
+        && &spec.editor == editor
 }
 #[tauri::command]
 pub async fn transfer_list(
@@ -212,12 +382,13 @@ pub async fn transfer_list(
         q.version,
         q.jobs
             .iter()
-            .filter(|j| {
-                accounts
-                    .iter()
-                    .any(|(s, a)| *s == j.spec.row.service && a == &j.spec.account)
+            .filter_map(|j| {
+                j.snapshot(
+                    accounts
+                        .iter()
+                        .any(|(s, a)| *s == j.spec.row.service && a == &j.spec.account),
+                )
             })
-            .map(|j| j.spec.row.clone())
             .collect(),
     ))
 }
@@ -258,13 +429,7 @@ pub async fn transfer_download(
     let id = spec.row.id.clone();
     {
         let mut q = tasks.0.lock().unwrap();
-        if let Some(old) = q.jobs.iter().find(|j| {
-            !j.spec.row.upload
-                && j.spec.row.service == service
-                && j.spec.account == spec.account
-                && j.spec.input == spec.input
-                && (j.spec.row.active() || j.spec.row.phase == Paused)
-        }) {
+        if let Some(old) = q.jobs.iter().find(|j| j.spec.same_download(&spec)) {
             return Ok((old.spec.row.id.clone(), true));
         }
         download::save_pending(&app, &spec)?;
@@ -293,10 +458,10 @@ impl From<String> for FileInput {
         Self { path, name, mime }
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub enum UploadMode {
     Background,
-    Editor,
+    Editor(String),
     CreatedIssue,
 }
 pub async fn uploads(
@@ -305,6 +470,7 @@ pub async fn uploads(
     source: &str,
     files: Vec<FileInput>,
     mode: UploadMode,
+    acc: &str,
 ) -> Result<Vec<Attachment>> {
     if source.is_empty()
         || !source.bytes().all(|b| {
@@ -319,37 +485,43 @@ pub async fn uploads(
     if files.is_empty() {
         return Ok(vec![]);
     }
-    let linked = mode == UploadMode::Editor;
-    let acc = account(&app.state::<AppState>().ctx.context(service)?);
+    let ctx = &app.state::<AppState>().ctx;
+    bound(ctx, service, acc)?;
+    let mut prepared = Vec::new();
+    for file in files {
+        let edit = if let UploadMode::Editor(session) = &mode {
+            if prepared
+                .iter()
+                .any(|(f, _): &(FileInput, _)| f.path == file.path)
+            {
+                continue;
+            }
+            Some((session.clone(), fingerprint(Path::new(&file.path)).await?))
+        } else {
+            None
+        };
+        prepared.push((file, edit));
+    }
+    bound(ctx, service, acc)?;
     let batch = Uuid::new_v4().to_string();
+    let counts = Arc::new(Mutex::new(BatchCounts::default()));
     let mut replies = Vec::new();
     {
         let tasks = app.state::<Transfers>();
         let mut q = tasks.0.lock().unwrap();
-        if linked {
-            // Editor resubmission must not silently replay uncertain writes.
-            if q.jobs.iter().any(|j| {
-                j.spec.account == acc
-                    && j.spec.row.service == service
-                    && j.spec.row.source == source
-                    && j.spec.row.linked
-                    && (j.spec.row.active() || j.spec.row.phase == Uncertain)
-                    && files.iter().any(|f| f.path == j.spec.input)
-            }) {
-                return Err(Error::Other(
-                    "附件仍在上传或结果待确认，请先在文件传输中核对".into(),
-                ));
-            }
+        if q.jobs.iter().any(|j| {
+            (j.spec.row.active() || j.spec.row.phase == Uncertain)
+                && prepared
+                    .iter()
+                    .any(|(file, edit)| same_edit(&j.spec, service, source, acc, &file.path, edit))
+        }) {
+            return Err(Error::Other(
+                "附件仍在上传或结果待确认，请先在文件传输中核对".into(),
+            ));
         }
-        for file in files {
-            if linked {
-                let matches = |j: &Job| {
-                    j.spec.account == acc
-                        && j.spec.row.service == service
-                        && j.spec.row.source == source
-                        && j.spec.row.linked
-                        && j.spec.input == file.path
-                };
+        for (file, edit) in prepared {
+            if edit.is_some() {
+                let matches = |j: &Job| same_edit(&j.spec, service, source, acc, &file.path, &edit);
                 if q.jobs
                     .iter()
                     .any(|j| matches(j) && j.spec.row.phase == Done)
@@ -358,11 +530,14 @@ pub async fn uploads(
                 }
                 q.jobs.retain(|j| !matches(j) || j.spec.row.phase != Failed);
             }
-            let mut spec = Spec::new(service, source, file.name, file.path, acc.clone(), true);
+            let mut spec = Spec::new(service, source, file.name, file.path, acc.to_owned(), true);
+            spec.row.linked = edit.is_some();
+            spec.editor = edit;
             spec.mime = file.mime;
             spec.row.batch = batch.clone();
-            spec.row.linked = linked;
+
             let mut job = Job::new(spec);
+            job.counts = Some(counts.clone());
             if mode != UploadMode::Background {
                 let (tx, rx) = oneshot::channel();
                 job.reply = Some(tx);
@@ -400,6 +575,7 @@ pub async fn transfer_upload(
         &source,
         paths.into_iter().map(Into::into).collect(),
         UploadMode::Background,
+        &account(&app.state::<AppState>().ctx.context(service)?),
     )
     .await
     .map(|_| ())
@@ -422,7 +598,20 @@ fn pump(app: &AppHandle) {
             };
             q.changed(app);
             tauri::async_runtime::spawn(async move {
-                work.run(rx).await;
+                let monitor = work.clone();
+                let run = work.run(rx);
+                tokio::pin!(run);
+                loop {
+                    tokio::select! {
+                        _=&mut run=>break,
+                        _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
+                            monitor.update((),|j|{
+                                let stale=j.expire_speed();
+                                ((),stale)
+                            });
+                        }
+                    }
+                }
             });
         }
     }
@@ -472,8 +661,13 @@ impl Work {
     }
     async fn upload(&self) -> Result<Vec<Attachment>> {
         let r = &self.spec.row;
-        let c = connection(&self.ctx, &self.spec)?;
         let path = Path::new(&self.spec.input);
+        if let Some((_, digest)) = &self.spec.editor
+            && fingerprint(path).await? != *digest
+        {
+            return Err(Error::Other("排队期间文件内容已更改，请重新提交".into()));
+        }
+        let c = connection(&self.ctx, &self.spec)?;
         let len = tokio::fs::metadata(path).await?.len();
         self.progress(0, len);
         let work = self.clone();
@@ -522,6 +716,9 @@ impl Work {
         self.update((), |j| {
             let row = &mut j.spec.row;
             row.phase = phase;
+            if let Some(counts) = &j.counts {
+                counts.lock().unwrap().change(phase, true);
+            }
             if phase == Done && row.upload {
                 row.sent = row.total;
             }
@@ -574,6 +771,96 @@ fn message(e: &Error) -> String {
     }
 }
 
+// Reassociation is opt-in and requires a stable server-side user ID on the original host.
+async fn owner(service: Service, c: &ServiceContext) -> Option<String> {
+    let key = match service {
+        Service::Jira => seevon_jira::JiraClient::new(c.http.clone(), &c.base_url, &c.token)
+            .get_path("/rest/api/2/myself")
+            .await
+            .ok()?["key"]
+            .as_str()?
+            .to_owned(),
+        Service::Confluence => {
+            seevon_confluence::ConfluenceClient::new(c.http.clone(), &c.base_url, &c.token)
+                .me()
+                .await
+                .ok()?
+                .0
+        }
+        _ => return None,
+    };
+    if key.trim().is_empty() {
+        return None;
+    }
+    Some(owner_id(service, &c.base_url, &key))
+}
+fn owner_id(service: Service, base: &str, key: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!("{}\0{}\0{}", service.key(), base, key))
+    )
+}
+async fn detached_action(
+    app: &AppHandle,
+    ctx: &AppContext,
+    tasks: &Transfers,
+    id: &str,
+    action: &str,
+) -> Result<()> {
+    let spec = {
+        let mut q = tasks.0.lock().unwrap();
+        let pos = q
+            .jobs
+            .iter()
+            .position(|j| {
+                j.spec.row.id == id
+                    && !j.spec.row.upload
+                    && matches!(j.spec.row.phase, Paused | Failed)
+                    && connection(ctx, &j.spec).is_err()
+            })
+            .ok_or_else(changed_connection)?;
+        if action == "discard" {
+            q.jobs.remove(pos);
+            q.changed(app);
+            None
+        } else {
+            Some(q.jobs[pos].spec.clone())
+        }
+    };
+    let Some(mut s) = spec else {
+        download::cleanup(app, id).await;
+        return Ok(());
+    };
+    let c = ctx.context(s.row.service)?;
+    if s.owner.is_none()
+        || !s.input.starts_with(&format!("{}/", c.base_url))
+        || owner(s.row.service, &c).await != s.owner
+    {
+        return Err(Error::Other(
+            "无法确认是原站点的同一账号，请检查登录状态".into(),
+        ));
+    }
+    let mut q = tasks.0.lock().unwrap();
+    let j = q
+        .jobs
+        .iter_mut()
+        .find(|j| {
+            j.spec.row.id == id
+                && j.spec.account == s.account
+                && j.spec.row.phase == s.row.phase
+                && j.signal.is_none()
+        })
+        .ok_or_else(changed_connection)?;
+    s.account = account(&c);
+    connection(ctx, &s)?;
+    if s.row.phase == Paused {
+        download::save_pending(app, &s)?;
+    }
+    j.spec = s;
+    q.changed(app);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn transfer_action(
     app: AppHandle,
@@ -582,6 +869,9 @@ pub async fn transfer_action(
     id: String,
     action: String,
 ) -> Result<()> {
+    if action == "rebind" || action == "discard" {
+        return detached_action(&app, &state.ctx, &tasks, &id, &action).await;
+    }
     let mut cleanup = false;
     {
         let mut q = tasks.0.lock().unwrap();
@@ -596,8 +886,33 @@ pub async fn transfer_action(
             .iter()
             .position(|j| j.spec.row.id == id)
             .ok_or_else(|| Error::Other("传输记录已移除".into()))?;
+        connection(&state.ctx, &q.jobs[pos].spec)?;
+        if action == "retry" && !q.jobs[pos].spec.row.upload {
+            let old = &q.jobs[pos].spec;
+            if let Some(duplicate) = q
+                .jobs
+                .iter()
+                .find(|j| j.spec.row.id != id && j.spec.same_download(old))
+            {
+                let target = duplicate.spec.row.id.clone();
+                drop(q);
+                transfer_show(app.clone(), target);
+                return Ok(());
+            }
+            if old.row.phase == Done {
+                let spec = old.redownload();
+                download::save_pending(&app, &spec)?;
+                q.jobs.push(Job::new(spec));
+                q.changed(&app);
+                drop(q);
+                pump(&app);
+                return Ok(());
+            }
+            if matches!(old.row.phase, Failed | Cancelled) {
+                download::save_pending(&app, old)?;
+            }
+        }
         let j = &mut q.jobs[pos];
-        connection(&state.ctx, &j.spec)?;
         let r = &mut j.spec.row;
         match (action.as_str(), r.phase) {
             ("cancel", Running) | ("pause", Running) if !r.upload => {
@@ -614,15 +929,20 @@ pub async fn transfer_action(
                 if let Some(tx) = j.reply.take() {
                     let _ = tx.send(Err(Error::Other(format!("{} 已取消", r.name))));
                 }
+                if let Some(counts) = &j.counts {
+                    counts.lock().unwrap().change(Cancelled, true);
+                }
                 cleanup = !r.upload;
                 r.phase = if cleanup { Cancelling } else { Cancelled };
                 r.sent = 0;
                 r.ended = chrono::Utc::now().timestamp_millis();
             }
-            ("resume", Paused) | ("retry", Failed | Cancelled) | ("retry", Done)
-                if !r.linked && !(r.upload && r.phase == Done) =>
-            {
+            ("resume", Paused) | ("retry", Failed | Cancelled) if !r.linked => {
+                if let Some(counts) = &j.counts {
+                    counts.lock().unwrap().change(r.phase, false);
+                }
                 if r.phase != Paused {
+                    j.spec.prefix = None;
                     r.sent = 0;
                     j.spec.etag = None;
                 }
@@ -634,6 +954,11 @@ pub async fn transfer_action(
                 q.jobs.push(job);
             }
             ("verified", Uncertain) if r.upload => {
+                if let Some(counts) = &j.counts {
+                    let mut c = counts.lock().unwrap();
+                    c.change(Uncertain, false);
+                    c.change(Done, true);
+                }
                 r.phase = Done;
                 r.sent = r.total;
                 r.error.clear();
@@ -737,5 +1062,96 @@ mod tests {
             status: 413,
             body: String::new()
         }));
+    }
+
+    #[tokio::test]
+    async fn edit_retries_require_identical_content_and_session() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        tokio::fs::write(&path, b"first").await.unwrap();
+        let hash = fingerprint(&path).await.unwrap();
+        let mut j = job(true, Done, 1);
+        j.spec.editor = Some(("edit1".into(), hash.clone()));
+        let matches = |session: &str, digest: String| {
+            same_edit(
+                &j.spec,
+                Service::Jira,
+                "A-1",
+                "account",
+                "private",
+                &Some((session.into(), digest)),
+            )
+        };
+        assert!(matches("edit1", hash.clone()));
+        assert!(!matches("edit2", hash));
+        tokio::fs::write(&path, b"other").await.unwrap();
+        assert!(!matches("edit1", fingerprint(&path).await.unwrap()));
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+    #[test]
+    fn operation_rejects_switched_host_or_token() {
+        let client = |base: &str, token: &str| ServiceContext {
+            base_url: base.into(),
+            token: token.into(),
+            session_cookie: None,
+            http: reqwest::Client::new(),
+            transfer_http: reqwest::Client::new(),
+        };
+        let saved = account(&client("https://one", "first"));
+        assert!(require_account(client("https://one", "first"), &saved).is_ok());
+        assert!(require_account(client("https://two", "first"), &saved).is_err());
+        assert!(require_account(client("https://one", "other"), &saved).is_err());
+    }
+    #[test]
+    fn reassociation_is_site_service_and_identity_specific() {
+        let id = owner_id(Service::Jira, "one", "u1");
+        assert_ne!(id, owner_id(Service::Jira, "two", "u1"));
+        assert_ne!(id, owner_id(Service::Jira, "one", "u2"));
+        assert_ne!(id, owner_id(Service::Confluence, "one", "u1"));
+        let mut paused = job(false, Paused, 2);
+        paused.spec.row.sent = 55;
+        let masked = paused.snapshot(false).unwrap();
+        assert!(masked.source.is_empty() && masked.sent == 0 && !masked.can_rebind);
+        assert_ne!(masked.name, paused.spec.row.name);
+        paused.spec.owner = Some(id);
+        assert!(paused.snapshot(false).unwrap().can_rebind);
+        assert!(job(true, Failed, 1).snapshot(false).is_none());
+    }
+    #[test]
+    fn redownload_preserves_original_name_and_completed_record() {
+        let mut original = job(false, Done, 1);
+        original.spec.row.name = "file (1)".into();
+        original.path = Some("file (1)".into());
+        let next = original.spec.redownload();
+        assert_ne!(next.row.id, original.spec.row.id);
+        assert_eq!(next.row.name, "file");
+        assert_eq!(next.row.phase, Queued);
+        assert!(next.same_download(&original.spec));
+        assert_eq!(original.spec.row.phase, Done);
+        assert!(original.path.is_some());
+    }
+    #[test]
+    fn batch_counts_survive_history_clear_and_retry() {
+        let mut q = Queue::default();
+        let counts = Arc::new(Mutex::new(BatchCounts::default()));
+        for phase in [Done, Failed] {
+            let mut j = job(true, phase, 1);
+            j.counts = Some(counts.clone());
+            counts.lock().unwrap().change(phase, true);
+            q.jobs.push(j);
+        }
+        q.jobs.retain(|j| j.spec.row.phase != Done);
+        counts.lock().unwrap().change(Failed, false);
+        counts.lock().unwrap().change(Done, true);
+        let summary = q.jobs[0].snapshot(true).unwrap().batch_counts.unwrap();
+        assert_eq!((summary.done, summary.failed), (2, 0));
+    }
+    #[test]
+    fn idle_connection_does_not_display_the_last_speed() {
+        let mut j = job(false, Running, 0);
+        j.spec.row.speed = 55;
+        assert!(!j.expire_speed());
+        j.sample.0 -= std::time::Duration::from_secs(3);
+        assert!(j.expire_speed());
+        assert_eq!(j.spec.row.speed, 0);
     }
 }

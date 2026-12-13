@@ -1,6 +1,9 @@
 use super::*;
 use reqwest::header::{CONTENT_RANGE, ETAG};
-use tokio::{fs, io::AsyncWriteExt};
+use tokio::{
+    fs,
+    io::{AsyncReadExt, AsyncWriteExt},
+};
 
 pub(super) fn filename(name: &str) -> String {
     let safe = name
@@ -59,6 +62,10 @@ pub(super) fn recover(app: &AppHandle) -> Vec<Spec> {
             }
             s.row.phase = Paused;
             s.row.name = filename(&s.row.name);
+            if s.original.is_empty() {
+                s.original = s.row.name.clone();
+            }
+            s.original = filename(&s.original);
             s.row.sent = std::fs::symlink_metadata(part)
                 .ok()
                 .filter(|m| m.is_file())
@@ -89,7 +96,9 @@ fn record(s: &Spec) -> Result<Vec<u8>> {
 pub(super) fn save_pending(app: &AppHandle, s: &Spec) -> Result<()> {
     let dir = cache(app);
     std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join(&s.row.id), record(s)?)?;
+    let tmp = dir.join(format!("{}.tmp", s.row.id));
+    std::fs::write(&tmp, record(s)?)?;
+    std::fs::rename(tmp, dir.join(&s.row.id))?;
     Ok(())
 }
 async fn checkpoint(app: &AppHandle, s: &Spec) -> Result<()> {
@@ -109,7 +118,30 @@ fn range_total(header: &str, offset: u64) -> Option<u64> {
         && total > offset)
         .then_some(total)
 }
+// On volumes without hard links, claim an unused name before streaming the copy.
+async fn copy_exclusive(part: &Path, path: &Path) -> std::io::Result<()> {
+    let mut input = fs::File::open(part).await?;
+    let mut output = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .await?;
+    let result = async {
+        tokio::io::copy(&mut input, &mut output).await?;
+        output.flush().await?;
+        output.sync_all().await
+    }
+    .await;
+    if result.is_err() {
+        drop(output);
+        let _ = fs::remove_file(path).await;
+    }
+    result
+}
 async fn publish(dir: &Path, part: &Path, name: &str) -> Result<PathBuf> {
+    publish_using(dir, part, name, true).await
+}
+async fn publish_using(dir: &Path, part: &Path, name: &str, mut can_link: bool) -> Result<PathBuf> {
     let (stem, ext) = name
         .rfind('.')
         .filter(|i| *i > 0)
@@ -120,7 +152,14 @@ async fn publish(dir: &Path, part: &Path, name: &str) -> Result<PathBuf> {
         } else {
             dir.join(format!("{stem} ({n}){ext}"))
         };
-        match fs::hard_link(part, &path).await {
+        if can_link {
+            match fs::hard_link(part, &path).await {
+                Ok(()) => return Ok(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => can_link = false,
+            }
+        }
+        match copy_exclusive(part, &path).await {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
@@ -128,7 +167,77 @@ async fn publish(dir: &Path, part: &Path, name: &str) -> Result<PathBuf> {
     }
     unreachable!()
 }
+const CHECKPOINT_BYTES: u64 = 8 * 1024 * 1024;
+fn digest(hash: &Sha256) -> String {
+    format!("{:x}", hash.clone().finalize())
+}
+
+// Only append to the same handle whose prefix we read. Never trust file length alone.
+async fn verified_prefix(part: &Path, s: &Spec) -> Result<Option<(fs::File, Sha256, u64)>> {
+    let Some((len, expected)) = &s.prefix else {
+        return Ok(None);
+    };
+    if s.etag.is_none() || *len == 0 || (s.row.total != 0 && *len >= s.row.total) {
+        return Ok(None);
+    }
+    let Ok(meta) = fs::symlink_metadata(part).await else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.len() < *len {
+        return Ok(None);
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(part)
+        .await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().await?;
+        if opened.dev() != meta.dev() || opened.ino() != meta.ino() || opened.nlink() != 1 {
+            return Ok(None);
+        }
+    }
+    let mut hash = Sha256::new();
+    let mut left = *len;
+    let mut buf = vec![0u8; 128 * 1024];
+    while left > 0 {
+        let size = left.min(buf.len() as u64) as usize;
+        let n = file.read(&mut buf[..size]).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        hash.update(&buf[..n]);
+        left -= n as u64;
+    }
+    if digest(&hash) != *expected {
+        return Ok(None);
+    }
+    // A process exit may leave bytes beyond the last committed checkpoint.
+    if meta.len() > *len {
+        file.set_len(*len).await?;
+    }
+    Ok(Some((file, hash, *len)))
+}
 impl Work {
+    async fn save_prefix(
+        &self,
+        s: &mut Spec,
+        file: &mut fs::File,
+        hash: &Sha256,
+        sent: u64,
+    ) -> Result<()> {
+        file.flush().await?;
+        s.prefix = Some((sent, digest(hash)));
+        checkpoint(&self.app, s).await?;
+        self.update((), |j| {
+            j.spec.prefix = s.prefix.clone();
+            ((), false)
+        });
+        Ok(())
+    }
+
     pub(super) async fn download(&self, stop: &mut watch::Receiver<bool>) -> Result<PathBuf> {
         let mut s = self.spec.clone();
         let service = s.row.service;
@@ -139,11 +248,22 @@ impl Work {
         if !s.input.starts_with(&format!("{}/", c.base_url)) {
             return Err(Error::InvalidUrl(String::new()));
         }
-        let offset = fs::symlink_metadata(&part)
-            .await
-            .ok()
-            .filter(|m| m.is_file())
-            .map_or(0, |m| m.len());
+        let mut verified = tokio::select! {
+            _=stop.changed()=>return Err(Error::Other("已中断".into())),
+            result=verified_prefix(&part,&s)=>result?,
+        };
+        let offset = verified.as_ref().map_or(0, |(_, _, n)| *n);
+        if s.owner.is_none() {
+            s.owner = tokio::select! {
+                _=stop.changed()=>return Err(Error::Other("已中断".into())),
+                result=tokio::time::timeout(std::time::Duration::from_secs(3),owner(service,&c))=>result.ok().flatten(),
+            };
+            self.update((), |j| {
+                j.spec.owner = s.owner.clone();
+                ((), false)
+            });
+        }
+        let c = connection(&self.ctx, &s)?;
         let resume = s
             .etag
             .as_deref()
@@ -190,22 +310,32 @@ impl Work {
         } else {
             (0, response.content_length().unwrap_or_default())
         };
-        if sent == 0 && fs::symlink_metadata(&part).await.is_ok() {
-            fs::remove_file(&part).await?;
-        }
-        let mut file = fs::OpenOptions::new()
-            .create_new(sent == 0)
-            .write(true)
-            .append(sent > 0)
-            .open(&part)
-            .await?;
-        if sent == 0 {
+        let (mut file, mut hash) = if sent == 0 {
+            drop(verified.take());
+            if fs::symlink_metadata(&part).await.is_ok() {
+                fs::remove_file(&part).await?;
+            }
             s.etag = tag;
-        }
+            s.prefix = None;
+            (
+                fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&part)
+                    .await?,
+                Sha256::new(),
+            )
+        } else {
+            let (file, hash, _) = verified
+                .take()
+                .ok_or_else(|| Error::Other("临时文件未通过校验".into()))?;
+            (file, hash)
+        };
         s.row.total = total;
         checkpoint(&self.app, &s).await?;
         self.update((), |j| {
             j.spec.etag = s.etag.clone();
+            j.spec.prefix = s.prefix.clone();
             j.sample = (Instant::now(), sent);
             ((), false)
         });
@@ -215,14 +345,20 @@ impl Work {
             let chunk = tokio::select! {
                 biased;
                 _=stop.changed()=>{
-                    file.flush().await?;
+                    self.save_prefix(&mut s,&mut file,&hash,sent).await?;
                     return Err(Error::Other("已中断".into()))
                 },
                 chunk=response.chunk()=>chunk?,
             };
             let Some(chunk) = chunk else { break };
             file.write_all(&chunk).await?;
+            hash.update(&chunk);
             sent += chunk.len() as u64;
+            if s.etag.is_some()
+                && sent.saturating_sub(s.prefix.as_ref().map_or(0, |p| p.0)) >= CHECKPOINT_BYTES
+            {
+                self.save_prefix(&mut s, &mut file, &hash, sent).await?;
+            }
             self.progress(sent, total);
         }
         if total > 0 && sent != total {
@@ -242,7 +378,12 @@ impl Work {
         file.flush().await?;
         file.sync_all().await?;
         drop(file);
-        publish(&dir, &part, &s.row.name).await
+        if offset > 0 && fingerprint(&part).await? != digest(&hash) {
+            return Err(Error::Other(
+                "续传文件在下载期间发生变化，请重新下载".into(),
+            ));
+        }
+        publish(&dir, &part, &s.original).await
     }
 }
 
@@ -284,6 +425,48 @@ mod tests {
         assert_ne!(a.unwrap(), b.unwrap());
         assert_eq!(fs::read(dir.join("a.zip")).await.unwrap(), b"old");
         assert_eq!(fs::read(dir.join("a (2).zip")).await.unwrap(), b"new");
+        fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resume_validates_the_committed_prefix_and_rejects_equal_size_edits() {
+        let path = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let mut s = Spec::new(
+            Service::Jira,
+            "A",
+            "x".into(),
+            "url".into(),
+            "a".into(),
+            false,
+        );
+        s.etag = Some("\"v1\"".into());
+        s.prefix = Some((4, format!("{:x}", Sha256::digest(b"good"))));
+        fs::write(&path, b"goodtrail").await.unwrap();
+        let (mut file, _, offset) = verified_prefix(&path, &s).await.unwrap().unwrap();
+        assert_eq!(offset, 4);
+        file.write_all(b"tail").await.unwrap();
+        file.flush().await.unwrap();
+        drop(file);
+        assert_eq!(fs::read(&path).await.unwrap(), b"goodtail");
+        for bytes in ["oops", "bad"] {
+            fs::write(&path, bytes).await.unwrap();
+            assert!(verified_prefix(&path, &s).await.unwrap().is_none());
+        }
+        fs::remove_file(&path).await.unwrap();
+    }
+    #[tokio::test]
+    async fn copy_fallback_is_exclusive_and_preserves_old_file() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).await.unwrap();
+        let part = dir.join("part");
+        fs::write(&part, b"new").await.unwrap();
+        fs::write(dir.join("report.pdf"), b"old").await.unwrap();
+        let saved = publish_using(&dir, &part, "report.pdf", false)
+            .await
+            .unwrap();
+        assert_eq!(saved, dir.join("report (1).pdf"));
+        assert_eq!(fs::read(saved).await.unwrap(), b"new");
+        assert_eq!(fs::read(dir.join("report.pdf")).await.unwrap(), b"old");
         fs::remove_dir_all(dir).await.unwrap();
     }
 }

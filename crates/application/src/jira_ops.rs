@@ -192,11 +192,23 @@ pub async fn transition_issue(
     visibility: Option<&CommentVisibility>,
 ) -> Result<IssueDetail> {
     let jira = ctx.jira()?;
+    transition_with_client(&jira, ctx, key, transition_id, fields, comment, visibility).await
+}
+
+pub async fn transition_with_client(
+    jira: &JiraClient,
+    ctx: &AppContext,
+    key: &str,
+    transition_id: &str,
+    fields: Value,
+    comment: Option<&str>,
+    visibility: Option<&CommentVisibility>,
+) -> Result<IssueDetail> {
     jira.transition(key, transition_id, fields).await?;
     if let Some(body) = comment.map(str::trim).filter(|c| !c.is_empty()) {
         jira.add_comment(key, body, visibility).await?;
     }
-    load_issue(ctx, &jira, key).await
+    load_issue(ctx, jira, key).await
 }
 
 pub async fn comment_levels(ctx: &AppContext, key: &str) -> Result<Vec<CommentLevel>> {

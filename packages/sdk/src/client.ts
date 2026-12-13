@@ -167,6 +167,8 @@ export type DetailWindowTarget =
   | { kind: "gitlab-mr"; projectId: number; iid: number }
   | { kind: "gitlab-commit"; projectId: number; sha: string };
 
+type EditorFiles = { session: string; paths: string[] };
+
 export type ViewerWindowTarget =
   | { kind: "images"; service: Service; images: { source: string; title: string; filename?: string }[]; index: number }
   | { kind: "attachments"; source?: string; service: Service; attachments: Attachment[]; index: number };
@@ -306,11 +308,11 @@ export function createSeevonClient(transport: SeevonTransport) {
     jiraLookupIssue: (key: string, fields: string[] = []) => call<IssueSummary | null>("jira_lookup_issue", { key, fields }),
     jiraIssue: (key: string) => call<IssueDetail>("jira_issue", { key }),
     jiraTransitions: (key: string) => call<Transition[]>("jira_transitions", { key }),
-    jiraTransition: (key: string, transitionId: string, fields: Record<string, unknown>, comment: string | null, visibility: CommentVisibility | null = null) =>
-      call<IssueDetail>("jira_transition", { key, transitionId, fields, comment, visibility }),
-    jiraAddComment: (key: string, body: string, visibility: CommentVisibility | null = null) => call<Comment>("jira_add_comment", { key, body, visibility }),
-    jiraUpdateComment: (key: string, id: string, body: string, visibility: CommentVisibility | null) =>
-      call<Comment>("jira_update_comment", { key, id, body, visibility }),
+    jiraTransition: (key: string, transitionId: string, fields: Record<string, unknown>, comment: string | null, visibility: CommentVisibility | null = null, editor?: EditorFiles) =>
+      call<IssueDetail>("jira_transition", { key, transitionId, fields, comment, visibility, editor }),
+    jiraAddComment: (key: string, body: string, visibility: CommentVisibility | null = null, editor?: EditorFiles) => call<Comment>("jira_add_comment", { key, body, visibility, editor }),
+    jiraUpdateComment: (key: string, id: string, body: string, visibility: CommentVisibility | null, editor?: EditorFiles) =>
+      call<Comment>("jira_update_comment", { key, id, body, visibility, editor }),
     jiraCommentLevels: (key: string) => call<CommentLevel[]>("jira_comment_levels", { key }),
     jiraDeleteComment: (key: string, id: string) => call<void>("jira_delete_comment", { key, id }),
     jiraMe: () => call<string>("jira_me"),
@@ -350,7 +352,7 @@ export function createSeevonClient(transport: SeevonTransport) {
     downloadAttachment: (url: string, filename: string, service: Service, transferId?: string) =>
       call<string>("jira_download_attachment", { url, filename, service, transferId }),
     jiraEditFields: (key: string) => call<FieldMeta[]>("jira_edit_fields", { key }),
-    jiraUpdateIssue: (key: string, fields: Record<string, unknown>) => call<IssueDetail>("jira_update_issue", { key, fields }),
+    jiraUpdateIssue: (key: string, fields: Record<string, unknown>, editor?: EditorFiles) => call<IssueDetail>("jira_update_issue", { key, fields, editor }),
     jiraCachedCreateProjects: () => call<CreateProject[] | null>("jira_cached_create_projects"),
     jiraCreateProjects: () => call<CreateProject[]>("jira_create_projects"),
     jiraCreateFields: (projectKey: string, issueTypeId: string) => call<FieldMeta[]>("jira_create_fields", { projectKey, issueTypeId }),
@@ -502,9 +504,9 @@ export function createSeevonClient(transport: SeevonTransport) {
     wikiNewPage: (space: string, template: string | null, storage: string | null) => call<WikiEditSession>("wiki_new_page", { space, template, storage }),
     wikiTemplates: (space: string | null) => call<WikiTemplate[]>("wiki_templates", { space }),
     wikiPreviewSave: (page: string | null, xhtml: string, fragments: string[]) => call<WikiSavePreview>("wiki_preview_save", { page, xhtml, fragments }),
-    wikiSave: (input: { page: string; title: string; xhtml: string; fragments: string[]; baseVersion: number; minorEdit: boolean; message: string; attachmentIds?: string[] }) =>
+    wikiSave: (input: { binding?: string; editorSession?: string; page: string; title: string; xhtml: string; fragments: string[]; baseVersion: number; minorEdit: boolean; message: string; attachmentIds?: string[] }) =>
       call<number>("wiki_save", input),
-    wikiCreate: (input: { space: string; parent: string | null; title: string; xhtml: string; fragments: string[] }) => call<string>("wiki_create", input),
+    wikiCreate: (input: { binding?: string; space: string; parent: string | null; title: string; xhtml: string; fragments: string[] }) => call<string>("wiki_create", input),
     wikiIndexStatus: () => call<WikiIndexStatus>("wiki_index_status"),
     wikiIndexSync: () => call<void>("wiki_index_sync"),
     wikiIndexRebuild: () => call<WikiIndexStatus>("wiki_index_rebuild"),

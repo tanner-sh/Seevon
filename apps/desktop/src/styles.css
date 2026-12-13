@@ -2277,3 +2277,5 @@ html.mac .shell.sidebar-hidden { --toolbar-slot-left: 116px; }
 .transfer-actions { justify-content: flex-end; margin-right: -6px; }
 .transfer-actions:empty { display: none; }
 .transfer-card-btn:has(small) { width: auto; padding-inline: 4px; color: var(--accent); }
+.transfer-paused { display: inline-flex; gap: 2px; align-items: center; color: var(--muted); }
+.transfer-actions { flex-wrap: wrap; }

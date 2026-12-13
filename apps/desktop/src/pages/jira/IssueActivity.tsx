@@ -58,10 +58,13 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [images, setImages] = useState<PendingImage[]>([]);
+  const [session, resetSession] = useState(() => crypto.randomUUID());
   const composer = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDraftState(COMMENT_DRAFTS.get(issue.key) ?? "");
+    setImages([]);
+    resetSession(crypto.randomUUID());
   }, [issue.key]);
 
   const setDraft = useCallback(
@@ -82,11 +85,12 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
     setError(null);
     try {
       const used = referencedImages(images, [draft]);
-      if (used.length > 0) await api.jiraUploadAttachments(issue.key, used.map((img) => img.path));
-      const added = await api.jiraAddComment(issue.key, draft.trim(), visibility);
+      const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
+      const added = await api.jiraAddComment(issue.key, draft.trim(), visibility, editor);
       onChange([...issue.comments, added]);
       setDraft("");
       setImages([]);
+      resetSession(crypto.randomUUID());
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -145,6 +149,7 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
 function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDeleted }: { issueKey: string; comment: Comment; isNew: boolean; onQuote: () => void; onUpdated: (c: Comment) => void; onDeleted: () => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [images, setImages] = useState<PendingImage[]>([]);
+  const [session, resetSession] = useState(() => crypto.randomUUID());
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,11 +160,12 @@ function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDelete
     setError(null);
     try {
       const used = referencedImages(images, [editing]);
-      if (used.length > 0) await api.jiraUploadAttachments(issueKey, used.map((img) => img.path));
+      const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
       // 保持原来的可见范围
-      onUpdated(await api.jiraUpdateComment(issueKey, c.id, editing.trim(), c.visibility));
+      onUpdated(await api.jiraUpdateComment(issueKey, c.id, editing.trim(), c.visibility, editor));
       setEditing(null);
       setImages([]);
+      resetSession(crypto.randomUUID());
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -260,7 +266,7 @@ function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDelete
             onSubmitShortcut={() => void save()}
             footer={
               <>
-                <button className="btn" onClick={() => setEditing(null)}>
+                <button className="btn" onClick={() => { setEditing(null); setImages([]); resetSession(crypto.randomUUID()); }}>
                   取消
                 </button>
                 <button className="btn primary" disabled={busy || !editing.trim()} onClick={save}>

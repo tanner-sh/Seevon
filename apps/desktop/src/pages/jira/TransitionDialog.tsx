@@ -45,6 +45,7 @@ export function TransitionDialog(props: {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [images, setImages] = useState<PendingImage[]>([]);
+  const [session] = useState(() => crypto.randomUUID());
   const onImage = (img: PendingImage) => setImages((list) => [...list, img]);
 
   const blocked = unsupportedRequired(transition.fields).length > 0;
@@ -57,8 +58,8 @@ export function TransitionDialog(props: {
     try {
       const payload = toPayload(transition.fields, values);
       const used = referencedImages(images, [comment, ...Object.values(payload).filter((v): v is string => typeof v === "string")]);
-      if (used.length > 0) await api.jiraUploadAttachments(issueKey, used.map((img) => img.path));
-      const detail = await api.jiraTransition(issueKey, transition.id, payload, comment.trim() || null, visibility);
+      const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
+      const detail = await api.jiraTransition(issueKey, transition.id, payload, comment.trim() || null, visibility, editor);
       props.onDone(detail);
     } catch (e) {
       setError(explainError(errorMessage(e), transition.fields));

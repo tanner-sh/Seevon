@@ -148,6 +148,7 @@ macro_rules! app_invoke_handler {
             wiki::wiki_new_page,
             wiki::wiki_templates,
             wiki::wiki_preview_save,
+            wiki::wiki_binding,
             wiki::wiki_save,
             wiki::wiki_create,
             wiki::wiki_prepare_kb_storage,

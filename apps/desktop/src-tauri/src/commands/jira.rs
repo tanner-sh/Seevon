@@ -90,7 +90,10 @@ pub async fn jira_transitions(state: State<'_, AppState>, key: String) -> Result
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn jira_transition(
+    app: AppHandle,
+    editor: Option<crate::transfers::EditorFiles>,
     state: State<'_, AppState>,
     key: String,
     transition_id: String,
@@ -98,7 +101,9 @@ pub async fn jira_transition(
     comment: Option<String>,
     visibility: Option<CommentVisibility>,
 ) -> Result<IssueDetail> {
-    jira_ops::transition_issue(
+    let jira = crate::transfers::editor_client(&app, &state.ctx, &key, editor).await?;
+    jira_ops::transition_with_client(
+        &jira,
         &state.ctx,
         &key,
         &transition_id,
@@ -111,28 +116,30 @@ pub async fn jira_transition(
 
 #[tauri::command]
 pub async fn jira_add_comment(
+    app: AppHandle,
+    editor: Option<crate::transfers::EditorFiles>,
     state: State<'_, AppState>,
     key: String,
     body: String,
     visibility: Option<CommentVisibility>,
 ) -> Result<Comment> {
-    let comment = state
-        .jira()?
-        .add_comment(&key, &body, visibility.as_ref())
-        .await?;
+    let jira = crate::transfers::editor_client(&app, &state.ctx, &key, editor).await?;
+    let comment = jira.add_comment(&key, &body, visibility.as_ref()).await?;
     Ok(jira_ops::mark_comment_mine(&state.ctx, comment).await)
 }
 
 #[tauri::command]
 pub async fn jira_update_comment(
+    app: AppHandle,
+    editor: Option<crate::transfers::EditorFiles>,
     state: State<'_, AppState>,
     key: String,
     id: String,
     body: String,
     visibility: Option<CommentVisibility>,
 ) -> Result<Comment> {
-    let comment = state
-        .jira()?
+    let jira = crate::transfers::editor_client(&app, &state.ctx, &key, editor).await?;
+    let comment = jira
         .update_comment(&key, &id, &body, visibility.as_ref())
         .await?;
     Ok(jira_ops::mark_comment_mine(&state.ctx, comment).await)
@@ -242,23 +249,12 @@ pub async fn jira_favourite_filters(state: State<'_, AppState>) -> Result<Vec<Fi
 
 #[tauri::command]
 pub async fn jira_upload_attachments(
-    app: AppHandle,
     state: State<'_, AppState>,
     key: String,
     paths: Vec<String>,
     transfer_id: Option<String>,
 ) -> Result<Vec<Attachment>> {
-    if transfer_id.is_some() {
-        return jira_ops::upload_attachments(&state.ctx, &key, paths, transfer_id).await;
-    }
-    crate::transfers::uploads(
-        &app,
-        Service::Jira,
-        &key,
-        paths.into_iter().map(Into::into).collect(),
-        crate::transfers::UploadMode::Editor,
-    )
-    .await
+    jira_ops::upload_attachments(&state.ctx, &key, paths, transfer_id).await
 }
 
 #[tauri::command]
@@ -273,11 +269,14 @@ pub async fn jira_edit_fields(state: State<'_, AppState>, key: String) -> Result
 
 #[tauri::command]
 pub async fn jira_update_issue(
+    app: AppHandle,
+    editor: Option<crate::transfers::EditorFiles>,
     state: State<'_, AppState>,
     key: String,
     fields: Value,
 ) -> Result<IssueDetail> {
-    let jira = state.jira()?;
+    let jira = crate::transfers::editor_client(&app, &state.ctx, &key, editor).await?;
+
     jira.update_issue(&key, fields).await?;
     jira_ops::load_issue(&state.ctx, &jira, &key).await
 }
@@ -313,7 +312,15 @@ pub async fn jira_create_issue(
     fields: Value,
     attachments: Vec<String>,
 ) -> Result<CreatedIssue> {
-    let mut issue = jira_ops::create_issue(&state.ctx, fields, &[]).await?;
+    let c = state.ctx.context(Service::Jira)?;
+    let acc = crate::transfers::account(&c);
+    let key = seevon_jira::JiraClient::new(c.http, c.base_url, c.token)
+        .create_issue(fields)
+        .await?;
+    let mut issue = CreatedIssue {
+        key,
+        attachment_error: None,
+    };
     if !attachments.is_empty() {
         issue.attachment_error = crate::transfers::uploads(
             &app,
@@ -321,6 +328,7 @@ pub async fn jira_create_issue(
             &issue.key,
             attachments.into_iter().map(Into::into).collect(),
             crate::transfers::UploadMode::CreatedIssue,
+            &acc,
         )
         .await
         .err()
