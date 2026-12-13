@@ -1,11 +1,53 @@
-# Seevon（思沃）
+<p align="center">
+  <img src="apps/desktop/src-tauri/icons/128x128.png" width="88" alt="">
+</p>
+<h1 align="center">Seevon 思沃</h1>
+<p align="center"><strong>把待办、文档和代码评审放在同一个桌面工作空间里。</strong></p>
+<p align="center">
+  <a href="https://github.com/tanner-sh/Seevon/releases/latest"><strong>下载正式版</strong></a> ·
+  <a href="https://github.com/tanner-sh/Seevon/releases">查看测试版与历史版本</a> ·
+  <a href="#开发指南">开发指南</a>
+</p>
 
-> 从管理工作，到自主完成工作。  
-> From managing work to getting work done.
+Seevon 帮助研发团队成员跟进每天的工作。你可以单独用它管理本地待办、笔记和知识库，也可以连接 Jira、Confluence 和 GitLab，在「今天」查看到期事项、跟进问题，收工前从工作记录生成日报。
 
-Seevon 是面向个人与企业的智能工作空间及自主交付平台，基于 **Rust + Tauri 2 + React + TypeScript** 统一核心架构构建（`One Core, Multiple Runtimes`）。
+![一天的工作示例：上午从 Jira 问题创建待办，下午在 GitLab 评审修复代码，傍晚汇总工作记录生成日报。](docs/assets/workday.svg)
 
-## 工程结构
+## 从哪里开始
+
+1. **记下第一件事。** 新建一条今天到期的待办，在「今天」查看。待办、笔记和知识库保存在本机，无需先配置企业服务。
+2. **接入常用工具。** 在「设置 → 连接」中按需填写服务地址和凭据，测试连接并保存。连接 Jira 后，右键点击问题就能创建关联待办，或新建一篇引用该问题的笔记。
+3. **回顾今天的进展。** 完成的待办、Jira 状态变更、代码推送和 Confluence 编辑会汇入「今天的工作记录」。点击「生成日报」即可整理当天的进展。
+
+## 还能做什么
+
+| 工作场景 | 在 Seevon 中可以做的事 |
+| :--- | :--- |
+| 找回项目资料 | 统一搜索本地内容、Jira 问题、Confluence 页面、GitLab 项目和合并请求，按类型筛选结果。 |
+| 跟进 Jira 问题 | 用 JQL 筛选问题，在 Epic 详情中查看关联问题，按需将分配给自己的问题自动加入待办。 |
+| 评审 GitLab 代码 | 浏览仓库，创建合并请求，逐行查看差异、发表评论并解决讨论。 |
+| 维护 Confluence 文档 | 新建或编辑页面、查看历史版本。配置周报页面后，可插入本周的问题和代码条目，核对改动后再保存。 |
+| 管理附件 | 在「文件传输」里集中查看 Jira 和 Confluence 的上传与下载。下载可暂停和继续，[续传条件与异常处理](docs/file-transfers.md)中有详细说明。 |
+| 在多台电脑间切换 | 在「设置 → 工作空间」导出或恢复备份，也可指定 iCloud Drive、坚果云或 NAS 上的文件夹进行同步。 |
+| 自动通知团队 | 用 Webhook 规则把选定事件发送给飞书、钉钉或企业微信群机器人。 |
+| 接入脚本和 AI 工具 | 在「设置 → 命令行与 MCP」安装内置的 `seevon`，用 `seevon today` 查询今日事项，或用 `seevon mcp serve` 启动 MCP 服务。 |
+
+## 选择版本
+
+macOS 提供 Apple Silicon 和 Intel 安装包，Windows 和 Linux 提供 x64 和 ARM64 安装包。
+
+| 版本 | 适合谁 |
+| :--- | :--- |
+| [正式版](https://github.com/tanner-sh/Seevon/releases/latest) | 日常使用，包含上面介绍的所有功能。 |
+| [测试版 Beta](https://github.com/tanner-sh/Seevon/releases) | 想试用「智能工作」的用户。可向智能体委派任务、跟踪执行过程、审批方案和查看交付物。请选择标有 Beta 的预发布版本。 |
+
+> 两个版本共用本机数据目录。切换版本前，建议先在「设置 → 工作空间」导出备份。
+
+## 开发指南
+
+Seevon 使用 Rust、Tauri 2、React 和 TypeScript 构建。桌面端、CLI 和 MCP Server 共享 Rust 应用服务层。
+
+### 工程结构
 
 - `apps/desktop`：Tauri 2 桌面宿主与 React 前端（应用标识 `com.seevon.desktop`，自定义资源协议 `seevon://`）
 - `packages/types`：前后端共享 TypeScript 领域与契约类型（`@seevon/types`）
@@ -18,10 +60,10 @@ Seevon 是面向个人与企业的智能工作空间及自主交付平台，基�
 - `crates/preview` / `crates/desktop-os`：多格式内存预览与桌面原生能力
 - `crates/application`：无框架耦合的统一应用服务层、三级安全门禁审计与智能双模 IPC（本地 `0600` Socket 协同 + 独立直连回退）
 - `crates/mcp`：面向外部 Agent 优化的标准 MCP Server（Resources + Prompts + 动态权限裁剪 Tools）
-- `crates/cli`：统一命令行入口 `seevon`（全业务子命令、`--json` 自动化输出与 `seevon mcp serve`）
+- `crates/cli`：统一命令行入口 `seevon`（`--json` 自动化输出与 `seevon mcp serve`）
 - `docs/PRD.md` & `docs/adr/`：产品需求规格与架构决策记录
 
-## 常用命令
+### 常用命令
 
 ```sh
 npm install
@@ -39,7 +81,7 @@ cargo run -p seevon-cli -- today     # 查看今天需要关注的聚合事项
 cargo run -p seevon-cli -- mcp serve # 启动标准 MCP stdio 服务端
 ```
 
-## GitLab CLI 与 MCP
+### GitLab CLI 与 MCP
 
 ```sh
 seevon gitlab mr list --scope reviewer --page 1 --per-page 30
