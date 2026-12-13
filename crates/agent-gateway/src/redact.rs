@@ -45,7 +45,9 @@ impl SecretRedactor {
 }
 
 pub fn redact_common_token_patterns(input: &str) -> String {
-    const PREFIXES: &[&str] = &["sk-ant-", "sk-proj-", "sk-", "AIza", "glpat-", "ghp_", "xoxb-"];
+    const PREFIXES: &[&str] = &[
+        "sk-ant-", "sk-proj-", "sk-", "AIza", "glpat-", "ghp_", "xoxb-",
+    ];
     let mut result = input.to_string();
     for prefix in PREFIXES {
         let mut start_search = 0;

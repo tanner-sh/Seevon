@@ -27,12 +27,35 @@ pub struct Editable {
 const VOID_ELEMENTS: &[&str] = &["br", "hr", "img", "col", "wbr", "area", "input", "source"];
 const CONTAINERS: &[&str] = &["ac:layout", "ac:layout-section", "ac:layout-cell"];
 const INLINE_CONTAINER: &str = "ac:inline-comment-marker";
-const INLINE_MACROS: &[&str] = &["jira", "status", "anchor", "emoticon", "mention", "profile-picture", "lozenge", "highlight"];
-const INLINE_ELEMENTS: &[&str] = &["ac:link", "ac:image", "ac:emoticon", "ac:placeholder", "ri:user", "ri:page", "ri:attachment", "at:var", "time"];
+const INLINE_MACROS: &[&str] = &[
+    "jira",
+    "status",
+    "anchor",
+    "emoticon",
+    "mention",
+    "profile-picture",
+    "lozenge",
+    "highlight",
+];
+const INLINE_ELEMENTS: &[&str] = &[
+    "ac:link",
+    "ac:image",
+    "ac:emoticon",
+    "ac:placeholder",
+    "ri:user",
+    "ri:page",
+    "ri:attachment",
+    "at:var",
+    "time",
+];
 
 pub fn to_editable(storage: &str) -> Result<Editable> {
     let doc = Doc::parse(storage).map_err(|e| Error::Other(e.to_string()))?;
-    let mut ed = Editable { html: String::new(), fragments: Vec::new(), users: Vec::new() };
+    let mut ed = Editable {
+        html: String::new(),
+        fragments: Vec::new(),
+        users: Vec::new(),
+    };
     emit(&doc, 0..doc.toks.len(), &mut ed);
     Ok(ed)
 }
@@ -45,7 +68,10 @@ fn emit(doc: &Doc, range: std::ops::Range<usize>, ed: &mut Editable) {
         match tok.kind {
             TokKind::Text => ed.html.push_str(src),
             TokKind::Other => {
-                if let Some(body) = src.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) {
+                if let Some(body) = src
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|t| t.strip_suffix("]]>"))
+                {
                     ed.html.push_str(&escape_text(body));
                 }
             }
@@ -62,11 +88,19 @@ fn emit(doc: &Doc, range: std::ops::Range<usize>, ed: &mut Editable) {
                         }
                         i = tok.close.unwrap_or(i);
                     }
-                } else if (CONTAINERS.contains(&name) || name == INLINE_CONTAINER) && tok.kind == TokKind::Start && tok.close.is_some() {
+                } else if (CONTAINERS.contains(&name) || name == INLINE_CONTAINER)
+                    && tok.kind == TokKind::Start
+                    && tok.close.is_some()
+                {
                     let close = tok.close.unwrap();
                     let open_n = push_fragment(ed, src.to_string());
-                    let close_n = push_fragment(ed, doc.src[doc.toks[close].span.clone()].to_string());
-                    let tag = if name == INLINE_CONTAINER { "span" } else { "div" };
+                    let close_n =
+                        push_fragment(ed, doc.src[doc.toks[close].span.clone()].to_string());
+                    let tag = if name == INLINE_CONTAINER {
+                        "span"
+                    } else {
+                        "div"
+                    };
                     ed.html.push_str(&format!(r#"<{tag} class="sv-container" data-sv-open="{open_n}" data-sv-close="{close_n}">"#));
                     emit(doc, doc.children(i), ed);
                     ed.html.push_str(&format!("</{tag}>"));
@@ -75,7 +109,11 @@ fn emit(doc: &Doc, range: std::ops::Range<usize>, ed: &mut Editable) {
                     let outer = doc.outer(i);
                     let n = push_fragment(ed, doc.src[outer].to_string());
                     let (inline, label) = describe(doc, i, ed);
-                    let class = if inline { "sv-opaque" } else { "sv-opaque sv-block" };
+                    let class = if inline {
+                        "sv-opaque"
+                    } else {
+                        "sv-opaque sv-block"
+                    };
                     ed.html.push_str(&format!(r#"<span class="{class}" contenteditable="false" data-sv="{n}">{label}</span>"#));
                     i = tok.close.unwrap_or(i);
                 }
@@ -105,8 +143,9 @@ fn param(doc: &Doc, open: usize, name: &str) -> Option<String> {
 }
 
 fn child(doc: &Doc, open: usize, name: &str) -> Option<usize> {
-    doc.children(open)
-        .find(|&j| doc.toks[j].name == name && matches!(doc.toks[j].kind, TokKind::Start | TokKind::Empty))
+    doc.children(open).find(|&j| {
+        doc.toks[j].name == name && matches!(doc.toks[j].kind, TokKind::Start | TokKind::Empty)
+    })
 }
 
 fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
@@ -119,21 +158,37 @@ fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
             let inline = INLINE_MACROS.contains(&macro_name.as_str());
             let label = match macro_name.as_str() {
                 "jira" => match param(doc, i, "key") {
-                    Some(key) => format!(r#"<span class="sv-jira" data-jira-key="{}">{}</span>"#, escape_attr(&key), escape_text(&key)),
+                    Some(key) => format!(
+                        r#"<span class="sv-jira" data-jira-key="{}">{}</span>"#,
+                        escape_attr(&key),
+                        escape_text(&key)
+                    ),
                     None => "Jira 问题列表".to_string(),
                 },
-                "status" => format!(r#"<span class="sv-status">{}</span>"#, escape_text(&param(doc, i, "title").unwrap_or_default())),
+                "status" => format!(
+                    r#"<span class="sv-status">{}</span>"#,
+                    escape_text(&param(doc, i, "title").unwrap_or_default())
+                ),
                 "anchor" => "⚓".to_string(),
                 "code" | "noformat" => {
                     let body = child(doc, i, "ac:plain-text-body").map(|b| {
                         doc.children(b)
-                            .filter_map(|j| doc.src[doc.toks[j].span.clone()].strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")))
+                            .filter_map(|j| {
+                                doc.src[doc.toks[j].span.clone()]
+                                    .strip_prefix("<![CDATA[")
+                                    .and_then(|t| t.strip_suffix("]]>"))
+                            })
                             .collect::<String>()
                     });
                     let title = param(doc, i, "title")
-                        .map(|t| format!(r#"<span class="sv-macro-title">{}</span>"#, escape_text(&t)))
+                        .map(|t| {
+                            format!(r#"<span class="sv-macro-title">{}</span>"#, escape_text(&t))
+                        })
                         .unwrap_or_default();
-                    format!(r#"{title}<span class="sv-code">{}</span>"#, escape_text(&body.unwrap_or_default()))
+                    format!(
+                        r#"{title}<span class="sv-code">{}</span>"#,
+                        escape_text(&body.unwrap_or_default())
+                    )
                 }
                 _ => {
                     let title = param(doc, i, "title");
@@ -143,10 +198,15 @@ fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
                     let mut html = format!(
                         r#"<span class="sv-macro-title">{}{}</span>"#,
                         escape_text(&macro_label(&macro_name)),
-                        title.map(|t| format!("：{}", escape_text(&t))).unwrap_or_default()
+                        title
+                            .map(|t| format!("：{}", escape_text(&t)))
+                            .unwrap_or_default()
                     );
                     for line in body.iter().take(12) {
-                        html.push_str(&format!(r#"<span class="sv-line">{}</span>"#, escape_text(line)));
+                        html.push_str(&format!(
+                            r#"<span class="sv-line">{}</span>"#,
+                            escape_text(line)
+                        ));
                     }
                     if body.len() > 12 {
                         html.push_str(r#"<span class="sv-line">…</span>"#);
@@ -164,14 +224,23 @@ fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
                         ed.users.push(key.clone());
                     }
                 }
-                html.push_str(&format!(r#"<span class="sv-line">{} {}</span>"#, if t.done { "☑" } else { "☐" }, escape_text(&t.text)));
+                html.push_str(&format!(
+                    r#"<span class="sv-line">{} {}</span>"#,
+                    if t.done { "☑" } else { "☐" },
+                    escape_text(&t.text)
+                ));
             }
             (false, html)
         }
         "ac:image" => {
             let label = if let Some(a) = child(doc, i, "ri:attachment") {
-                let file = attr(&doc.src[doc.toks[a].span.clone()], "ri:filename").unwrap_or_default();
-                format!(r#"<img data-sv-attachment="{}" alt="{}" />"#, escape_attr(&file), escape_attr(&file))
+                let file =
+                    attr(&doc.src[doc.toks[a].span.clone()], "ri:filename").unwrap_or_default();
+                format!(
+                    r#"<img data-sv-attachment="{}" alt="{}" />"#,
+                    escape_attr(&file),
+                    escape_attr(&file)
+                )
             } else if let Some(u) = child(doc, i, "ri:url") {
                 let url = attr(&doc.src[doc.toks[u].span.clone()], "ri:value").unwrap_or_default();
                 format!(r#"<img data-sv-url="{}" alt="" />"#, escape_attr(&url))
@@ -183,7 +252,11 @@ fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
         "ac:link" => {
             let body = child(doc, i, "ac:plain-text-link-body")
                 .or_else(|| child(doc, i, "ac:link-body"))
-                .map(|b| doc.text(doc.children(b)).replace("<![CDATA[", "").replace("]]>", ""))
+                .map(|b| {
+                    doc.text(doc.children(b))
+                        .replace("<![CDATA[", "")
+                        .replace("]]>", "")
+                })
                 .filter(|t| !t.is_empty());
             let label = if let Some(u) = child(doc, i, "ri:user") {
                 let key = attr(&doc.src[doc.toks[u].span.clone()], "ri:userkey")
@@ -192,24 +265,55 @@ fn describe(doc: &Doc, i: usize, ed: &mut Editable) -> (bool, String) {
                 if !ed.users.contains(&key) {
                     ed.users.push(key.clone());
                 }
-                format!(r#"<span class="sv-user" data-sv-user="{}">@用户</span>"#, escape_attr(&key))
+                format!(
+                    r#"<span class="sv-user" data-sv-user="{}">@用户</span>"#,
+                    escape_attr(&key)
+                )
             } else {
                 let target = child(doc, i, "ri:page")
                     .and_then(|p| attr(&doc.src[doc.toks[p].span.clone()], "ri:content-title"))
-                    .or_else(|| child(doc, i, "ri:attachment").and_then(|p| attr(&doc.src[doc.toks[p].span.clone()], "ri:filename")))
+                    .or_else(|| {
+                        child(doc, i, "ri:attachment")
+                            .and_then(|p| attr(&doc.src[doc.toks[p].span.clone()], "ri:filename"))
+                    })
                     .or_else(|| attr(src, "ac:anchor"))
                     .unwrap_or_else(|| "链接".into());
-                format!(r#"<span class="sv-link">{}</span>"#, escape_text(&body.unwrap_or(target)))
+                format!(
+                    r#"<span class="sv-link">{}</span>"#,
+                    escape_text(&body.unwrap_or(target))
+                )
             };
             (true, label)
         }
-        "ac:emoticon" => (true, emoticon(&attr(src, "ac:name").unwrap_or_default()).to_string()),
-        "time" => (true, format!(r#"<span class="sv-date">{}</span>"#, escape_text(&attr(src, "datetime").unwrap_or_default()))),
-        "ac:placeholder" => (true, format!(r#"<span class="sv-placeholder">{}</span>"#, escape_text(&doc.text(doc.children(i))))),
+        "ac:emoticon" => (
+            true,
+            emoticon(&attr(src, "ac:name").unwrap_or_default()).to_string(),
+        ),
+        "time" => (
+            true,
+            format!(
+                r#"<span class="sv-date">{}</span>"#,
+                escape_text(&attr(src, "datetime").unwrap_or_default())
+            ),
+        ),
+        "ac:placeholder" => (
+            true,
+            format!(
+                r#"<span class="sv-placeholder">{}</span>"#,
+                escape_text(&doc.text(doc.children(i)))
+            ),
+        ),
         _ => {
             let inline = INLINE_ELEMENTS.contains(&name);
             let text = readable_lines(&doc.src[doc.outer(i)]).join(" ");
-            (inline, if text.is_empty() { format!("[{}]", escape_text(name)) } else { escape_text(&text) })
+            (
+                inline,
+                if text.is_empty() {
+                    format!("[{}]", escape_text(name))
+                } else {
+                    escape_text(&text)
+                },
+            )
         }
     }
 }
@@ -257,7 +361,8 @@ fn emoticon(name: &str) -> &'static str {
 }
 
 fn normalize_placeholder_elements(xhtml: &str) -> Result<String> {
-    if !xhtml.contains("data-sv") && !xhtml.contains("sv-opaque") && !xhtml.contains("sv-container") {
+    if !xhtml.contains("data-sv") && !xhtml.contains("sv-opaque") && !xhtml.contains("sv-container")
+    {
         return Ok(xhtml.to_string());
     }
     let doc = Doc::parse(xhtml).map_err(|e| Error::Other(e.to_string()))?;
@@ -284,12 +389,14 @@ fn emit_normalized(doc: &Doc, range: std::ops::Range<usize>, out: &mut String) -
                     .any(|c| c == "sv-opaque" || c == "sv-container");
 
                 if let Some(raw_n) = data_sv {
-                    let n: usize = raw_n
-                        .parse()
-                        .map_err(|_| Error::Other(format!("编辑内容中的占位块编号无效：{raw_n}")))?;
+                    let n: usize = raw_n.parse().map_err(|_| {
+                        Error::Other(format!("编辑内容中的占位块编号无效：{raw_n}"))
+                    })?;
                     if tok.kind == TokKind::Start {
                         let Some(close) = tok.close else {
-                            return Err(Error::Other(format!("编辑内容中的占位块（{n}）未正常闭合")));
+                            return Err(Error::Other(format!(
+                                "编辑内容中的占位块（{n}）未正常闭合"
+                            )));
                         };
                         out.push_str(&format!("<!--seevon:{n}-->"));
                         i = close;
@@ -377,7 +484,9 @@ fn from_editable_inner(xhtml: &str, fragments: &[String], require_all: bool) -> 
 }
 
 pub fn validate(storage: &str) -> Result<()> {
-    let wrapped = format!(r#"<seevon-root xmlns:ac="urn:ac" xmlns:ri="urn:ri" xmlns:at="urn:at">{storage}</seevon-root>"#);
+    let wrapped = format!(
+        r#"<seevon-root xmlns:ac="urn:ac" xmlns:ri="urn:ri" xmlns:at="urn:at">{storage}</seevon-root>"#
+    );
     let mut reader = Reader::from_str(&wrapped);
     reader.config_mut().check_end_names = true;
     loop {
@@ -408,15 +517,25 @@ pub fn validate(storage: &str) -> Result<()> {
 }
 
 pub fn strip_template_variables(storage: &str) -> String {
-    static DECL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<at:declarations\s*/>|<at:declarations>.*?</at:declarations>").unwrap());
-    static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<at:var\b[^>]*/>|<at:var\b[^>]*>.*?</at:var>").unwrap());
-    VAR.replace_all(&DECL.replace_all(storage, ""), "").into_owned()
+    static DECL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<at:declarations\s*/>|<at:declarations>.*?</at:declarations>").unwrap()
+    });
+    static VAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<at:var\b[^>]*/>|<at:var\b[^>]*>.*?</at:var>").unwrap());
+    VAR.replace_all(&DECL.replace_all(storage, ""), "")
+        .into_owned()
 }
 
 pub fn plain_to_storage(text: &str) -> String {
     text.trim()
         .split('\n')
-        .map(|line| if line.trim().is_empty() { "<p>&nbsp;</p>".to_string() } else { format!("<p>{}</p>", escape_text(line)) })
+        .map(|line| {
+            if line.trim().is_empty() {
+                "<p>&nbsp;</p>".to_string()
+            } else {
+                format!("<p>{}</p>", escape_text(line))
+            }
+        })
         .collect()
 }
 
@@ -440,16 +559,20 @@ mod tests {
     #[test]
     fn round_trip_preserves_bytes() {
         let ed = to_editable(PAGE).unwrap();
-        let container = Regex::new(r#"<div class="sv-container" data-sv-open="(\d+)" data-sv-close="(\d+)">"#).unwrap();
+        let container =
+            Regex::new(r#"<div class="sv-container" data-sv-open="(\d+)" data-sv-close="(\d+)">"#)
+                .unwrap();
         let mut html = ed.html.clone();
         let mut closes = Vec::new();
         for c in container.captures_iter(&ed.html) {
             html = html.replacen(&c[0], &format!("<!--seevon:{}-->", &c[1]), 1);
             closes.push(c[2].to_string());
         }
-        let opaque = Regex::new(r#"<(span) class="sv-opaque[^"]*" contenteditable="false" data-sv="(\d+)">"#).unwrap();
-        loop {
-            let Some(c) = opaque.captures(&html) else { break };
+        let opaque = Regex::new(
+            r#"<(span) class="sv-opaque[^"]*" contenteditable="false" data-sv="(\d+)">"#,
+        )
+        .unwrap();
+        while let Some(c) = opaque.captures(&html) {
             let (whole, tag, n) = (c.get(0).unwrap(), c[1].to_string(), c[2].to_string());
             let mut depth = 0;
             let mut pos = whole.end();
@@ -468,7 +591,10 @@ mod tests {
                         pos = next_close + close.len();
                     }
                     _ => {
-                        html.replace_range(whole.start()..next_close + close.len(), &format!("<!--seevon:{n}-->"));
+                        html.replace_range(
+                            whole.start()..next_close + close.len(),
+                            &format!("<!--seevon:{n}-->"),
+                        );
                         break;
                     }
                 }
@@ -494,19 +620,36 @@ mod tests {
         assert_eq!(ed.fragments, vec![r#"<time datetime="2026-10-30" />"#]);
         let s = r#"<at:declarations><at:string at:name="x" /></at:declarations><p>日期 <at:var at:name="x" /></p>"#;
         assert_eq!(strip_template_variables(s), "<p>日期 </p>");
-        assert_eq!(plain_to_storage("a<b\n\nc"), "<p>a&lt;b</p><p>&nbsp;</p><p>c</p>");
+        assert_eq!(
+            plain_to_storage("a<b\n\nc"),
+            "<p>a&lt;b</p><p>&nbsp;</p><p>c</p>"
+        );
     }
 
     #[test]
     fn direct_agent_editable_round_trip_preserves_macros_and_rejects_dropped_fragments() {
         let ed = to_editable(PAGE).unwrap();
         // 不经前端 DOM 转换、直接把 to_editable 返回的 data-sv HTML 原样提交，必须逐字节一致
-        assert_eq!(from_editable_preserving_all(&ed.html, &ed.fragments).unwrap(), PAGE);
+        assert_eq!(
+            from_editable_preserving_all(&ed.html, &ed.fragments).unwrap(),
+            PAGE
+        );
 
         // 仅修改普通段落文字，宏与布局容器保持逐字节原样
-        let edited_html = ed.html.replacen("文字 <strong>粗</strong>", "新段落 <strong>加粗</strong>", 1);
-        let expected = PAGE.replacen("文字 <strong>粗</strong>", "新段落 <strong>加粗</strong>", 1);
-        assert_eq!(from_editable_preserving_all(&edited_html, &ed.fragments).unwrap(), expected);
+        let edited_html = ed.html.replacen(
+            "文字 <strong>粗</strong>",
+            "新段落 <strong>加粗</strong>",
+            1,
+        );
+        let expected = PAGE.replacen(
+            "文字 <strong>粗</strong>",
+            "新段落 <strong>加粗</strong>",
+            1,
+        );
+        assert_eq!(
+            from_editable_preserving_all(&edited_html, &ed.fragments).unwrap(),
+            expected
+        );
 
         // 删掉某个受保护片段（jira 宏为 #6）时严格模式必须拒绝保存
         let jira_placeholder = r#"<span class="sv-opaque" contenteditable="false" data-sv="6"><span class="sv-jira" data-jira-key="AB-1">AB-1</span></span>"#;

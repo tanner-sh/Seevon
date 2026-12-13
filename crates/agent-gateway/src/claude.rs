@@ -60,8 +60,12 @@ impl AgentAdapter for ClaudeStreamJsonAdapter {
         Ok(capabilities_for(ProviderType::ClaudeCode, false))
     }
 
-    async fn open_session(&self, request: SessionOpenRequest) -> GatewayResult<Box<dyn AgentSession>> {
-        let sess = ClaudeSession::spawn(&self.binary_path, &self.custom_args, request, None).await?;
+    async fn open_session(
+        &self,
+        request: SessionOpenRequest,
+    ) -> GatewayResult<Box<dyn AgentSession>> {
+        let sess =
+            ClaudeSession::spawn(&self.binary_path, &self.custom_args, request, None).await?;
         Ok(Box::new(sess))
     }
 
@@ -104,13 +108,18 @@ impl ClaudeSession {
         resume_id: Option<String>,
     ) -> GatewayResult<Self> {
         let supervisor = Arc::new(
-            ProcessGroupSupervisor::new(&req.app_paths.cache_dir, &format!("claude-{}", req.task_id))
-                .map_err(|e| GatewayError::Other(e.to_string()))?,
+            ProcessGroupSupervisor::new(
+                &req.app_paths.cache_dir,
+                &format!("claude-{}", req.task_id),
+            )
+            .map_err(|e| GatewayError::Other(e.to_string()))?,
         );
-        let mut policy = SandboxPolicy::for_workspace(req.app_paths.clone(), req.workspace_root.clone());
+        let mut policy =
+            SandboxPolicy::for_workspace(req.app_paths.clone(), req.workspace_root.clone());
         policy.git_common_dir = req.git_common_dir.clone();
         policy.allow_network = req.allow_network;
-        policy.read_only_workspace = req.read_only_workspace || req.interaction_mode == InteractionMode::Plan;
+        policy.read_only_workspace =
+            req.read_only_workspace || req.interaction_mode == InteractionMode::Plan;
         if let Some(home) = dirs::home_dir() {
             let claude_dir = home.join(".claude");
             if claude_dir.exists() {
@@ -213,7 +222,9 @@ impl ClaudeSession {
 
                 match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                     "assistant" => {
-                        if let Some(blocks) = frame.pointer("/message/content").and_then(Value::as_array) {
+                        if let Some(blocks) =
+                            frame.pointer("/message/content").and_then(Value::as_array)
+                        {
                             let cur_tid = reader_turn.lock().unwrap().clone();
                             for block in blocks {
                                 match block.get("type").and_then(Value::as_str).unwrap_or("") {
@@ -234,7 +245,8 @@ impl ClaudeSession {
                                         }
                                     }
                                     "thinking" => {
-                                        if let Some(th) = block.get("thinking").and_then(Value::as_str)
+                                        if let Some(th) =
+                                            block.get("thinking").and_then(Value::as_str)
                                             && !th.is_empty()
                                         {
                                             let _ = ev_tx
@@ -270,7 +282,9 @@ impl ClaudeSession {
                                                         summary: steps
                                                             .first()
                                                             .cloned()
-                                                            .unwrap_or_else(|| "Claude 规划方案".into()),
+                                                            .unwrap_or_else(|| {
+                                                                "Claude 规划方案".into()
+                                                            }),
                                                         steps,
                                                         affected_paths: Vec::new(),
                                                         acceptance_criteria: Vec::new(),
@@ -336,7 +350,10 @@ impl ClaudeSession {
                                     .await;
                             } else if auto_perm == PermissionMode::Auto
                                 || (auto_perm == PermissionMode::AutoEdit
-                                    && matches!(tool_name.as_str(), "Edit" | "MultiEdit" | "Write" | "Read"))
+                                    && matches!(
+                                        tool_name.as_str(),
+                                        "Edit" | "MultiEdit" | "Write" | "Read"
+                                    ))
                             {
                                 let _ = write_claude_line(
                                     &reader_stdin,
@@ -389,7 +406,9 @@ impl ClaudeSession {
                             .unwrap_or_else(|| "claude-turn".into());
 
                         let in_tok = frame.pointer("/usage/input_tokens").and_then(Value::as_u64);
-                        let out_tok = frame.pointer("/usage/output_tokens").and_then(Value::as_u64);
+                        let out_tok = frame
+                            .pointer("/usage/output_tokens")
+                            .and_then(Value::as_u64);
                         let cost_micros = frame
                             .get("total_cost_usd")
                             .and_then(Value::as_f64)
@@ -529,7 +548,10 @@ impl AgentSession for ClaudeSession {
             .unwrap()
             .remove(&decision.request_id)
             .ok_or_else(|| {
-                GatewayError::Protocol(format!("未找到待响应的 Claude 权限请求：{}", decision.request_id))
+                GatewayError::Protocol(format!(
+                    "未找到待响应的 Claude 权限请求：{}",
+                    decision.request_id
+                ))
             })?;
         let resp_body = if decision.approved {
             json!({
@@ -563,7 +585,10 @@ impl AgentSession for ClaudeSession {
             .unwrap()
             .remove(&response.request_id)
             .ok_or_else(|| {
-                GatewayError::Protocol(format!("未找到待响应的 Claude 提问：{}", response.request_id))
+                GatewayError::Protocol(format!(
+                    "未找到待响应的 Claude 提问：{}",
+                    response.request_id
+                ))
             })?;
         let _ = pending.tool_name;
         let mut updated = pending.original_input;
@@ -633,7 +658,10 @@ fn parse_claude_questions(input: &Value) -> Vec<UserQuestion> {
                             .get("id")
                             .and_then(Value::as_str)
                             .map(str::to_string)
-                            .unwrap_or_else(|| q_text.clone().chars().take(32).collect::<String>() + &format!("_{idx}")),
+                            .unwrap_or_else(|| {
+                                q_text.clone().chars().take(32).collect::<String>()
+                                    + &format!("_{idx}")
+                            }),
                         header: q.get("header").and_then(Value::as_str).map(str::to_string),
                         question: q_text,
                         options: q

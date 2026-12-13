@@ -208,7 +208,10 @@ pub enum SessionEvent {
 pub trait AgentAdapter: Send + Sync {
     async fn probe(&self) -> GatewayResult<ProviderStatus>;
     async fn capabilities(&self) -> GatewayResult<AgentCapabilities>;
-    async fn open_session(&self, request: SessionOpenRequest) -> GatewayResult<Box<dyn AgentSession>>;
+    async fn open_session(
+        &self,
+        request: SessionOpenRequest,
+    ) -> GatewayResult<Box<dyn AgentSession>>;
     async fn resume_session(
         &self,
         request: SessionResumeRequest,

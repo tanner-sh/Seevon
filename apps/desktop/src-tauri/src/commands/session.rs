@@ -9,7 +9,9 @@ use seevon_application::settings_ops::{self, WEB_SERVICES, WebAccess, probe_path
 use seevon_core::secrets::Secret;
 use seevon_core::{Error, Result, Service, http};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 
 use crate::state::AppState;
 
@@ -47,7 +49,10 @@ pub async fn web_login(app: AppHandle, state: State<'_, AppState>, service: Serv
         .map_err(|_| Error::InvalidUrl(base.clone()))?;
 
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
-        .title(format!("登录 {}（完成认证后窗口会自动关闭）", service.label()))
+        .title(format!(
+            "登录 {}（完成认证后窗口会自动关闭）",
+            service.label()
+        ))
         .inner_size(960.0, 760.0);
     let username = state.secret(service, Secret::WebUsername)?;
     let password = state.secret(service, Secret::WebPassword)?;
@@ -58,12 +63,17 @@ pub async fn web_login(app: AppHandle, state: State<'_, AppState>, service: Serv
     let handle = app.clone();
     builder
         .on_page_load(move |window, payload| {
-            if payload.event() != PageLoadEvent::Finished || http::is_login_redirect(payload.url(), &base) {
+            if payload.event() != PageLoadEvent::Finished
+                || http::is_login_redirect(payload.url(), &base)
+            {
                 return;
             }
             let (handle, base) = (handle.clone(), base.clone());
             tauri::async_runtime::spawn(async move {
-                if capture_session(&handle, &window, service, &base).await.unwrap_or(false) {
+                if capture_session(&handle, &window, service, &base)
+                    .await
+                    .unwrap_or(false)
+                {
                     let _ = handle.emit(SESSION_EVENT, service);
                     let _ = window.close();
                 }
@@ -131,7 +141,9 @@ async fn capture_session(
         return Ok(false);
     }
 
-    let base_url: Url = base.parse().map_err(|_| Error::InvalidUrl(base.to_string()))?;
+    let base_url: Url = base
+        .parse()
+        .map_err(|_| Error::InvalidUrl(base.to_string()))?;
     let cookies = window
         .cookies_for_url(base_url)
         .map_err(|e| Error::Other(e.to_string()))?;
@@ -194,7 +206,8 @@ pub async fn keep_alive_loop(app: AppHandle) {
             };
             match probe_url(&client, service, &base, &cookie).await {
                 Ok(SessionProbe::Active(updated)) if updated != cookie => {
-                    let _ = state.replace_web_session_for_base(service, &base, &cookie, Some(&updated));
+                    let _ =
+                        state.replace_web_session_for_base(service, &base, &cookie, Some(&updated));
                 }
                 Ok(SessionProbe::Expired) => {
                     let _ = state.replace_web_session_for_base(service, &base, &cookie, None);
@@ -213,7 +226,11 @@ mod tests {
 
     #[test]
     fn autofill_script_escapes_credentials() {
-        let script = autofill_script("https://jira.example.com", "zhang\"san", "p'a\"ss</script>\\n");
+        let script = autofill_script(
+            "https://jira.example.com",
+            "zhang\"san",
+            "p'a\"ss</script>\\n",
+        );
         assert!(script.contains(r#"window.location.origin !== "https://jira.example.com""#));
         assert!(script.contains(r#"set(user, "zhang\"san");"#));
         assert!(script.contains(r#"set(pass, "p'a\"ss</script>\\n");"#));
@@ -225,10 +242,20 @@ mod tests {
         for (status, path, header, expected) in [
             (200, "/secure/ViewProfile.jspa", None, false),
             (200, "/login.jsp", None, true),
-            (302, "/secure/ViewProfile.jspa", Some(("location", "https://sso.example.com/start")), true),
+            (
+                302,
+                "/secure/ViewProfile.jspa",
+                Some(("location", "https://sso.example.com/start")),
+                true,
+            ),
             (401, "/secure/ViewProfile.jspa", None, true),
             (403, "/secure/ViewProfile.jspa", None, false),
-            (403, "/secure/ViewProfile.jspa", Some(("x-ausername", "anonymous")), true),
+            (
+                403,
+                "/secure/ViewProfile.jspa",
+                Some(("x-ausername", "anonymous")),
+                true,
+            ),
             (429, "/login.jsp", None, false),
             (503, "/login.jsp", Some(("x-ausername", "anonymous")), false),
         ] {
@@ -239,7 +266,11 @@ mod tests {
                 builder = builder.header(name, value);
             }
             let response = builder.body("").unwrap().into();
-            assert_eq!(confirms_login_required(&response, base), expected, "HTTP {status} at {path}");
+            assert_eq!(
+                confirms_login_required(&response, base),
+                expected,
+                "HTTP {status} at {path}"
+            );
         }
     }
 }

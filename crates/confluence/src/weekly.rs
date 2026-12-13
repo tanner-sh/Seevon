@@ -69,7 +69,11 @@ pub(crate) fn sections(doc: &Doc) -> Vec<Section> {
         .enumerate()
         .map(|(i, &open)| {
             let end = heads.get(i + 1).copied().unwrap_or(doc.toks.len());
-            Section { title: doc.text(doc.children(open)), toks: open..end, start: doc.toks[open].span.start }
+            Section {
+                title: doc.text(doc.children(open)),
+                toks: open..end,
+                start: doc.toks[open].span.start,
+            }
         })
         .filter(|s| !s.title.is_empty())
         .collect()
@@ -102,7 +106,13 @@ pub fn week_title(today: NaiveDate, template: Option<&str>) -> String {
     let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
     let sunday = monday + Duration::days(6);
     let style = template.and_then(DateStyle::detect).unwrap_or_default();
-    let fmt = |n: u32| if style.padded { format!("{n:02}") } else { n.to_string() };
+    let fmt = |n: u32| {
+        if style.padded {
+            format!("{n:02}")
+        } else {
+            n.to_string()
+        }
+    };
     format!(
         "{}{}{}{}{}{}{}",
         fmt(monday.month()),
@@ -124,7 +134,11 @@ struct DateStyle {
 
 impl Default for DateStyle {
     fn default() -> Self {
-        DateStyle { date_sep: ".".into(), range_sep: "-".into(), padded: true }
+        DateStyle {
+            date_sep: ".".into(),
+            range_sep: "-".into(),
+            padded: true,
+        }
     }
 }
 
@@ -135,14 +149,18 @@ impl DateStyle {
         let mut separators: Vec<&str> = Vec::new();
         let mut rest = title.trim_start();
         while numbers.len() < 4 {
-            let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
             if digits == 0 || digits > 2 {
                 return None;
             }
             numbers.push(&rest[..digits]);
             rest = &rest[digits..];
             if numbers.len() < 4 {
-                let sep = rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len());
+                let sep = rest
+                    .find(|c: char| c.is_ascii_digit())
+                    .unwrap_or(rest.len());
                 if sep == 0 || sep > 3 {
                     return None;
                 }
@@ -170,7 +188,10 @@ pub fn overview(storage: &str, today: NaiveDate) -> Result<WeeklyOverview> {
         sections: all
             .iter()
             .take(RECENT_SECTIONS)
-            .map(|s| SectionInfo { title: s.title.clone(), covers_today: covers(&s.title, today) })
+            .map(|s| SectionInfo {
+                title: s.title.clone(),
+                covers_today: covers(&s.title, today),
+            })
             .collect(),
         current_week_title: week_title(today, all.first().map(|s| s.title.as_str())),
     })
@@ -197,7 +218,9 @@ fn table_rows(doc: &Doc, table: usize) -> Vec<usize> {
     doc.children(table)
         .filter(|&i| {
             let t = &doc.toks[i];
-            t.kind == TokKind::Start && t.name == "tr" && (t.depth == depth + 1 || t.depth == depth + 2)
+            t.kind == TokKind::Start
+                && t.name == "tr"
+                && (t.depth == depth + 1 || t.depth == depth + 2)
         })
         .collect()
 }
@@ -218,14 +241,18 @@ fn find_row(doc: &Doc, section: &Section, name: &str) -> Option<Row> {
         .into_iter()
         .flat_map(|table| table_rows(doc, table))
         .map(|tr| row_cells(doc, tr))
-        .find(|cells| cells.len() >= 2 && doc.text(doc.children(cells[0])).replace(' ', "") == wanted)
+        .find(|cells| {
+            cells.len() >= 2 && doc.text(doc.children(cells[0])).replace(' ', "") == wanted
+        })
         .map(|cells| Row { cells })
 }
 
 fn section_by_title<'d>(all: &'d [Section], title: &str) -> Result<&'d Section> {
-    all.iter()
-        .find(|s| s.title == title)
-        .ok_or_else(|| Error::Other(format!("页面中没有找到小节「{title}」，它可能已被他人改名或删除")))
+    all.iter().find(|s| s.title == title).ok_or_else(|| {
+        Error::Other(format!(
+            "页面中没有找到小节「{title}」，它可能已被他人改名或删除"
+        ))
+    })
 }
 
 pub fn entry(storage: &str, section_title: &str, name: &str) -> Result<WeekEntry> {
@@ -244,9 +271,17 @@ pub fn entry(storage: &str, section_title: &str, name: &str) -> Result<WeekEntry
         });
     };
     let cell = |i: usize| row.cells.get(i).copied();
-    let (content, lossy_content) = cell(1).map(|c| cell_to_outline(&doc, c)).unwrap_or_default();
-    let (risk, lossy_risk) = cell(2).map(|c| cell_to_outline(&doc, c)).unwrap_or_default();
-    let raw = |i: usize| cell(i).map(|c| storage[doc.inner(c)].to_string()).unwrap_or_default();
+    let (content, lossy_content) = cell(1)
+        .map(|c| cell_to_outline(&doc, c))
+        .unwrap_or_default();
+    let (risk, lossy_risk) = cell(2)
+        .map(|c| cell_to_outline(&doc, c))
+        .unwrap_or_default();
+    let raw = |i: usize| {
+        cell(i)
+            .map(|c| storage[doc.inner(c)].to_string())
+            .unwrap_or_default()
+    };
     Ok(WeekEntry {
         section_title: section_title.to_string(),
         row_found: true,
@@ -284,7 +319,8 @@ pub fn apply_entry(
     let risk_cell = row.cells.get(2).map(|&c| doc.inner(c));
 
     if let Some((expected_content, expected_risk)) = expected {
-        let current = |r: &Option<std::ops::Range<usize>>| r.clone().map(|r| &storage[r]).unwrap_or("");
+        let current =
+            |r: &Option<std::ops::Range<usize>>| r.clone().map(|r| &storage[r]).unwrap_or("");
         if current(&content_cell) != expected_content || current(&risk_cell) != expected_risk {
             return Err(Error::Conflict(
                 "你在这一周的周报内容在 Wiki 上已被修改（可能是在网页中编辑过），请重新加载后再编辑".into(),
@@ -312,11 +348,16 @@ pub fn apply_entry(
             changed = true;
         }
     }
-    Ok(Edit { storage: out, changed })
+    Ok(Edit {
+        storage: out,
+        changed,
+    })
 }
 
 fn outline_of_html(html: &str) -> Vec<OutlineItem> {
-    Doc::parse(html).map(|d| normalize(parse_outline(&d, 0..d.toks.len()).0)).unwrap_or_default()
+    Doc::parse(html)
+        .map(|d| normalize(parse_outline(&d, 0..d.toks.len()).0))
+        .unwrap_or_default()
 }
 
 /// 在页面顶部插入新的一周小节：复制最新一周的结构，清空填写内容，保留人员名单。
@@ -326,7 +367,9 @@ pub fn insert_week(storage: &str, title: &str) -> Result<String> {
     if all.iter().any(|s| s.title.starts_with(title)) {
         return Err(Error::Other(format!("小节「{title}」已存在")));
     }
-    let latest = all.first().ok_or_else(|| Error::Other("页面中没有可作为模板的周小节".into()))?;
+    let latest = all
+        .first()
+        .ok_or_else(|| Error::Other("页面中没有可作为模板的周小节".into()))?;
     let end = all.get(1).map(|s| s.start).unwrap_or(storage.len());
 
     // 在模板片段内记录需要替换的范围：标题文字、各数据单元格内容。
@@ -370,7 +413,8 @@ fn is_name_list(doc: &Doc, rows: &[Vec<usize>]) -> bool {
             let first = cells[0];
             let structured = doc.children(first).any(|i| {
                 let t = &doc.toks[i];
-                t.kind == TokKind::Start && matches!(t.name.as_str(), "ul" | "ol" | "table" | "p" | "div")
+                t.kind == TokKind::Start
+                    && matches!(t.name.as_str(), "ul" | "ol" | "table" | "p" | "div")
             });
             let text = doc.text(doc.children(first));
             !structured && !text.is_empty() && text.chars().count() <= NAME_CELL_MAX_CHARS
@@ -398,7 +442,9 @@ fn parse_outline(doc: &Doc, range: std::ops::Range<usize>) -> (Vec<OutlineItem>,
         match tok.kind {
             TokKind::Start | TokKind::Empty => {
                 let raw = &doc.src[tok.span.clone()];
-                if !PLAIN_TAGS.contains(&tok.name.as_str()) || (tok.name == "span" && raw.contains("font-weight")) {
+                if !PLAIN_TAGS.contains(&tok.name.as_str())
+                    || (tok.name == "span" && raw.contains("font-weight"))
+                {
                     lossy = true;
                 }
                 match (tok.kind, tok.name.as_str()) {
@@ -407,11 +453,17 @@ fn parse_outline(doc: &Doc, range: std::ops::Range<usize>) -> (Vec<OutlineItem>,
                         loose = None;
                     }
                     (TokKind::Start, "li") => {
-                        items.push(OutlineItem { level: list_depth.saturating_sub(1) as u8, text: String::new() });
+                        items.push(OutlineItem {
+                            level: list_depth.saturating_sub(1) as u8,
+                            text: String::new(),
+                        });
                         li_stack.push(items.len() - 1);
                     }
                     (TokKind::Start, "p" | "div") if li_stack.is_empty() => {
-                        items.push(OutlineItem { level: list_depth as u8, text: String::new() });
+                        items.push(OutlineItem {
+                            level: list_depth as u8,
+                            text: String::new(),
+                        });
                         loose = Some(items.len() - 1);
                     }
                     (TokKind::Empty, "br") => {
@@ -438,7 +490,10 @@ fn parse_outline(doc: &Doc, range: std::ops::Range<usize>) -> (Vec<OutlineItem>,
                 let target = match li_stack.last().or(loose.as_ref()) {
                     Some(&i) => i,
                     None => {
-                        items.push(OutlineItem { level: 0, text: String::new() });
+                        items.push(OutlineItem {
+                            level: 0,
+                            text: String::new(),
+                        });
                         loose = Some(items.len() - 1);
                         items.len() - 1
                     }
@@ -460,7 +515,10 @@ fn normalize(items: Vec<OutlineItem>) -> Vec<OutlineItem> {
             continue;
         }
         let max_level = out.last().map(|p| p.level + 1).unwrap_or(0);
-        out.push(OutlineItem { level: item.level.min(max_level), text });
+        out.push(OutlineItem {
+            level: item.level.min(max_level),
+            text,
+        });
     }
     out
 }
@@ -500,7 +558,10 @@ mod tests {
     use super::*;
 
     fn item(level: u8, text: &str) -> OutlineItem {
-        OutlineItem { level, text: text.into() }
+        OutlineItem {
+            level,
+            text: text.into(),
+        }
     }
 
     const PAGE: &str = concat!(
@@ -528,7 +589,14 @@ mod tests {
 
         let e = entry(PAGE, "10.12-10.18", "张三").unwrap();
         assert!(e.row_found);
-        assert_eq!(e.content, vec![item(0, "模块 A"), item(1, "导出功能 --100%"), item(0, "模块 B")]);
+        assert_eq!(
+            e.content,
+            vec![
+                item(0, "模块 A"),
+                item(1, "导出功能 --100%"),
+                item(0, "模块 B")
+            ]
+        );
         assert!(e.risk.is_empty());
         assert!(!e.lossy);
 
@@ -539,15 +607,36 @@ mod tests {
     #[test]
     fn edits_only_own_cells() {
         let e = entry(PAGE, "10.12-10.18", "张三").unwrap();
-        let content = vec![item(0, "模块 A"), item(1, "导出功能 --100%"), item(0, "新增 <b> & 任务")];
+        let content = vec![
+            item(0, "模块 A"),
+            item(1, "导出功能 --100%"),
+            item(0, "新增 <b> & 任务"),
+        ];
         let risk = vec![item(0, "无")];
-        let edit = apply_entry(PAGE, "10.12-10.18", "张三", Some((&e.content_raw, &e.risk_raw)), &content, &risk).unwrap();
+        let edit = apply_entry(
+            PAGE,
+            "10.12-10.18",
+            "张三",
+            Some((&e.content_raw, &e.risk_raw)),
+            &content,
+            &risk,
+        )
+        .unwrap();
         assert!(edit.changed);
         let expected_cells = "<td><ul><li>模块 A<ul><li>导出功能 --100%</li></ul></li><li>新增 &lt;b&gt; &amp; 任务</li></ul></td><td><ul><li>无</li></ul></td>";
         assert!(edit.storage.contains(expected_cells), "{}", edit.storage);
         // 其他人、其他周的内容保持不变
-        let own_old = &PAGE[PAGE.find("<tr><td><strong>张三").unwrap()..PAGE.find("</tbody></table><p><br /></p>").unwrap()];
-        assert_eq!(edit.storage.replacen(&edit.storage[edit.storage.find("<tr><td><strong>张三").unwrap()..edit.storage.find("</tbody></table><p><br /></p>").unwrap()], own_old, 1), PAGE);
+        let own_old = &PAGE[PAGE.find("<tr><td><strong>张三").unwrap()
+            ..PAGE.find("</tbody></table><p><br /></p>").unwrap()];
+        assert_eq!(
+            edit.storage.replacen(
+                &edit.storage[edit.storage.find("<tr><td><strong>张三").unwrap()
+                    ..edit.storage.find("</tbody></table><p><br /></p>").unwrap()],
+                own_old,
+                1
+            ),
+            PAGE
+        );
         // 再次读取得到相同的大纲
         let again = entry(&edit.storage, "10.12-10.18", "张三").unwrap();
         assert_eq!(again.content, content);
@@ -556,14 +645,29 @@ mod tests {
     #[test]
     fn unchanged_content_keeps_original_bytes() {
         let e = entry(PAGE, "10.12-10.18", "张三").unwrap();
-        let edit = apply_entry(PAGE, "10.12-10.18", "张三", Some((&e.content_raw, &e.risk_raw)), &e.content, &e.risk).unwrap();
+        let edit = apply_entry(
+            PAGE,
+            "10.12-10.18",
+            "张三",
+            Some((&e.content_raw, &e.risk_raw)),
+            &e.content,
+            &e.risk,
+        )
+        .unwrap();
         assert!(!edit.changed);
         assert_eq!(edit.storage, PAGE);
     }
 
     #[test]
     fn detects_conflict() {
-        let result = apply_entry(PAGE, "10.12-10.18", "张三", Some(("<ul><li>旧</li></ul>", "<br />")), &[], &[]);
+        let result = apply_entry(
+            PAGE,
+            "10.12-10.18",
+            "张三",
+            Some(("<ul><li>旧</li></ul>", "<br />")),
+            &[],
+            &[],
+        );
         assert!(matches!(result, Err(Error::Conflict(_))));
     }
 
@@ -605,18 +709,35 @@ mod tests {
     #[test]
     fn real_page_fixture() {
         // 用真实页面做离线验证：SEEVON_WEEKLY_FIXTURE=<storage 文件> SEEVON_WEEKLY_NAME=<名字>
-        let (Ok(path), Ok(name)) = (std::env::var("SEEVON_WEEKLY_FIXTURE"), std::env::var("SEEVON_WEEKLY_NAME")) else {
+        let (Ok(path), Ok(name)) = (
+            std::env::var("SEEVON_WEEKLY_FIXTURE"),
+            std::env::var("SEEVON_WEEKLY_NAME"),
+        ) else {
             return;
         };
         let storage = std::fs::read_to_string(path).unwrap();
         let today = chrono::Local::now().date_naive();
         let ov = overview(&storage, today).unwrap();
-        println!("sections: {:?}", ov.sections.iter().map(|s| &s.title).collect::<Vec<_>>());
+        println!(
+            "sections: {:?}",
+            ov.sections.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
         let title = default_section(&ov).unwrap();
         let e = entry(&storage, &title, &name).unwrap();
-        println!("{title}: found={} lossy={} content={:#?}", e.row_found, e.lossy, e.content);
+        println!(
+            "{title}: found={} lossy={} content={:#?}",
+            e.row_found, e.lossy, e.content
+        );
         assert!(e.row_found);
-        let edit = apply_entry(&storage, &title, &name, Some((&e.content_raw, &e.risk_raw)), &e.content, &e.risk).unwrap();
+        let edit = apply_entry(
+            &storage,
+            &title,
+            &name,
+            Some((&e.content_raw, &e.risk_raw)),
+            &e.content,
+            &e.risk,
+        )
+        .unwrap();
         assert!(!edit.changed, "未修改内容时不应产生任何改动");
         let mut content = e.content.clone();
         content.push(item(0, "Seevon 离线测试项"));
@@ -624,15 +745,38 @@ mod tests {
         let delta = edit.storage.len() as isize - storage.len() as isize;
         println!("修改后长度变化 {delta} 字节");
         // 变化必须局限在自己那一行的单元格内
-        let prefix = storage.bytes().zip(edit.storage.bytes()).take_while(|(a, b)| a == b).count();
-        let suffix = storage.bytes().rev().zip(edit.storage.bytes().rev()).take_while(|(a, b)| a == b).count();
+        let prefix = storage
+            .bytes()
+            .zip(edit.storage.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = storage
+            .bytes()
+            .rev()
+            .zip(edit.storage.bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
         let changed_old = &storage[prefix..storage.len() - suffix];
         println!("原文变化窗口 {} 字节，位于 {prefix}", changed_old.len());
-        assert!(e.content_raw.contains(changed_old.trim_start_matches(|c: char| c != '<')), "改动超出了自己的单元格");
-        assert_eq!(entry(&edit.storage, &title, &name).unwrap().content, content);
+        assert!(
+            e.content_raw
+                .contains(changed_old.trim_start_matches(|c: char| c != '<')),
+            "改动超出了自己的单元格"
+        );
+        assert_eq!(
+            entry(&edit.storage, &title, &name).unwrap().content,
+            content
+        );
         let created = insert_week(&storage, &ov.current_week_title).unwrap();
-        println!("新建小节「{}」：新增 {} 字节", ov.current_week_title, created.len() - storage.len());
+        println!(
+            "新建小节「{}」：新增 {} 字节",
+            ov.current_week_title,
+            created.len() - storage.len()
+        );
         let fresh = entry(&created, &ov.current_week_title, &name).unwrap();
-        assert!(fresh.row_found && fresh.content.is_empty(), "新小节中应保留人员名单、清空内容");
+        assert!(
+            fresh.row_found && fresh.content.is_empty(),
+            "新小节中应保留人员名单、清空内容"
+        );
     }
 }

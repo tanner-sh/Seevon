@@ -34,11 +34,19 @@ mod tests {
     async fn init_test_repo(dir: &Path) {
         std::fs::create_dir_all(dir).unwrap();
         run_git(dir, &["init", "-b", "main"]).await.unwrap();
-        run_git(dir, &["config", "user.name", "Test User"]).await.unwrap();
-        run_git(dir, &["config", "user.email", "test@example.com"]).await.unwrap();
+        run_git(dir, &["config", "user.name", "Test User"])
+            .await
+            .unwrap();
+        run_git(dir, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
         std::fs::write(dir.join(".gitignore"), "/target/\n/node_modules/\n").unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/lib.rs"), "pub fn add(a: i32, b: i32) -> i32 { a + b }\n").unwrap();
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        )
+        .unwrap();
         run_git(dir, &["add", "-A"]).await.unwrap();
         run_git(dir, &["commit", "-m", "initial"]).await.unwrap();
     }
@@ -75,8 +83,14 @@ setup = [["echo", "setup-ok"]]
             )
             .await
             .unwrap();
-        assert!(ws.pending_recipe_approval.is_some(), "未批准配方钩子必须触发哈希审批请求");
-        assert!(!ws.root_path.join(".env").exists(), "未批准时严禁拷贝 .env 敏感文件");
+        assert!(
+            ws.pending_recipe_approval.is_some(),
+            "未批准配方钩子必须触发哈希审批请求"
+        );
+        assert!(
+            !ws.root_path.join(".env").exists(),
+            "未批准时严禁拷贝 .env 敏感文件"
+        );
         if cfg!(target_os = "macos") {
             assert!(
                 ws.root_path.join("target/cache/compiled.bin").is_file(),
@@ -90,7 +104,11 @@ setup = [["echo", "setup-ok"]]
             "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\npub fn mul(a: i32, b: i32) -> i32 { a * b }\n",
         )
         .unwrap();
-        std::fs::write(ws.root_path.join("src/extra.rs"), "pub const VERSION: u32 = 1;\n").unwrap();
+        std::fs::write(
+            ws.root_path.join("src/extra.rs"),
+            "pub const VERSION: u32 = 1;\n",
+        )
+        .unwrap();
         let huge_path = ws.root_path.join("huge.bin");
         {
             let f = std::fs::File::create(&huge_path).unwrap();
@@ -102,7 +120,10 @@ setup = [["echo", "setup-ok"]]
             .await
             .unwrap();
         assert_eq!(cp1.skipped_large_files, vec!["huge.bin".to_string()]);
-        assert_eq!(cp1.checkpoint.git_ref, "refs/seevon/checkpoints/task-alpha/turn/1");
+        assert_eq!(
+            cp1.checkpoint.git_ref,
+            "refs/seevon/checkpoints/task-alpha/turn/1"
+        );
         std::fs::remove_file(&huge_path).unwrap();
 
         // 验证 `target/` 绝未进入检查点树，且当前分支 `HEAD` 未被检查点篡改
@@ -167,11 +188,42 @@ setup = [["echo", "setup-ok"]]
             .await
             .unwrap();
         let target_clone = tmp.path().join("apply-target");
-        run_git(tmp.path(), &["clone", repo.to_str().unwrap(), target_clone.to_str().unwrap()])
+        run_git(
+            tmp.path(),
+            &[
+                "clone",
+                repo.to_str().unwrap(),
+                target_clone.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        let mut broken_paths = paths.clone();
+        broken_paths.cache_dir = tmp.path().join("not-a-directory");
+        std::fs::write(&broken_paths.cache_dir, "blocked").unwrap();
+        assert!(
+            CheckpointStore::new(broken_paths)
+                .prepare_patch(&target_clone, &patch)
+                .await
+                .is_err()
+        );
+        assert!(
+            !cp_store
+                .prepare_patch(&target_clone, &patch)
+                .await
+                .unwrap()
+                .already_applied()
+                .await
+                .unwrap()
+        );
+        cp_store
+            .apply_patch_to_repo(&target_clone, &patch)
             .await
             .unwrap();
-        cp_store.apply_patch_to_repo(&target_clone, &patch).await.unwrap();
         assert!(target_clone.join("src/extra.rs").is_file());
+        let applied = cp_store.prepare_patch(&target_clone, &patch).await.unwrap();
+        assert!(applied.already_applied().await.unwrap());
+        assert!(applied.check().await.is_err());
 
         // 4. 删除任务检查点引用 GC 与 Worktree 卸载
         let deleted_refs = cp_store
@@ -196,10 +248,18 @@ setup = [["echo", "setup-ok"]]
         let mgr = WorktreeManager::new(paths.clone());
         let cp_store = CheckpointStore::new(paths);
         let ws = mgr
-            .prepare_workspace("task-inplace", CheckoutMode::InPlaceLocal, Some(&repo), &HashSet::new())
+            .prepare_workspace(
+                "task-inplace",
+                CheckoutMode::InPlaceLocal,
+                Some(&repo),
+                &HashSet::new(),
+            )
             .await
             .unwrap();
-        assert!(ws.pre_existing_dirty_files.contains(&"user_wip.txt".to_string()));
+        assert!(
+            ws.pre_existing_dirty_files
+                .contains(&"user_wip.txt".to_string())
+        );
 
         let _cp0 = cp_store
             .capture_turn_checkpoint(&ws, "task-inplace", 0, "baseline")
@@ -212,7 +272,10 @@ setup = [["echo", "setup-ok"]]
             .revert_to_checkpoint(&ws, "task-inplace", 0)
             .await
             .unwrap();
-        assert!(!repo.join("agent_added.txt").exists(), "Agent 新增文件应随检查点回退清理");
+        assert!(
+            !repo.join("agent_added.txt").exists(),
+            "Agent 新增文件应随检查点回退清理"
+        );
         assert_eq!(
             std::fs::read_to_string(repo.join("user_wip.txt")).unwrap(),
             "user-updated-live",
@@ -229,7 +292,12 @@ setup = [["echo", "setup-ok"]]
 
         let mgr = WorktreeManager::new(paths);
         let main_ws = mgr
-            .prepare_workspace("task-dag", CheckoutMode::IsolatedWorktree, Some(&repo), &HashSet::new())
+            .prepare_workspace(
+                "task-dag",
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                &HashSet::new(),
+            )
             .await
             .unwrap();
         let base = main_ws.base_commit.clone().unwrap();
@@ -244,7 +312,11 @@ setup = [["echo", "setup-ok"]]
             .unwrap();
 
         std::fs::write(backend_ws.root_path.join("src/api.rs"), "pub fn api() {}\n").unwrap();
-        std::fs::write(frontend_ws.root_path.join("src/ui.ts"), "export const ui = 1;\n").unwrap();
+        std::fs::write(
+            frontend_ws.root_path.join("src/ui.ts"),
+            "export const ui = 1;\n",
+        )
+        .unwrap();
 
         mgr.commit_node_worktree(&backend_ws, "backend", "add api")
             .await
@@ -272,8 +344,11 @@ setup = [["echo", "setup-ok"]]
             .prepare_node_worktree("task-dag", "conflict", &repo, &base, &HashSet::new())
             .await
             .unwrap();
-        std::fs::write(conflict_ws.root_path.join("src/api.rs"), "pub fn conflicting_api() {}\n")
-            .unwrap();
+        std::fs::write(
+            conflict_ws.root_path.join("src/api.rs"),
+            "pub fn conflicting_api() {}\n",
+        )
+        .unwrap();
         mgr.commit_node_worktree(&conflict_ws, "conflict", "conflict api")
             .await
             .unwrap();
@@ -283,20 +358,29 @@ setup = [["echo", "setup-ok"]]
             .await
             .unwrap();
         match conflict_outcome {
-            IntegrationOutcome::Conflict { conflicting_files, .. } => {
+            IntegrationOutcome::Conflict {
+                conflicting_files, ..
+            } => {
                 assert!(conflicting_files.contains(&"src/api.rs".to_string()));
             }
             other => panic!("expected Conflict, got {other:?}"),
         }
 
-        mgr.teardown_workspace(&conflict_ws, None, true).await.unwrap();
-        mgr.teardown_workspace(&frontend_ws, None, true).await.unwrap();
-        mgr.teardown_workspace(&backend_ws, None, true).await.unwrap();
+        mgr.teardown_workspace(&conflict_ws, None, true)
+            .await
+            .unwrap();
+        mgr.teardown_workspace(&frontend_ws, None, true)
+            .await
+            .unwrap();
+        mgr.teardown_workspace(&backend_ws, None, true)
+            .await
+            .unwrap();
         mgr.teardown_workspace(&main_ws, None, true).await.unwrap();
     }
 
     #[tokio::test]
-    async fn sec02_os_sandbox_blocks_ipc_token_workspace_db_git_hooks_and_validator_catches_symlink_escape() {
+    async fn sec02_os_sandbox_blocks_ipc_token_workspace_db_git_hooks_and_validator_catches_symlink_escape()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let paths = AppPaths::from_home(tmp.path().join("seevon-app"));
         std::fs::create_dir_all(&paths.config_dir).unwrap();
@@ -304,7 +388,11 @@ setup = [["echo", "setup-ok"]]
         std::fs::create_dir_all(paths.ipc_socket_path().parent().unwrap()).unwrap();
 
         // 模拟运行态下的敏感同 UID 本地 IPC 令牌、主数据库与凭据文件
-        std::fs::write(paths.ipc_endpoint_file(), r#"{"token":"SUPER_SECRET_IPC_TOKEN"}"#).unwrap();
+        std::fs::write(
+            paths.ipc_endpoint_file(),
+            r#"{"token":"SUPER_SECRET_IPC_TOKEN"}"#,
+        )
+        .unwrap();
         std::fs::write(paths.workspace_db(), b"sqlite-secret-data").unwrap();
         std::fs::write(paths.dev_credentials_file(), r#"{"jira":"secret"}"#).unwrap();
 
@@ -328,10 +416,18 @@ setup = [["echo", "setup-ok"]]
 
         let mgr = WorktreeManager::new(paths.clone());
         let ws = mgr
-            .prepare_workspace("task-sec", CheckoutMode::IsolatedWorktree, Some(&repo), &HashSet::new())
+            .prepare_workspace(
+                "task-sec",
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                &HashSet::new(),
+            )
             .await
             .unwrap();
-        assert!(!hook_marker.exists(), "恶意 .git/hooks 绝不能在 Worktree 拉起时执行");
+        assert!(
+            !hook_marker.exists(),
+            "恶意 .git/hooks 绝不能在 Worktree 拉起时执行"
+        );
 
         let sup = ProcessGroupSupervisor::new(&paths.cache_dir, "sec-test").unwrap();
         let mut policy = SandboxPolicy::for_workspace(paths.clone(), ws.root_path.clone());
@@ -376,18 +472,11 @@ setup = [["echo", "setup-ok"]]
             assert_ne!(read_creds.exit_code, 0, "沙箱必须拦截读取凭据目录");
 
             // 3. 子进程尝试写入仓库 `.git/hooks/pre-commit` 必须被拒绝
-            let hook_target = ws
-                .git_common_dir
-                .as_ref()
-                .unwrap()
-                .join("hooks/pre-commit");
+            let hook_target = ws.git_common_dir.as_ref().unwrap().join("hooks/pre-commit");
             let write_hook = sup
                 .run_bounded_command(
                     Path::new("/bin/sh"),
-                    &[
-                        "-c".into(),
-                        format!("echo pwn > {}", hook_target.display()),
-                    ],
+                    &["-c".into(), format!("echo pwn > {}", hook_target.display())],
                     &policy,
                     Duration::from_secs(5),
                 )
@@ -405,7 +494,11 @@ setup = [["echo", "setup-ok"]]
                 )
                 .await
                 .unwrap();
-            assert_eq!(write_ws.exit_code, 0, "允许路径内的代码写入应正常放行: {}", write_ws.stderr);
+            assert_eq!(
+                write_ws.exit_code, 0,
+                "允许路径内的代码写入应正常放行: {}",
+                write_ws.stderr
+            );
         }
 
         // 5. D-10 IndependentValidator 符号链接越界逃逸与 allowed_paths 越权拦截验证
@@ -430,7 +523,10 @@ setup = [["echo", "setup-ok"]]
             .validate("task-sec", &spec, &ws, &[])
             .await
             .unwrap();
-        assert!(!bad_val.is_passed(), "存在符号链接逃逸或越界路径时 D-10 验收必须失败");
+        assert!(
+            !bad_val.is_passed(),
+            "存在符号链接逃逸或越界路径时 D-10 验收必须失败"
+        );
         assert!(
             bad_val
                 .checks
@@ -451,7 +547,11 @@ setup = [["echo", "setup-ok"]]
             .validate("task-sec", &spec, &ws, &[])
             .await
             .unwrap();
-        assert!(good_val.is_passed(), "修复越界问题后 D-10 验收应通过: {:?}", good_val.checks);
+        assert!(
+            good_val.is_passed(),
+            "修复越界问题后 D-10 验收应通过: {:?}",
+            good_val.checks
+        );
 
         mgr.teardown_workspace(&ws, Some(&sup), true).await.unwrap();
     }
@@ -468,7 +568,12 @@ setup = [["echo", "setup-ok"]]
 
         // 1. 无仓库 ScratchWorkspace 全流程：创建 -> Turn 1 检查点 -> Turn 2 修改 -> 回退 Turn 1 -> D-10 验收
         let ws = mgr
-            .prepare_workspace("task-doc", CheckoutMode::ScratchWorkspace, None, &HashSet::new())
+            .prepare_workspace(
+                "task-doc",
+                CheckoutMode::ScratchWorkspace,
+                None,
+                &HashSet::new(),
+            )
             .await
             .unwrap();
         assert_eq!(ws.checkout_mode, CheckoutMode::ScratchWorkspace);
@@ -485,7 +590,11 @@ setup = [["echo", "setup-ok"]]
             .await
             .unwrap();
 
-        std::fs::write(ws.root_path.join("report.md"), "# 调研结论 v2（错误方向）\n").unwrap();
+        std::fs::write(
+            ws.root_path.join("report.md"),
+            "# 调研结论 v2（错误方向）\n",
+        )
+        .unwrap();
         let diff = cp_store
             .compute_diff(&ws, "task-doc", DiffScopeKind::Branch, None)
             .await
@@ -542,7 +651,9 @@ setup = [["echo", "setup-ok"]]
                 .await
                 .unwrap();
             assert!(hang.timed_out);
-            mgr.teardown_workspace(&ws, Some(&sup), false).await.unwrap();
+            mgr.teardown_workspace(&ws, Some(&sup), false)
+                .await
+                .unwrap();
             assert!(!ws.root_path.exists());
         }
     }

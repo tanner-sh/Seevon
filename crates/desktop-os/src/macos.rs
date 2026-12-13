@@ -25,8 +25,13 @@ const CONCEALED_TYPES: &[&str] = &[
 ];
 
 pub fn is_concealed() -> bool {
-    let Some(types) = NSPasteboard::generalPasteboard().types() else { return false };
-    types.to_vec().iter().any(|t| CONCEALED_TYPES.contains(&t.to_string().as_str()))
+    let Some(types) = NSPasteboard::generalPasteboard().types() else {
+        return false;
+    };
+    types
+        .to_vec()
+        .iter()
+        .any(|t| CONCEALED_TYPES.contains(&t.to_string().as_str()))
 }
 
 /// 复制文件到系统剪贴板；如果同时提供图片字节且能解码为图片，则在同一个 `NSPasteboardItem` 中同时写入
@@ -89,7 +94,12 @@ fn attach_image_representations(item: &NSPasteboardItem, bytes: &[u8]) -> bool {
         wrote = true;
         if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff) {
             // SAFETY: 空属性字典
-            if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
+            if let Some(png) = unsafe {
+                rep.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            } {
                 unsafe {
                     item.setData_forType(&png, NSPasteboardTypePNG);
                 }
@@ -123,16 +133,25 @@ pub fn glass_sidebar(ns_window: *mut c_void, sidebar: crate::window::GlassSideba
     if ns_window.is_null() || AnyClass::get(c"NSGlassEffectView").is_none() {
         return false;
     }
-    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
     // SAFETY: 调用方传入的是有效的 NSWindow 指针，并在主线程调用
     let window = unsafe { &*(ns_window as *const NSWindow) };
-    let Some(content) = window.contentView() else { return false };
+    let Some(content) = window.contentView() else {
+        return false;
+    };
     let height = (content.bounds().size.height - sidebar.inset * 2.0).max(0.0);
-    let frame = NSRect::new(NSPoint::new(sidebar.inset, sidebar.inset), NSSize::new(sidebar.width, height));
+    let frame = NSRect::new(
+        NSPoint::new(sidebar.inset, sidebar.inset),
+        NSSize::new(sidebar.width, height),
+    );
     let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), frame);
     glass.setCornerRadius(sidebar.radius);
     // 左边和上下边距固定，随窗口改变高度
-    glass.setAutoresizingMask(NSAutoresizingMaskOptions::ViewHeightSizable | NSAutoresizingMaskOptions::ViewMaxXMargin);
+    glass.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewHeightSizable | NSAutoresizingMaskOptions::ViewMaxXMargin,
+    );
     content.addSubview_positioned_relativeTo(&glass, NSWindowOrderingMode::Below, None);
     // 玻璃折射的是它后面的窗口背景；透明窗口后面是桌面，换成系统的窗口背景色，侧栏颜色才稳定
     window.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
@@ -148,6 +167,7 @@ pub fn focus_alone(ns_window: *mut c_void) -> bool {
     window.makeKeyAndOrderFront(None);
     // 不带 ActivateAllWindows：只把关键窗口（即这个窗口）带到前面
     #[allow(deprecated)]
-    NSRunningApplication::currentApplication().activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    NSRunningApplication::currentApplication()
+        .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     true
 }

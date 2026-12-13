@@ -14,8 +14,8 @@ pub mod webhooks;
 pub mod weekly;
 pub mod wiki;
 pub mod wiki_attachments;
-pub mod workspace;
 pub mod worklog;
+pub mod workspace;
 
 use std::path::{Path, PathBuf};
 
@@ -94,7 +94,11 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result<()> {
 }
 
 /// 清洗外部传入的附件/资产文件名，缺失扩展名时按 MIME 补齐。
-pub(crate) fn sanitize_asset_filename(filename: &str, mime: Option<&str>, fallback: &str) -> String {
+pub(crate) fn sanitize_asset_filename(
+    filename: &str,
+    mime: Option<&str>,
+    fallback: &str,
+) -> String {
     let raw = filename
         .rsplit(['/', '\\'])
         .next()
@@ -172,8 +176,14 @@ mod tests {
                     .to_string_lossy()
                     .starts_with("Seevon-")
             );
-            assert_eq!(std::fs::metadata(root).unwrap().permissions().mode() & 0o777, 0o700);
-            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                std::fs::metadata(root).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }

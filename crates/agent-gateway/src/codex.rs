@@ -62,8 +62,13 @@ impl AgentAdapter for CodexAppServerAdapter {
         Ok(capabilities_for(ProviderType::CodexCli, true))
     }
 
-    async fn open_session(&self, request: SessionOpenRequest) -> GatewayResult<Box<dyn AgentSession>> {
-        let session = CodexAppServerSession::spawn(&self.binary_path, &self.custom_args, request, None).await?;
+    async fn open_session(
+        &self,
+        request: SessionOpenRequest,
+    ) -> GatewayResult<Box<dyn AgentSession>> {
+        let session =
+            CodexAppServerSession::spawn(&self.binary_path, &self.custom_args, request, None)
+                .await?;
         Ok(Box::new(session))
     }
 
@@ -88,11 +93,13 @@ enum PendingServerCallback {
     UserInput(Value),
 }
 
+type PendingRpc = Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
+
 struct CodexAppServerSession {
     thread_id: String,
     stdin: Arc<Mutex<ChildStdin>>,
     next_id: AtomicU64,
-    pending_rpc: Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>,
+    pending_rpc: PendingRpc,
     pending_callbacks: Arc<StdMutex<HashMap<String, PendingServerCallback>>>,
     interaction_mode: StdMutex<InteractionMode>,
     permission_mode: StdMutex<PermissionMode>,
@@ -111,13 +118,18 @@ impl CodexAppServerSession {
         resume_thread_id: Option<String>,
     ) -> GatewayResult<Self> {
         let supervisor = Arc::new(
-            ProcessGroupSupervisor::new(&req.app_paths.cache_dir, &format!("codex-{}", req.task_id))
-                .map_err(|e| GatewayError::Other(e.to_string()))?,
+            ProcessGroupSupervisor::new(
+                &req.app_paths.cache_dir,
+                &format!("codex-{}", req.task_id),
+            )
+            .map_err(|e| GatewayError::Other(e.to_string()))?,
         );
-        let mut policy = SandboxPolicy::for_workspace(req.app_paths.clone(), req.workspace_root.clone());
+        let mut policy =
+            SandboxPolicy::for_workspace(req.app_paths.clone(), req.workspace_root.clone());
         policy.git_common_dir = req.git_common_dir.clone();
         policy.allow_network = req.allow_network;
-        policy.read_only_workspace = req.read_only_workspace || req.interaction_mode == InteractionMode::Plan;
+        policy.read_only_workspace =
+            req.read_only_workspace || req.interaction_mode == InteractionMode::Plan;
         if let Some(home) = dirs::home_dir() {
             let codex_dir = home.join(".codex");
             if codex_dir.exists() {
@@ -127,10 +139,16 @@ impl CodexAppServerSession {
         if let Some(ref key) = req.api_key
             && !key.trim().is_empty()
         {
-            policy.env_overrides.insert("OPENAI_API_KEY".into(), key.trim().to_string());
+            policy
+                .env_overrides
+                .insert("OPENAI_API_KEY".into(), key.trim().to_string());
         }
 
-        let mut args = vec!["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()];
+        let mut args = vec![
+            "app-server".to_string(),
+            "--listen".to_string(),
+            "stdio://".to_string(),
+        ];
         args.extend(custom_args.iter().cloned());
         args.extend(req.extra_args.iter().cloned());
 
@@ -141,14 +159,12 @@ impl CodexAppServerSession {
             .stdin
             .take()
             .ok_or_else(|| GatewayError::ProcessExited("无法获取 codex app-server stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| GatewayError::ProcessExited("无法获取 codex app-server stdout".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            GatewayError::ProcessExited("无法获取 codex app-server stdout".into())
+        })?;
 
         let stdin_arc = Arc::new(Mutex::new(stdin));
-        let pending_rpc: Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(StdMutex::new(HashMap::new()));
+        let pending_rpc: PendingRpc = Arc::new(StdMutex::new(HashMap::new()));
         let pending_callbacks: Arc<StdMutex<HashMap<String, PendingServerCallback>>> =
             Arc::new(StdMutex::new(HashMap::new()));
         let active_turn: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
@@ -190,16 +206,15 @@ impl CodexAppServerSession {
                                 .to_string();
                             let _ = tx.send(Err(reader_redactor.redact(&msg)));
                         } else {
-                            let _ = tx.send(Ok(frame.get("result").cloned().unwrap_or(Value::Null)));
+                            let _ =
+                                tx.send(Ok(frame.get("result").cloned().unwrap_or(Value::Null)));
                         }
                     }
                     continue;
                 }
 
                 // 2. Server-initiated Request (Approvals / AskUserInput)
-                if has_id
-                    && let Some(method) = frame.get("method").and_then(Value::as_str)
-                {
+                if has_id && let Some(method) = frame.get("method").and_then(Value::as_str) {
                     let raw_id = frame["id"].clone();
                     let req_key = rpc_id_to_string(&raw_id);
                     let params = frame.get("params").cloned().unwrap_or(Value::Null);
@@ -212,10 +227,10 @@ impl CodexAppServerSession {
                                 )
                                 .await;
                             } else {
-                                reader_cbs
-                                    .lock()
-                                    .unwrap()
-                                    .insert(req_key.clone(), PendingServerCallback::CommandApproval(raw_id));
+                                reader_cbs.lock().unwrap().insert(
+                                    req_key.clone(),
+                                    PendingServerCallback::CommandApproval(raw_id),
+                                );
                                 let cmd_desc = params
                                     .get("command")
                                     .map(|c| c.to_string())
@@ -241,10 +256,10 @@ impl CodexAppServerSession {
                                 )
                                 .await;
                             } else {
-                                reader_cbs
-                                    .lock()
-                                    .unwrap()
-                                    .insert(req_key.clone(), PendingServerCallback::FileApproval(raw_id));
+                                reader_cbs.lock().unwrap().insert(
+                                    req_key.clone(),
+                                    PendingServerCallback::FileApproval(raw_id),
+                                );
                                 let _ = ev_tx
                                     .send(SessionEvent::PermissionRequested {
                                         request_id: req_key,
@@ -389,10 +404,8 @@ impl CodexAppServerSession {
                         }
                         "item/completed" => {
                             if let Some(item) = params.get("item") {
-                                let item_type = item
-                                    .get("type")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("tool");
+                                let item_type =
+                                    item.get("type").and_then(Value::as_str).unwrap_or("tool");
                                 if item_type != "agentMessage" && item_type != "userMessage" {
                                     let _ = ev_tx
                                         .send(SessionEvent::ToolCompleted {
@@ -409,7 +422,7 @@ impl CodexAppServerSession {
                                             ok: item
                                                 .get("exitCode")
                                                 .and_then(Value::as_i64)
-                                                .map_or(true, |c| c == 0),
+                                                .is_none_or(|c| c == 0),
                                         })
                                         .await;
                                 }
@@ -518,11 +531,12 @@ impl CodexAppServerSession {
 
         // 2. 启动新线程或恢复既有线程
         let approval_policy = codex_approval_policy(req.permission_mode);
-        let sandbox_mode = if req.read_only_workspace || req.interaction_mode == InteractionMode::Plan {
-            "read-only"
-        } else {
-            "workspace-write"
-        };
+        let sandbox_mode =
+            if req.read_only_workspace || req.interaction_mode == InteractionMode::Plan {
+                "read-only"
+            } else {
+                "workspace-write"
+            };
 
         let thread_resp = match resume_thread_id {
             Some(existing_tid) => {
@@ -596,7 +610,9 @@ impl CodexAppServerSession {
             ))),
             Err(_) => {
                 self.pending_rpc.lock().unwrap().remove(&id_key);
-                Err(GatewayError::Protocol(format!("调用 codex `{method}` 超时")))
+                Err(GatewayError::Protocol(format!(
+                    "调用 codex `{method}` 超时"
+                )))
             }
         }
     }
@@ -640,12 +656,7 @@ impl AgentSession for CodexAppServerSession {
     }
 
     async fn steer_turn(&self, turn: TurnId, input: SteerInput) -> GatewayResult<()> {
-        let expected = self
-            .active_turn
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(turn);
+        let expected = self.active_turn.lock().unwrap().clone().unwrap_or(turn);
         let text = format_prompt_with_annotations(&input.message, &input.line_annotations);
         self.rpc_call(
             "turn/steer",
@@ -660,12 +671,7 @@ impl AgentSession for CodexAppServerSession {
     }
 
     async fn interrupt_turn(&self, turn: TurnId) -> GatewayResult<()> {
-        let target = self
-            .active_turn
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(turn);
+        let target = self.active_turn.lock().unwrap().clone().unwrap_or(turn);
         self.rpc_call(
             "turn/interrupt",
             json!({
@@ -700,9 +706,12 @@ impl AgentSession for CodexAppServerSession {
             )));
         };
         let raw_id = match cb {
-            PendingServerCallback::CommandApproval(id) | PendingServerCallback::FileApproval(id) => id,
+            PendingServerCallback::CommandApproval(id)
+            | PendingServerCallback::FileApproval(id) => id,
             PendingServerCallback::UserInput(_) => {
-                return Err(GatewayError::Protocol("回调类型不匹配（期望权限审批）".into()));
+                return Err(GatewayError::Protocol(
+                    "回调类型不匹配（期望权限审批）".into(),
+                ));
             }
         };
         let choice = if decision.approved {
@@ -788,7 +797,10 @@ impl AgentAdapter for CodexExecAdapter {
         Ok(capabilities_for(ProviderType::CodexCli, false))
     }
 
-    async fn open_session(&self, request: SessionOpenRequest) -> GatewayResult<Box<dyn AgentSession>> {
+    async fn open_session(
+        &self,
+        request: SessionOpenRequest,
+    ) -> GatewayResult<Box<dyn AgentSession>> {
         Ok(Box::new(CodexExecSession::new(
             self.binary_path.clone(),
             self.custom_args.clone(),
@@ -860,8 +872,10 @@ impl AgentSession for CodexExecSession {
         let turn_id = format!("exec-turn-{seq}");
         let prompt = format_prompt_with_annotations(&turn.prompt, &turn.line_annotations);
 
-        let mut policy =
-            SandboxPolicy::for_workspace(self.req.app_paths.clone(), self.req.workspace_root.clone());
+        let mut policy = SandboxPolicy::for_workspace(
+            self.req.app_paths.clone(),
+            self.req.workspace_root.clone(),
+        );
         policy.git_common_dir = self.req.git_common_dir.clone();
         policy.allow_network = self.req.allow_network;
         policy.read_only_workspace =

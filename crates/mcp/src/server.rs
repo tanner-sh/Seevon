@@ -6,7 +6,9 @@ use seevon_application::{CallerInfo, HybridBackend};
 use seevon_core::{McpAccessConfig, McpPolicyOverride, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 
 use crate::{prompts, resources, tools};
 
@@ -177,7 +179,8 @@ where
 
                 // 先在网关侧核验工具是否在当前启用清单内（双保险）
                 let matched_tool = all_tools.iter().find(|t| t.name == tool_name);
-                let allowed_in_catalog = matched_tool.is_some_and(|t| t.is_enabled(&effective_policy));
+                let allowed_in_catalog =
+                    matched_tool.is_some_and(|t| t.is_enabled(&effective_policy));
 
                 if !allowed_in_catalog {
                     let reason = match matched_tool {
@@ -192,9 +195,10 @@ where
                         None => true,
                     };
                     if should_audit {
-                        let risk_label = matched_tool
-                            .map(|t| t.risk.label())
-                            .unwrap_or_else(|| seevon_application::RiskLevel::PrivilegedAdmin.label());
+                        let risk_label =
+                            matched_tool.map(|t| t.risk.label()).unwrap_or_else(|| {
+                                seevon_application::RiskLevel::PrivilegedAdmin.label()
+                            });
                         let audit_action = if tool_name.trim().is_empty() {
                             "<empty_tool>"
                         } else {
@@ -244,7 +248,11 @@ where
             "resources/list" => ok_resp(req_id, resources::list_resources()),
             "resources/templates/list" => ok_resp(req_id, resources::list_resource_templates()),
             "resources/read" => {
-                let uri = msg.params.get("uri").and_then(Value::as_str).unwrap_or_default();
+                let uri = msg
+                    .params
+                    .get("uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 match resources::read_resource(&backend, &caller, uri).await {
                     Ok(res) => ok_resp(req_id, res),
                     Err(err) => err_resp(req_id, -32002, err.to_string()),
@@ -252,8 +260,16 @@ where
             }
             "prompts/list" => ok_resp(req_id, prompts::list_prompts()),
             "prompts/get" => {
-                let name = msg.params.get("name").and_then(Value::as_str).unwrap_or_default();
-                let args = msg.params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let name = msg
+                    .params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let args = msg
+                    .params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 match prompts::get_prompt(&backend, &caller, name, &args).await {
                     Ok(res) => ok_resp(req_id, res),
                     Err(err) => err_resp(req_id, -32602, err.to_string()),
@@ -293,7 +309,8 @@ fn redact_audit_value(val: &Value) -> Value {
 fn summarize_audit_args(tool_name: &str, args: &Value) -> String {
     let redacted = match tool_name {
         "gitlab_write" => {
-            let action = args["action"].as_str()
+            let action = args["action"]
+                .as_str()
                 .and_then(|name| seevon_application::gitlab_ops::find_operation(name, true).ok())
                 .map(|operation| operation.name);
             json!({"action": action, "arguments": gitlab_audit_metadata(&args["arguments"])})
@@ -311,22 +328,51 @@ fn summarize_audit_args(tool_name: &str, args: &Value) -> String {
 }
 
 fn gitlab_audit_metadata(args: &Value) -> Value {
-    let fields = ["project", "group", "iid", "pipeline_id", "job_id", "milestone_id", "label_id",
-        "branch", "source_branch", "target_branch", "file_path", "discussion_id", "slug", "snippet_id"];
-    Value::Object(fields.into_iter().filter_map(|key| {
-        let value = args.get(key).filter(|value| value.is_string() || value.is_u64())?;
-        Some((key.to_string(), value.clone()))
-    }).collect())
+    let fields = [
+        "project",
+        "group",
+        "iid",
+        "pipeline_id",
+        "job_id",
+        "milestone_id",
+        "label_id",
+        "branch",
+        "source_branch",
+        "target_branch",
+        "file_path",
+        "discussion_id",
+        "slug",
+        "snippet_id",
+    ];
+    Value::Object(
+        fields
+            .into_iter()
+            .filter_map(|key| {
+                let value = args
+                    .get(key)
+                    .filter(|value| value.is_string() || value.is_u64())?;
+                Some((key.to_string(), value.clone()))
+            })
+            .collect(),
+    )
 }
 
 fn build_server_instructions(policy: &McpAccessConfig) -> String {
     let mode_desc = if policy.read_only {
         "纯只读模式（本地工作空间与外部系统均不可写）".to_string()
     } else if policy.allow_write_services.is_empty() {
-        "默认安全模式（本地待办/笔记/知识库草稿可读写；Jira/Confluence/GitLab 外部系统只读）".to_string()
+        "默认安全模式（本地待办/笔记/知识库草稿可读写；Jira/Confluence/GitLab 外部系统只读）"
+            .to_string()
     } else {
-        let svcs: Vec<&str> = policy.allow_write_services.iter().map(|s| s.label()).collect();
-        format!("本地工作空间可写 + 已授权外部写入连接器：{}", svcs.join("、"))
+        let svcs: Vec<&str> = policy
+            .allow_write_services
+            .iter()
+            .map(|s| s.label())
+            .collect();
+        format!(
+            "本地工作空间可写 + 已授权外部写入连接器：{}",
+            svcs.join("、")
+        )
     };
     #[cfg(feature = "intelligence")]
     let intro = "Seevon 统一智能工作空间 MCP 服务（含自主任务与工作流编排）。";
@@ -502,10 +548,14 @@ mod tests {
             "content":"SYNTHETIC_FILE_BODY","commit_message":"SYNTHETIC_COMMIT_MESSAGE",
             "files":[{"content":"SYNTHETIC_NESTED_BODY"}]
         }});
-        let recorded: Value = serde_json::from_str(&summarize_audit_args("gitlab_write", &args)).unwrap();
-        assert_eq!(recorded, json!({"action":"file_update","arguments":{
-            "project":"group/repo","branch":"main","file_path":"docs/file.txt"
-        }}));
+        let recorded: Value =
+            serde_json::from_str(&summarize_audit_args("gitlab_write", &args)).unwrap();
+        assert_eq!(
+            recorded,
+            json!({"action":"file_update","arguments":{
+                "project":"group/repo","branch":"main","file_path":"docs/file.txt"
+            }})
+        );
         let discussion = json!({"project":"group/repo","iid":7,"body":"SYNTHETIC_NOTE"});
         assert!(summarize_audit_args("gitlab_mr_discuss", &discussion).contains("group/repo"));
         assert!(!summarize_audit_args("gitlab_mr_discuss", &discussion).contains("SYNTHETIC_NOTE"));
@@ -568,7 +618,12 @@ mod tests {
             .unwrap();
 
         // 2. tools/list 默认不应暴露外部系统写工具（如 jira_mutate_issue 或 gitlab_mr_approve）
-        let listed = send_rpc(&mut cli_w, &mut cli_lines, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+        let listed = send_rpc(
+            &mut cli_w,
+            &mut cli_lines,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await;
         let tool_names: Vec<&str> = listed["result"]["tools"]
             .as_array()
             .unwrap()
@@ -596,7 +651,12 @@ mod tests {
         )
         .await;
         assert_eq!(created["result"]["isError"], false);
-        assert!(created["result"]["content"][0]["text"].as_str().unwrap().contains("补充限流单测"));
+        assert!(
+            created["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("补充限流单测")
+        );
 
         let res_read = send_rpc(
             &mut cli_w,
@@ -609,7 +669,12 @@ mod tests {
             }),
         )
         .await;
-        assert!(res_read["result"]["contents"][0]["text"].as_str().unwrap().contains("补充限流单测"));
+        assert!(
+            res_read["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("补充限流单测")
+        );
 
         // 4. 越权直接调用未开启授权的外部写工具 jira_mutate_issue 必须被网关拦截返回 isError=true
         let blocked = send_rpc(
@@ -696,7 +761,11 @@ mod tests {
                 .unwrap();
             let tid = created["id"].as_str().unwrap().to_string();
             backend
-                .call(&admin, "ws_set_todo_done", json!({ "id": tid, "done": true }))
+                .call(
+                    &admin,
+                    "ws_set_todo_done",
+                    json!({ "id": tid, "done": true }),
+                )
                 .await
                 .unwrap();
 
@@ -814,7 +883,10 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
         assert!(names.contains(&"ws_todo_list"));
-        assert!(!names.contains(&"ws_todo_upsert"), "只读策略下仅变更工具集仍须隐藏写工具");
+        assert!(
+            !names.contains(&"ws_todo_upsert"),
+            "只读策略下仅变更工具集仍须隐藏写工具"
+        );
 
         // 直接越权调用 ws_todo_upsert 同样被拒绝
         cli_w
@@ -921,7 +993,10 @@ mod tests {
             method: &str,
             params: Value,
         ) -> Value {
-            let mut s = serde_json::to_vec(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).unwrap();
+            let mut s = serde_json::to_vec(
+                &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+            )
+            .unwrap();
             s.push(b'\n');
             cli_w.write_all(&s).await.unwrap();
             cli_w.flush().await.unwrap();
@@ -998,10 +1073,21 @@ mod tests {
             .unwrap();
         let arr = logs.as_array().unwrap();
         assert_eq!(arr.len(), 3, "应精确记录 3 条越权写/未知工具审计: {arr:?}");
-        assert!(arr.iter().all(|l| l["allowed"] == false && l["actor"] == "audit-agent"));
-        assert!(arr.iter().any(|l| l["action"] == "ws_todo_upsert" && l["riskLevel"] == "L1_WORKSPACE_WRITE" && !l["detail"].as_str().unwrap().contains("should-redact")));
-        assert!(arr.iter().any(|l| l["action"] == "jira_mutate_issue" && l["riskLevel"] == "L2_JIRA_WRITE"));
-        assert!(arr.iter().any(|l| l["action"] == "gitlab_mr_merge" && l["riskLevel"] == "L3_PRIVILEGED"));
+        assert!(
+            arr.iter()
+                .all(|l| l["allowed"] == false && l["actor"] == "audit-agent")
+        );
+        assert!(arr.iter().any(|l| l["action"] == "ws_todo_upsert"
+            && l["riskLevel"] == "L1_WORKSPACE_WRITE"
+            && !l["detail"].as_str().unwrap().contains("should-redact")));
+        assert!(
+            arr.iter()
+                .any(|l| l["action"] == "jira_mutate_issue" && l["riskLevel"] == "L2_JIRA_WRITE")
+        );
+        assert!(
+            arr.iter()
+                .any(|l| l["action"] == "gitlab_mr_merge" && l["riskLevel"] == "L3_PRIVILEGED")
+        );
     }
 
     #[test]

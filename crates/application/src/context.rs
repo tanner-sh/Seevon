@@ -127,6 +127,7 @@ pub struct AppContext {
     inner: RwLock<Inner>,
     jira_user: RwLock<Option<(String, String)>>,
     wiki_user: RwLock<Option<(String, (String, String))>>,
+    pub(crate) activity_poll_lock: tokio::sync::Mutex<()>,
     pub(crate) activity_lock: tokio::sync::Mutex<()>,
     pub(crate) webhook_poll_lock: tokio::sync::Mutex<()>,
     pub(crate) webhook_dispatch_lock: tokio::sync::Mutex<()>,
@@ -171,9 +172,15 @@ impl AppContext {
             paths,
             events,
             store: RwLock::new(store),
-            inner: RwLock::new(Inner { config, http, transfer_http, secrets: None }),
+            inner: RwLock::new(Inner {
+                config,
+                http,
+                transfer_http,
+                secrets: None,
+            }),
             jira_user: RwLock::new(None),
             wiki_user: RwLock::new(None),
+            activity_poll_lock: tokio::sync::Mutex::new(()),
             activity_lock: tokio::sync::Mutex::new(()),
             webhook_poll_lock: tokio::sync::Mutex::new(()),
             webhook_dispatch_lock: tokio::sync::Mutex::new(()),
@@ -215,7 +222,8 @@ impl AppContext {
 
     #[cfg(feature = "intelligence")]
     pub fn mark_as_daemon_host(&self) {
-        self.daemon_host.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.daemon_host
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[cfg(feature = "intelligence")]
@@ -236,7 +244,9 @@ impl AppContext {
     }
 
     #[cfg(feature = "intelligence")]
-    pub fn subscribe_task_events(&self) -> tokio::sync::broadcast::Receiver<seevon_domain::TaskEventEnvelope> {
+    pub fn subscribe_task_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<seevon_domain::TaskEventEnvelope> {
         self.task_event_bus.subscribe()
     }
 
@@ -247,7 +257,10 @@ impl AppContext {
         }
         let mut has_lifecycle_change = false;
         for env in envelopes {
-            if env.event_type != "agent.delta" {
+            if !matches!(
+                env.event_type.as_str(),
+                "agent.delta" | "agent.message.delta" | "agent.usage.updated"
+            ) {
                 has_lifecycle_change = true;
             }
             let _ = self.task_event_bus.send(env.clone());
@@ -390,7 +403,11 @@ impl AppContext {
         CacheScope(Some(format!("{}:{:016x}", service.key(), hasher.finish())))
     }
 
-    pub fn cache_get<T: serde::de::DeserializeOwned>(&self, service: Service, key: &str) -> Option<T> {
+    pub fn cache_get<T: serde::de::DeserializeOwned>(
+        &self,
+        service: Service,
+        key: &str,
+    ) -> Option<T> {
         self.cache_scope(service).get(&self.cache, key)
     }
 
@@ -400,10 +417,19 @@ impl AppContext {
 
     fn secrets(&self) -> Result<HashMap<String, String>> {
         self.ensure_secrets_loaded()?;
-        Ok(self.inner.read().unwrap().secrets.clone().unwrap_or_default())
+        Ok(self
+            .inner
+            .read()
+            .unwrap()
+            .secrets
+            .clone()
+            .unwrap_or_default())
     }
 
-    fn update_secrets(&self, change: impl FnOnce(&mut HashMap<String, String>) -> bool) -> Result<bool> {
+    fn update_secrets(
+        &self,
+        change: impl FnOnce(&mut HashMap<String, String>) -> bool,
+    ) -> Result<bool> {
         let mut inner = self.inner.write().unwrap();
         let store_snapshot = self.store.read().unwrap().clone();
         let mut secrets = match &inner.secrets {
@@ -447,7 +473,10 @@ impl AppContext {
     }
 
     pub fn set_agent_secret(&self, profile_id: &str, secret: &str) -> Result<()> {
-        self.store.read().unwrap().set_agent_secret(profile_id, secret)
+        self.store
+            .read()
+            .unwrap()
+            .set_agent_secret(profile_id, secret)
     }
 
     pub fn delete_agent_secret(&self, profile_id: &str) -> Result<()> {
@@ -470,7 +499,10 @@ impl AppContext {
     }
 
     pub fn delete_webhook_secrets(&self, endpoint_id: &str) -> Result<()> {
-        self.store.read().unwrap().delete_webhook_secrets(endpoint_id)
+        self.store
+            .read()
+            .unwrap()
+            .delete_webhook_secrets(endpoint_id)
     }
 
     /// 将当前连接器、Agent 与 Webhook 凭据平滑固化到本机私有 `0600` 文件存储（`<config_dir>/credentials.json`），
@@ -523,7 +555,12 @@ impl AppContext {
         }))
     }
 
-    pub fn replace_web_session(&self, service: Service, previous: &str, next: Option<&str>) -> Result<()> {
+    pub fn replace_web_session(
+        &self,
+        service: Service,
+        previous: &str,
+        next: Option<&str>,
+    ) -> Result<()> {
         let current_base = self.config().endpoint(service).base_url.clone();
         self.replace_web_session_for_base(service, &current_base, previous, next)
     }
@@ -565,7 +602,12 @@ impl AppContext {
     }
 
     /// 仅当目标服务的实例地址仍等于 `expected_base` 时写入新捕获的网页会话（防过期登录窗口串写）。
-    pub fn set_web_session_for_base(&self, service: Service, expected_base: &str, cookie: &str) -> Result<bool> {
+    pub fn set_web_session_for_base(
+        &self,
+        service: Service,
+        expected_base: &str,
+        cookie: &str,
+    ) -> Result<bool> {
         let mut inner = self.inner.write().unwrap();
         if inner.config.endpoint(service).base_url != expected_base {
             return Ok(false);
@@ -582,7 +624,10 @@ impl AppContext {
     }
 
     /// 在同一读锁快照内读取会话保活所需的 `(http, base_url, session_cookie)`。
-    pub fn session_probe_snapshot(&self, service: Service) -> Result<Option<(reqwest::Client, String, String)>> {
+    pub fn session_probe_snapshot(
+        &self,
+        service: Service,
+    ) -> Result<Option<(reqwest::Client, String, String)>> {
         self.ensure_secrets_loaded()?;
         let inner = self.inner.read().unwrap();
         let base = inner.config.endpoint(service).base_url.clone();
@@ -629,7 +674,11 @@ impl AppContext {
 
     pub fn jira_transfer(&self) -> Result<JiraClient> {
         let ctx = self.context(Service::Jira)?;
-        Ok(JiraClient::new(self.transfer_http(), ctx.base_url, ctx.token))
+        Ok(JiraClient::new(
+            self.transfer_http(),
+            ctx.base_url,
+            ctx.token,
+        ))
     }
 
     pub async fn jira_username(&self) -> Result<String> {
@@ -658,7 +707,11 @@ impl AppContext {
 
     pub fn confluence_transfer(&self) -> Result<ConfluenceClient> {
         let ctx = self.context(Service::Confluence)?;
-        Ok(ConfluenceClient::new(self.transfer_http(), ctx.base_url, ctx.token))
+        Ok(ConfluenceClient::new(
+            self.transfer_http(),
+            ctx.base_url,
+            ctx.token,
+        ))
     }
 
     pub async fn wiki_me(&self) -> Result<(String, String)> {
@@ -673,7 +726,9 @@ impl AppContext {
         {
             return Ok(me.clone());
         }
-        let me = ConfluenceClient::new(ctx.http, ctx.base_url, ctx.token).me().await?;
+        let me = ConfluenceClient::new(ctx.http, ctx.base_url, ctx.token)
+            .me()
+            .await?;
         *self.wiki_user.write().unwrap() = Some((fingerprint, me.clone()));
         Ok(me)
     }
@@ -683,8 +738,13 @@ impl AppContext {
         Ok(GitlabClient::new(ctx.http, ctx.base_url, ctx.token))
     }
 
-    pub async fn fetch_web(&self, service: Service, url: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.fetch_web_with_progress(service, url, None, |_, _| {}).await
+    pub async fn fetch_web(
+        &self,
+        service: Service,
+        url: &str,
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        self.fetch_web_with_progress(service, url, None, |_, _| {})
+            .await
     }
 
     pub async fn fetch_web_with_progress(
@@ -714,14 +774,20 @@ impl AppContext {
             if let Some(limit) = max_bytes
                 && total > limit
             {
-                return Err(Error::Other(format!("文件过大（超过 {} MB）", limit / (1024 * 1024))));
+                return Err(Error::Other(format!(
+                    "文件过大（超过 {} MB）",
+                    limit / (1024 * 1024)
+                )));
             }
             let mut buf = Vec::with_capacity(total.min(8 * 1024 * 1024) as usize);
             while let Some(chunk) = response.chunk().await? {
                 if let Some(limit) = max_bytes
                     && buf.len() as u64 + chunk.len() as u64 > limit
                 {
-                    return Err(Error::Other(format!("文件过大（超过 {} MB）", limit / (1024 * 1024))));
+                    return Err(Error::Other(format!(
+                        "文件过大（超过 {} MB）",
+                        limit / (1024 * 1024)
+                    )));
                 }
                 buf.extend_from_slice(&chunk);
                 on_progress(buf.len() as u64, total);
@@ -756,14 +822,20 @@ impl AppContext {
         if let Some(limit) = max_bytes
             && total > limit
         {
-            return Err(Error::Other(format!("文件过大（超过 {} MB）", limit / (1024 * 1024))));
+            return Err(Error::Other(format!(
+                "文件过大（超过 {} MB）",
+                limit / (1024 * 1024)
+            )));
         }
         let mut buf = Vec::with_capacity(total.min(8 * 1024 * 1024) as usize);
         while let Some(chunk) = response.chunk().await? {
             if let Some(limit) = max_bytes
                 && buf.len() as u64 + chunk.len() as u64 > limit
             {
-                return Err(Error::Other(format!("文件过大（超过 {} MB）", limit / (1024 * 1024))));
+                return Err(Error::Other(format!(
+                    "文件过大（超过 {} MB）",
+                    limit / (1024 * 1024)
+                )));
             }
             buf.extend_from_slice(&chunk);
             on_progress(buf.len() as u64, total);

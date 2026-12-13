@@ -33,7 +33,11 @@ fn resolve_relative(url: &str, base_url: &str) -> String {
 }
 
 fn looks_like_image_href(href: &str) -> bool {
-    let path = href.split(['?', '#']).next().unwrap_or(href).to_ascii_lowercase();
+    let path = href
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(href)
+        .to_ascii_lowercase();
     [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"]
         .iter()
         .any(|ext| path.ends_with(ext))
@@ -45,7 +49,8 @@ pub fn html_to_markdown(html: &str, base_url: &str) -> String {
         return String::new();
     }
     let doc = Document::fragment(html);
-    doc.select("script, style, .aui-icon, a[name]:not([href])").remove();
+    doc.select("script, style, .aui-icon, a[name]:not([href])")
+        .remove();
 
     let root = doc.root();
     let mut out = String::new();
@@ -201,7 +206,10 @@ fn render_md_node(node: &NodeRef<'_>, base_url: &str, out: &mut String, ctx: &Md
                 out.push('\n');
             }
             for child in node.children() {
-                if child.node_name().is_some_and(|n| n.eq_ignore_ascii_case("li")) {
+                if child
+                    .node_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("li"))
+                {
                     let mut child_ctx = ctx.clone();
                     child_ctx.list_depth = ctx.list_depth + 1;
                     child_ctx.ordered_index = None;
@@ -220,7 +228,10 @@ fn render_md_node(node: &NodeRef<'_>, base_url: &str, out: &mut String, ctx: &Md
             }
             let mut idx = 1usize;
             for child in node.children() {
-                if child.node_name().is_some_and(|n| n.eq_ignore_ascii_case("li")) {
+                if child
+                    .node_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("li"))
+                {
                     let mut child_ctx = ctx.clone();
                     child_ctx.list_depth = ctx.list_depth + 1;
                     child_ctx.ordered_index = Some(idx);
@@ -233,7 +244,10 @@ fn render_md_node(node: &NodeRef<'_>, base_url: &str, out: &mut String, ctx: &Md
             }
         }
         "input" => {
-            if node.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+            if node
+                .attr("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+            {
                 let checked = node.has_attr("checked");
                 out.push_str(if checked { "[x] " } else { "[ ] " });
             }
@@ -241,7 +255,11 @@ fn render_md_node(node: &NodeRef<'_>, base_url: &str, out: &mut String, ctx: &Md
         "a" => {
             let href = node.attr("href").map(|s| s.to_string()).unwrap_or_default();
             // 若 a 下仅包裹了一张图片（例如 Jira 缩略图套原图链接），直接渲染原图避免“图片套链接”
-            let elem_children: Vec<_> = node.children().into_iter().filter(|c| c.is_element()).collect();
+            let elem_children: Vec<_> = node
+                .children()
+                .into_iter()
+                .filter(|c| c.is_element())
+                .collect();
             if elem_children.len() == 1
                 && elem_children[0]
                     .node_name()
@@ -256,7 +274,11 @@ fn render_md_node(node: &NodeRef<'_>, base_url: &str, out: &mut String, ctx: &Md
                 out.push_str(label);
             } else {
                 let full = resolve_relative(&href, base_url);
-                let display = if label.is_empty() { full.as_str() } else { label };
+                let display = if label.is_empty() {
+                    full.as_str()
+                } else {
+                    label
+                };
                 out.push('[');
                 out.push_str(display);
                 out.push_str("](");
@@ -280,7 +302,9 @@ fn render_md_node(node: &NodeRef<'_>, base_url: &str, out: &mut String, ctx: &Md
 
 fn render_img(img: &NodeRef<'_>, outer_href: Option<&str>, base_url: &str, out: &mut String) {
     let data_src = img.attr("data-image-src").map(|s| s.to_string());
-    let href_img = outer_href.filter(|h| looks_like_image_href(h)).map(str::to_string);
+    let href_img = outer_href
+        .filter(|h| looks_like_image_href(h))
+        .map(str::to_string);
     let raw_src = data_src
         .or(href_img)
         .or_else(|| img.attr("src").map(|s| s.to_string()))
@@ -347,7 +371,12 @@ fn render_table(table: &NodeRef<'_>, base_url: &str, out: &mut String) {
         row.resize(cols, String::new());
         let escaped: Vec<String> = row
             .into_iter()
-            .map(|cell| cell.replace('|', "\\|").replace('\n', " ").trim().to_string())
+            .map(|cell| {
+                cell.replace('|', "\\|")
+                    .replace('\n', " ")
+                    .trim()
+                    .to_string()
+            })
             .collect();
         out.push_str("| ");
         out.push_str(&escaped.join(" | "));
@@ -370,13 +399,19 @@ fn collect_table_rows(node: &NodeRef<'_>, base_url: &str, rows: &mut Vec<Vec<Str
             "thead" | "tbody" | "tfoot" => collect_table_rows(&child, base_url, rows),
             "tr" => {
                 let mut cells = Vec::new();
-                let cell_ctx = MdCtx { in_table_cell: true, ..Default::default() };
+                let cell_ctx = MdCtx {
+                    in_table_cell: true,
+                    ..Default::default()
+                };
                 for td in child.children() {
-                    if td
-                        .node_name()
-                        .is_some_and(|n| n.eq_ignore_ascii_case("th") || n.eq_ignore_ascii_case("td"))
-                    {
-                        cells.push(collect_children_md(&td, base_url, &cell_ctx).trim().to_string());
+                    if td.node_name().is_some_and(|n| {
+                        n.eq_ignore_ascii_case("th") || n.eq_ignore_ascii_case("td")
+                    }) {
+                        cells.push(
+                            collect_children_md(&td, base_url, &cell_ctx)
+                                .trim()
+                                .to_string(),
+                        );
                     }
                 }
                 if !cells.is_empty() {
@@ -400,7 +435,9 @@ fn extract_code_lang(pre: &NodeRef<'_>) -> String {
         }
     }
     for child in pre.children() {
-        if child.node_name().is_some_and(|n| n.eq_ignore_ascii_case("code"))
+        if child
+            .node_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("code"))
             && let Some(classes) = child.attr("class")
         {
             for cls in classes.split_whitespace() {
@@ -491,7 +528,8 @@ fn escape_xml(s: &str) -> String {
 /// 本地图片 `ws://asset/<id>` 会转换为附件引用 `<ri:attachment ri:filename="ws-asset:<id>" />`，
 /// 并返回按出现顺序去重后的资源 ID 列表 `(storage_xhtml, asset_ids)`。
 pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(markdown, options);
 
     let mut out = String::new();
@@ -539,9 +577,14 @@ pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
                     let lang_param = if code_lang.is_empty() {
                         String::new()
                     } else {
-                        format!(r#"<ac:parameter ac:name="language">{}</ac:parameter>"#, escape_xml(&code_lang))
+                        format!(
+                            r#"<ac:parameter ac:name="language">{}</ac:parameter>"#,
+                            escape_xml(&code_lang)
+                        )
                     };
-                    let raw = code_buf.trim_end_matches('\n').replace("]]>", "]]]]><![CDATA[>");
+                    let raw = code_buf
+                        .trim_end_matches('\n')
+                        .replace("]]>", "]]]]><![CDATA[>");
                     out.push_str(&format!(
                         r#"<ac:structured-macro ac:name="code">{lang_param}<ac:plain-text-body><![CDATA[{raw}]]></ac:plain-text-body></ac:structured-macro>"#
                     ));
@@ -561,7 +604,11 @@ pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
                 Tag::CodeBlock(kind) => {
                     in_code_block = true;
                     code_lang = match kind {
-                        CodeBlockKind::Fenced(lang) => lang.split_whitespace().next().unwrap_or_default().to_string(),
+                        CodeBlockKind::Fenced(lang) => lang
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
                         CodeBlockKind::Indented => String::new(),
                     };
                     code_buf.clear();
@@ -615,10 +662,8 @@ pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
                 TagEnd::Emphasis => out.push_str("</em>"),
                 TagEnd::Strong => out.push_str("</strong>"),
                 TagEnd::Strikethrough => out.push_str("</del>"),
-                TagEnd::Link => {
-                    if link_stack.pop().flatten().is_some() {
-                        out.push_str("</a>");
-                    }
+                TagEnd::Link if link_stack.pop().flatten().is_some() => {
+                    out.push_str("</a>");
                 }
                 _ => {}
             },
@@ -712,7 +757,11 @@ mod tests {
         assert!(!storage.contains("ws://doc/n-1"));
         assert!(storage.contains("☑ 已完成"));
         assert!(storage.contains("☐ 待验证"));
-        assert!(storage.contains(r#"<ac:image><ri:attachment ri:filename="ws-asset:img-42" /></ac:image>"#));
+        assert!(
+            storage.contains(
+                r#"<ac:image><ri:attachment ri:filename="ws-asset:img-42" /></ac:image>"#
+            )
+        );
         assert!(storage.contains(r#"<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">sql</ac:parameter><ac:plain-text-body><![CDATA[SELECT * FROM users WHERE a > 1;]]></ac:plain-text-body></ac:structured-macro>"#));
     }
 
@@ -728,7 +777,11 @@ mod tests {
         let (stripped, count) = strip_ws_asset_placeholders(&storage);
         assert_eq!(count, 3);
         assert!(!stripped.contains("ws-asset:"));
-        assert!(stripped.contains(r#"<ac:image><ri:url ri:value="https://example.com/c.png" /></ac:image>"#));
+        assert!(
+            stripped.contains(
+                r#"<ac:image><ri:url ri:value="https://example.com/c.png" /></ac:image>"#
+            )
+        );
         assert!(extract_ws_asset_ids(&stripped).is_empty());
     }
 }

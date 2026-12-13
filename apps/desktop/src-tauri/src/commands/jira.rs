@@ -23,7 +23,11 @@ pub async fn jira_cached_search(
     jql: String,
     fields: Option<Vec<String>>,
 ) -> Result<Option<SearchResult>> {
-    Ok(jira_ops::cached_search(&state.ctx, &jql, &fields.unwrap_or_default()))
+    Ok(jira_ops::cached_search(
+        &state.ctx,
+        &jql,
+        &fields.unwrap_or_default(),
+    ))
 }
 
 #[tauri::command]
@@ -34,7 +38,14 @@ pub async fn jira_search(
     max_results: u32,
     fields: Option<Vec<String>>,
 ) -> Result<SearchResult> {
-    jira_ops::search(&state.ctx, &jql, start_at, max_results, &fields.unwrap_or_default()).await
+    jira_ops::search(
+        &state.ctx,
+        &jql,
+        start_at,
+        max_results,
+        &fields.unwrap_or_default(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -43,7 +54,10 @@ pub async fn jira_lookup_issue(
     key: String,
     fields: Option<Vec<String>>,
 ) -> Result<Option<IssueSummary>> {
-    state.jira()?.lookup_issue(&key, &fields.unwrap_or_default()).await
+    state
+        .jira()?
+        .lookup_issue(&key, &fields.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
@@ -102,7 +116,10 @@ pub async fn jira_add_comment(
     body: String,
     visibility: Option<CommentVisibility>,
 ) -> Result<Comment> {
-    let comment = state.jira()?.add_comment(&key, &body, visibility.as_ref()).await?;
+    let comment = state
+        .jira()?
+        .add_comment(&key, &body, visibility.as_ref())
+        .await?;
     Ok(jira_ops::mark_comment_mine(&state.ctx, comment).await)
 }
 
@@ -122,17 +139,27 @@ pub async fn jira_update_comment(
 }
 
 #[tauri::command]
-pub async fn jira_comment_levels(state: State<'_, AppState>, key: String) -> Result<Vec<CommentLevel>> {
+pub async fn jira_comment_levels(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Vec<CommentLevel>> {
     jira_ops::comment_levels(&state.ctx, &key).await
 }
 
 #[tauri::command]
-pub async fn jira_suggested_assignees(state: State<'_, AppState>, key: String) -> Result<Vec<UserRef>> {
+pub async fn jira_suggested_assignees(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<Vec<UserRef>> {
     jira_ops::suggested_assignees(&state.ctx, &key).await
 }
 
 #[tauri::command]
-pub async fn jira_delete_comment(state: State<'_, AppState>, key: String, id: String) -> Result<()> {
+pub async fn jira_delete_comment(
+    state: State<'_, AppState>,
+    key: String,
+    id: String,
+) -> Result<()> {
     state.jira()?.delete_comment(&key, &id).await
 }
 
@@ -159,7 +186,8 @@ pub async fn jira_set_watching(
     watching: bool,
 ) -> Result<Watchers> {
     let jira = state.jira()?;
-    jira.set_watching(&key, &state.jira_username().await?, watching).await?;
+    jira.set_watching(&key, &state.jira_username().await?, watching)
+        .await?;
     jira.watchers(&key).await
 }
 
@@ -199,7 +227,11 @@ pub async fn jira_set_priority(
     priority_id: String,
 ) -> Result<IssueDetail> {
     let jira = state.jira()?;
-    jira.update_issue(&key, serde_json::json!({ "priority": { "id": priority_id } })).await?;
+    jira.update_issue(
+        &key,
+        serde_json::json!({ "priority": { "id": priority_id } }),
+    )
+    .await?;
     jira_ops::load_issue(&state.ctx, &jira, &key).await
 }
 
@@ -240,7 +272,9 @@ pub async fn jira_update_issue(
 }
 
 #[tauri::command]
-pub async fn jira_cached_create_projects(state: State<'_, AppState>) -> Result<Option<Vec<CreateProject>>> {
+pub async fn jira_cached_create_projects(
+    state: State<'_, AppState>,
+) -> Result<Option<Vec<CreateProject>>> {
     Ok(jira_ops::cached_create_projects(&state.ctx))
 }
 
@@ -255,7 +289,10 @@ pub async fn jira_create_fields(
     project_key: String,
     issue_type_id: String,
 ) -> Result<Vec<FieldMeta>> {
-    state.jira()?.create_fields(&project_key, &issue_type_id).await
+    state
+        .jira()?
+        .create_fields(&project_key, &issue_type_id)
+        .await
 }
 
 #[tauri::command]
@@ -395,7 +432,10 @@ pub async fn jira_render_wiki(
     markup: String,
     issue_key: Option<String>,
 ) -> Result<String> {
-    state.jira()?.render_wiki(&markup, issue_key.as_deref()).await
+    state
+        .jira()?
+        .render_wiki(&markup, issue_key.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -445,9 +485,17 @@ pub async fn jira_save_pasted_image(
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         .collect();
-    let dir = app.path().app_cache_dir().map_err(std::io::Error::other)?.join("pasted");
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(std::io::Error::other)?
+        .join("pasted");
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(if name.is_empty() { "image.png".into() } else { name });
+    let path = dir.join(if name.is_empty() {
+        "image.png".into()
+    } else {
+        name
+    });
     std::fs::write(&path, bytes)?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -461,7 +509,8 @@ pub async fn jira_open_attachment(
     service: Option<Service>,
     transfer_id: Option<String>,
 ) -> Result<String> {
-    let path = jira_download_attachment(app.clone(), state, url, filename, service, transfer_id).await?;
+    let path =
+        jira_download_attachment(app.clone(), state, url, filename, service, transfer_id).await?;
     app.opener()
         .open_path(&path, None::<&str>)
         .map_err(std::io::Error::other)?;
@@ -499,9 +548,17 @@ pub async fn jira_copy_attachment(
 ) -> Result<()> {
     let service = service.unwrap_or(Service::Jira);
     let url = state.resolve_url(service, &url)?;
-    let (bytes, content_type) =
-        jira_ops::fetch_with_event(&state.ctx, service, &url, &filename, Some(MAX_COPY_BYTES), transfer_id).await?;
-    let safe_name = super::sanitize_asset_filename(&filename, content_type.as_deref(), "attachment");
+    let (bytes, content_type) = jira_ops::fetch_with_event(
+        &state.ctx,
+        service,
+        &url,
+        &filename,
+        Some(MAX_COPY_BYTES),
+        transfer_id,
+    )
+    .await?;
+    let safe_name =
+        super::sanitize_asset_filename(&filename, content_type.as_deref(), "attachment");
     let copy_id = uuid::Uuid::new_v4().to_string();
     let dir = super::private_temp_dir(&["copied", &copy_id])?;
     let path = dir.join(&safe_name);
@@ -539,10 +596,12 @@ pub async fn copy_asset_image(
     let (bytes, _) = state
         .fetch_web_with_progress(service, &url, Some(MAX_COPY_BYTES), |_, _| {})
         .await?;
-    tauri::async_runtime::spawn_blocking(move || seevon_desktop_os::clipboard::copy_image_bytes(&bytes))
-        .await
-        .map_err(|e| seevon_core::Error::Other(e.to_string()))?
-        .map_err(seevon_core::Error::Other)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        seevon_desktop_os::clipboard::copy_image_bytes(&bytes)
+    })
+    .await
+    .map_err(|e| seevon_core::Error::Other(e.to_string()))?
+    .map_err(seevon_core::Error::Other)?;
     Ok(())
 }
 

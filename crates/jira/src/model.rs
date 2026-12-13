@@ -444,17 +444,29 @@ impl Status {
         match raw {
             Some(s) => Status {
                 name: s.name,
-                category: s.status_category.map(|c| c.key).unwrap_or_else(|| "new".into()),
+                category: s
+                    .status_category
+                    .map(|c| c.key)
+                    .unwrap_or_else(|| "new".into()),
             },
-            None => Status { name: String::new(), category: "new".into() },
+            None => Status {
+                name: String::new(),
+                category: "new".into(),
+            },
         }
     }
 }
 
 impl Named {
     fn from_raw(raw: Option<RawNamed>) -> Self {
-        raw.map(|n| Named { name: n.name, icon_url: n.icon_url })
-            .unwrap_or(Named { name: String::new(), icon_url: None })
+        raw.map(|n| Named {
+            name: n.name,
+            icon_url: n.icon_url,
+        })
+        .unwrap_or(Named {
+            name: String::new(),
+            icon_url: None,
+        })
     }
 }
 
@@ -466,7 +478,10 @@ impl IssueSummary {
             summary: f.summary,
             status: Status::from_raw(f.status),
             issue_type: Named::from_raw(f.issuetype),
-            priority: f.priority.map(|p| Named { name: p.name, icon_url: p.icon_url }),
+            priority: f.priority.map(|p| Named {
+                name: p.name,
+                icon_url: p.icon_url,
+            }),
             project: Named::from_raw(f.project),
             assignee_name: f.assignee.as_ref().map(|u| u.name.clone()),
             assignee: f.assignee.map(|u| u.display_name),
@@ -489,8 +504,21 @@ impl Comment {
             .map(str::to_string)
             .or(raw.rendered_body)
             .unwrap_or_else(|| escape_html(&raw.body));
-        let (author, author_name) = raw.author.map(|a| (a.display_name, a.name)).unwrap_or_default();
-        Comment { id: raw.id, author, author_name, mine: false, created: raw.created, updated: raw.updated, body: raw.body, body_html, visibility: raw.visibility }
+        let (author, author_name) = raw
+            .author
+            .map(|a| (a.display_name, a.name))
+            .unwrap_or_default();
+        Comment {
+            id: raw.id,
+            author,
+            author_name,
+            mine: false,
+            created: raw.created,
+            updated: raw.updated,
+            body: raw.body,
+            body_html,
+            visibility: raw.visibility,
+        }
     }
 }
 
@@ -537,12 +565,19 @@ impl IssueDetail {
             .into_iter()
             .enumerate()
             .map(|(i, c)| {
-                let html = rendered_comments.and_then(|list| list.get(i)).map(|c| &c["body"]);
+                let html = rendered_comments
+                    .and_then(|list| list.get(i))
+                    .map(|c| &c["body"]);
                 Comment::from_raw(c, html)
             })
             .collect();
 
-        let is_epic = is_epic_issue(fields, &raw["schema"], &raw["editmeta"], &summary.issue_type.name);
+        let is_epic = is_epic_issue(
+            fields,
+            &raw["schema"],
+            &raw["editmeta"],
+            &summary.issue_type.name,
+        );
 
         Ok(IssueDetail {
             id: value_text(&raw["id"]),
@@ -552,10 +587,24 @@ impl IssueDetail {
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string),
-            fields: display_fields(fields, rendered, &raw["names"], &raw["schema"], &screen_fields(&raw["editmeta"])),
+            fields: display_fields(
+                fields,
+                rendered,
+                &raw["names"],
+                &raw["schema"],
+                &screen_fields(&raw["editmeta"]),
+            ),
             time_tracking: TimeTracking::from_raw(&fields["timetracking"]),
-            parent: fields.get("parent").filter(|p| p.is_object()).map(IssueRef::from_raw),
-            subtasks: fields["subtasks"].as_array().into_iter().flatten().map(IssueRef::from_raw).collect(),
+            parent: fields
+                .get("parent")
+                .filter(|p| p.is_object())
+                .map(IssueRef::from_raw),
+            subtasks: fields["subtasks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(IssueRef::from_raw)
+                .collect(),
             links: parse_links(fields),
             attachments,
             comments,
@@ -577,7 +626,10 @@ fn is_epic_issue(fields: &Value, schema: &Value, editmeta: &Value, issue_type_na
     }
     if let Some(map) = schema.as_object() {
         for (id, meta) in map {
-            if meta["custom"].as_str().is_some_and(|c| c.ends_with("gh-epic-label")) {
+            if meta["custom"]
+                .as_str()
+                .is_some_and(|c| c.ends_with("gh-epic-label"))
+            {
                 let has_value = !value_text(&fields[id.as_str()]).is_empty();
                 let on_screen = editmeta["fields"].get(id.as_str()).is_some();
                 if has_value || on_screen {
@@ -591,7 +643,10 @@ fn is_epic_issue(fields: &Value, schema: &Value, editmeta: &Value, issue_type_na
 
 /// 问题界面上的字段 id，按界面顺序；没有编辑权限时 Jira 不返回，结果为空。
 fn screen_fields(editmeta: &Value) -> Vec<String> {
-    editmeta["fields"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+    editmeta["fields"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 fn parse_links(fields: &Value) -> Vec<IssueLink> {
@@ -605,7 +660,11 @@ fn parse_links(fields: &Value) -> Vec<IssueLink> {
                 (None, Some(issue)) => (&link["type"]["inward"], issue),
                 (None, None) => return None,
             };
-            Some(IssueLink { id: value_text(&link["id"]), relation: value_text(relation), issue: IssueRef::from_raw(issue) })
+            Some(IssueLink {
+                id: value_text(&link["id"]),
+                relation: value_text(relation),
+                issue: IssueRef::from_raw(issue),
+            })
         })
         .collect()
 }
@@ -616,8 +675,15 @@ impl IssueRef {
         IssueRef {
             key: value_text(&issue["key"]),
             summary: value_text(&f["summary"]),
-            status: serde_json::from_value::<RawStatus>(f["status"].clone()).ok().map(|s| Status::from_raw(Some(s))),
-            issue_type: serde_json::from_value::<RawNamed>(f["issuetype"].clone()).ok().map(|t| Named { name: t.name, icon_url: t.icon_url }),
+            status: serde_json::from_value::<RawStatus>(f["status"].clone())
+                .ok()
+                .map(|s| Status::from_raw(Some(s))),
+            issue_type: serde_json::from_value::<RawNamed>(f["issuetype"].clone())
+                .ok()
+                .map(|t| Named {
+                    name: t.name,
+                    icon_url: t.icon_url,
+                }),
         }
     }
 }
@@ -634,7 +700,10 @@ impl TimeTracking {
             remaining_estimate_seconds: secs("remainingEstimateSeconds"),
             time_spent_seconds: secs("timeSpentSeconds"),
         };
-        (tt.original_estimate.is_some() || tt.remaining_estimate.is_some() || tt.time_spent.is_some()).then_some(tt)
+        (tt.original_estimate.is_some()
+            || tt.remaining_estimate.is_some()
+            || tt.time_spent.is_some())
+        .then_some(tt)
     }
 }
 
@@ -656,7 +725,11 @@ impl HistoryEntry {
     pub(crate) fn from_raw(raw: &Value, names: &Value) -> Self {
         // 优先使用可读的 fromString / toString，没有时退回原始 id
         let side = |item: &Value, text: &str, id: &str| {
-            item[text].as_str().or(item[id].as_str()).filter(|s| !s.is_empty()).map(str::to_string)
+            item[text]
+                .as_str()
+                .or(item[id].as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
         };
         HistoryEntry {
             id: value_text(&raw["id"]),
@@ -668,7 +741,9 @@ impl HistoryEntry {
                 .into_iter()
                 .flatten()
                 .map(|item| HistoryItem {
-                    field_id: item["fieldId"].as_str().map_or_else(|| value_text(&item["field"]).to_lowercase(), str::to_string),
+                    field_id: item["fieldId"]
+                        .as_str()
+                        .map_or_else(|| value_text(&item["field"]).to_lowercase(), str::to_string),
                     field: history_field_name(item, names),
                     from: side(item, "fromString", "from"),
                     to: side(item, "toString", "to"),
@@ -709,5 +784,8 @@ fn history_field_name(item: &Value, names: &Value) -> String {
 }
 
 pub(crate) fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br/>")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\n', "<br/>")
 }

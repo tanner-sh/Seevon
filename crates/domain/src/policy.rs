@@ -125,15 +125,24 @@ impl ProviderCompliancePolicy {
         if let Some(exp) = self.expires_at
             && now_ms > exp
         {
-            return (PolicyDecision::Deny, "合规策略已过期，需重新复核厂商条款后才能自动调度".into());
+            return (
+                PolicyDecision::Deny,
+                "合规策略已过期，需重新复核厂商条款后才能自动调度".into(),
+            );
         }
         if auth == AuthKind::Unknown && self.fail_on_unknown_auth {
-            return (PolicyDecision::Deny, "认证方式未知，按安全底线阻断自动编排".into());
+            return (
+                PolicyDecision::Deny,
+                "认证方式未知，按安全底线阻断自动编排".into(),
+            );
         }
         if let Some(scope) = self.scopes.iter().find(|s| s.auth_kind == auth) {
             return (scope.automated_orchestration, scope.reason.clone());
         }
-        (PolicyDecision::Deny, "未命中允许策略，默认拒绝自动调度".into())
+        (
+            PolicyDecision::Deny,
+            "未命中允许策略，默认拒绝自动调度".into(),
+        )
     }
 
     /// 在指定检查点执行合规评估；本地个人版用户显式发起的任务对 `Allow` 与 `Conditional` 放行，对 `Deny` 硬性阻断（PRD §8.1 / SEC-01）。
@@ -419,18 +428,33 @@ mod tests {
             assert_eq!(p.evaluate(AuthKind::Unknown, 1_000).0, PolicyDecision::Deny);
         }
 
-        let ag = policies.iter().find(|p| p.provider == ProviderType::Antigravity).unwrap();
+        let ag = policies
+            .iter()
+            .find(|p| p.provider == ProviderType::Antigravity)
+            .unwrap();
         assert_eq!(ag.policy_version, 2);
         assert_eq!(ag.review_status, "verified_for_official_acp");
         assert_eq!(ag.reviewed_on, "2026-12-01");
-        assert_eq!(ag.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Allow);
-        assert_eq!(ag.evaluate(AuthKind::OfficialApiKey, 1_000).0, PolicyDecision::Conditional);
-        assert_eq!(ag.evaluate(AuthKind::EnterpriseCredentials, 1_000).0, PolicyDecision::Conditional);
+        assert_eq!(
+            ag.evaluate(AuthKind::ConsumerOauth, 1_000).0,
+            PolicyDecision::Allow
+        );
+        assert_eq!(
+            ag.evaluate(AuthKind::OfficialApiKey, 1_000).0,
+            PolicyDecision::Conditional
+        );
+        assert_eq!(
+            ag.evaluate(AuthKind::EnterpriseCredentials, 1_000).0,
+            PolicyDecision::Conditional
+        );
 
         // 产品决策：所有 Provider 的个人订阅（本机官方 CLI 调用）一律放行；未知认证仍默认拒绝
         for variant in ProviderType::ALL {
             let p = policies.iter().find(|p| p.provider == variant).unwrap();
-            assert_eq!(p.evaluate(AuthKind::ConsumerOauth, 1_000).0, PolicyDecision::Allow);
+            assert_eq!(
+                p.evaluate(AuthKind::ConsumerOauth, 1_000).0,
+                PolicyDecision::Allow
+            );
             assert_eq!(p.evaluate(AuthKind::Unknown, 1_000).0, PolicyDecision::Deny);
         }
     }
@@ -439,15 +463,27 @@ mod tests {
     fn blocks_expired_policy() {
         let mut policy = default_provider_policies().into_iter().next().unwrap();
         policy.expires_at = Some(500);
-        assert_eq!(policy.evaluate(AuthKind::OfficialApiKey, 1_000).0, PolicyDecision::Deny);
+        assert_eq!(
+            policy.evaluate(AuthKind::OfficialApiKey, 1_000).0,
+            PolicyDecision::Deny
+        );
     }
 
     #[test]
     fn enforces_all_four_compliance_checkpoints() {
         let policies = default_provider_policies();
-        let codex = policies.iter().find(|p| p.provider == ProviderType::CodexCli).unwrap();
-        let gemini = policies.iter().find(|p| p.provider == ProviderType::GeminiCli).unwrap();
-        let ag = policies.iter().find(|p| p.provider == ProviderType::Antigravity).unwrap();
+        let codex = policies
+            .iter()
+            .find(|p| p.provider == ProviderType::CodexCli)
+            .unwrap();
+        let gemini = policies
+            .iter()
+            .find(|p| p.provider == ProviderType::GeminiCli)
+            .unwrap();
+        let ag = policies
+            .iter()
+            .find(|p| p.provider == ProviderType::Antigravity)
+            .unwrap();
         for cp in [
             ComplianceCheckpoint::SessionOpen,
             ComplianceCheckpoint::SessionResume,
@@ -458,7 +494,8 @@ mod tests {
             assert!(!blocked_oauth.allowed);
             assert_eq!(blocked_oauth.decision, PolicyDecision::Deny);
 
-            let allowed_codex_oauth = codex.evaluate_checkpoint(cp, AuthKind::ConsumerOauth, false, 1_000);
+            let allowed_codex_oauth =
+                codex.evaluate_checkpoint(cp, AuthKind::ConsumerOauth, false, 1_000);
             assert!(allowed_codex_oauth.allowed);
 
             let allowed_api = codex.evaluate_checkpoint(cp, AuthKind::OfficialApiKey, true, 1_000);

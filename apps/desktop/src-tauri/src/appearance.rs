@@ -15,14 +15,31 @@ pub fn glass() -> bool {
 }
 
 pub fn setup(app: &AppHandle) {
-    GLASS.store(seevon_desktop_os::window::liquid_glass_available(), Ordering::Relaxed);
-    let Some(window) = app.get_webview_window("main") else { return };
-    let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Sidebar).state(EffectState::FollowsWindowActiveState).build());
+    GLASS.store(
+        seevon_desktop_os::window::liquid_glass_available(),
+        Ordering::Relaxed,
+    );
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let _ = window.set_effects(
+        EffectsBuilder::new()
+            .effect(Effect::Sidebar)
+            .state(EffectState::FollowsWindowActiveState)
+            .build(),
+    );
 }
 
 /// 浮动窗口（剪贴板面板、快速记录）的材质：优先 Liquid Glass，旧系统用 `fallback`（没有时不加材质）。
-pub fn floating_effects(fallback: Option<Effect>, radius: f64) -> tauri::utils::config::WindowEffectsConfig {
-    EffectsBuilder::new().effects([Effect::LiquidGlassRegular].into_iter().chain(fallback)).state(EffectState::Active).radius(radius).build()
+pub fn floating_effects(
+    fallback: Option<Effect>,
+    radius: f64,
+) -> tauri::utils::config::WindowEffectsConfig {
+    EffectsBuilder::new()
+        .effects([Effect::LiquidGlassRegular].into_iter().chain(fallback))
+        .state(EffectState::Active)
+        .radius(radius)
+        .build()
 }
 
 #[tauri::command]

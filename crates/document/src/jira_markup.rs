@@ -62,16 +62,32 @@ pub fn resolve_inline_marks(text: &str) -> String {
 
         let before = first_visible(chars[..start].iter().rev().copied());
         let after = first_visible(chars[close_pos + close_token.len()..].iter().copied());
-        let needs_braces = before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric);
+        let needs_braces =
+            before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric);
         let right = if mark == "{{" { "}}" } else { mark.as_str() };
-        let open_rep: Vec<char> = if needs_braces { format!("{{{mark}}}") } else { mark.clone() }.chars().collect();
-        let close_rep: Vec<char> = if needs_braces { format!("{{{right}}}") } else { right.to_string() }.chars().collect();
+        let open_rep: Vec<char> = if needs_braces {
+            format!("{{{mark}}}")
+        } else {
+            mark.clone()
+        }
+        .chars()
+        .collect();
+        let close_rep: Vec<char> = if needs_braces {
+            format!("{{{right}}}")
+        } else {
+            right.to_string()
+        }
+        .chars()
+        .collect();
 
         chars.splice(close_pos..close_pos + close_token.len(), close_rep);
         chars.splice(start..=end, open_rep);
     }
 
-    chars.into_iter().filter(|&c| c != OPEN && c != CLOSE).collect()
+    chars
+        .into_iter()
+        .filter(|&c| c != OPEN && c != CLOSE)
+        .collect()
 }
 
 fn matches_slice(haystack: &[char], needle: &[char], pos: usize) -> bool {
@@ -110,7 +126,8 @@ pub fn markdown_to_jira_markup(md: &str) -> String {
     if md.trim().is_empty() {
         return String::new();
     }
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let events: Vec<Event<'_>> = Parser::new_ext(md, options).collect();
     render_events(&events).trim().to_string()
 }
@@ -132,13 +149,14 @@ fn render_events(events: &[Event<'_>]) -> String {
     let mut in_table_cell = false;
     let mut table_cells: Vec<String> = Vec::new();
 
-    let push_inline = |inline_buf: &mut String, inline_stack: &mut Vec<(InlineFrame, String)>, s: &str| {
-        if let Some((_, top)) = inline_stack.last_mut() {
-            top.push_str(s);
-        } else {
-            inline_buf.push_str(s);
-        }
-    };
+    let push_inline =
+        |inline_buf: &mut String, inline_stack: &mut Vec<(InlineFrame, String)>, s: &str| {
+            if let Some((_, top)) = inline_stack.last_mut() {
+                top.push_str(s);
+            } else {
+                inline_buf.push_str(s);
+            }
+        };
 
     let flush_item_inline = |out: &mut String,
                              inline_buf: &mut String,
@@ -154,13 +172,13 @@ fn render_events(events: &[Event<'_>]) -> String {
             out.push('\n');
         }
         let emitted = item_prefix_emitted.last_mut();
-        if let Some(flag) = emitted {
-            if !*flag {
-                let prefix: String = list_stack.iter().collect();
-                out.push_str(&prefix);
-                out.push(' ');
-                *flag = true;
-            }
+        if let Some(flag) = emitted
+            && !*flag
+        {
+            let prefix: String = list_stack.iter().collect();
+            out.push_str(&prefix);
+            out.push(' ');
+            *flag = true;
         }
         out.push_str(trimmed);
         out.push('\n');
@@ -213,18 +231,32 @@ fn render_events(events: &[Event<'_>]) -> String {
                 Tag::BlockQuote(_) => {
                     if !list_stack.is_empty() {
                         let out = out_stack.last_mut().unwrap();
-                        flush_item_inline(out, &mut inline_buf, &list_stack, &mut item_prefix_emitted);
+                        flush_item_inline(
+                            out,
+                            &mut inline_buf,
+                            &list_stack,
+                            &mut item_prefix_emitted,
+                        );
                     }
                     out_stack.push(String::new());
                 }
                 Tag::CodeBlock(kind) => {
                     if !list_stack.is_empty() {
                         let out = out_stack.last_mut().unwrap();
-                        flush_item_inline(out, &mut inline_buf, &list_stack, &mut item_prefix_emitted);
+                        flush_item_inline(
+                            out,
+                            &mut inline_buf,
+                            &list_stack,
+                            &mut item_prefix_emitted,
+                        );
                     }
                     in_code_block = true;
                     code_lang = match kind {
-                        CodeBlockKind::Fenced(lang) => lang.split_whitespace().next().unwrap_or_default().to_string(),
+                        CodeBlockKind::Fenced(lang) => lang
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .to_string(),
                         CodeBlockKind::Indented => String::new(),
                     };
                     code_buf.clear();
@@ -232,7 +264,12 @@ fn render_events(events: &[Event<'_>]) -> String {
                 Tag::List(start) => {
                     if !list_stack.is_empty() {
                         let out = out_stack.last_mut().unwrap();
-                        flush_item_inline(out, &mut inline_buf, &list_stack, &mut item_prefix_emitted);
+                        flush_item_inline(
+                            out,
+                            &mut inline_buf,
+                            &list_stack,
+                            &mut item_prefix_emitted,
+                        );
                     } else {
                         ensure_block_sep(out_stack.last_mut().unwrap());
                     }
@@ -279,7 +316,12 @@ fn render_events(events: &[Event<'_>]) -> String {
                 TagEnd::Paragraph => {
                     let out = out_stack.last_mut().unwrap();
                     if !list_stack.is_empty() {
-                        flush_item_inline(out, &mut inline_buf, &list_stack, &mut item_prefix_emitted);
+                        flush_item_inline(
+                            out,
+                            &mut inline_buf,
+                            &list_stack,
+                            &mut item_prefix_emitted,
+                        );
                     } else {
                         let text = resolve_inline_marks(&std::mem::take(&mut inline_buf));
                         let trimmed = text.trim();
@@ -323,7 +365,11 @@ fn render_events(events: &[Event<'_>]) -> String {
                     in_table_cell = false;
                     let resolved = resolve_inline_marks(&std::mem::take(&mut inline_buf));
                     let cell = resolved.trim();
-                    table_cells.push(if cell.is_empty() { " ".into() } else { cell.to_string() });
+                    table_cells.push(if cell.is_empty() {
+                        " ".into()
+                    } else {
+                        cell.to_string()
+                    });
                 }
                 TagEnd::TableHead => {
                     let out = out_stack.last_mut().unwrap();
@@ -362,7 +408,8 @@ fn render_events(events: &[Event<'_>]) -> String {
                         let label = resolve_inline_marks(&inner);
                         let label_trimmed = label.trim();
                         let url_trimmed = url.trim();
-                        let rendered = if url_trimmed.is_empty() || url_trimmed.starts_with("ws://") {
+                        let rendered = if url_trimmed.is_empty() || url_trimmed.starts_with("ws://")
+                        {
                             label_trimmed.to_string()
                         } else if label_trimmed.is_empty() {
                             format!("[{url_trimmed}]")
@@ -392,7 +439,11 @@ fn render_events(events: &[Event<'_>]) -> String {
                 }
             }
             Event::Code(c) => {
-                let code_text = if in_table_cell { c.replace('|', "\\|") } else { c.to_string() };
+                let code_text = if in_table_cell {
+                    c.replace('|', "\\|")
+                } else {
+                    c.to_string()
+                };
                 let wrapped = wrap_inline_mark("{{", &code_text);
                 push_inline(&mut inline_buf, &mut inline_stack, &wrapped);
             }
@@ -479,10 +530,16 @@ mod tests {
     fn converts_mixed_cjk_inline_marks_and_links() {
         let md = "请在**发布前**检查`rate_limit`参数，删除~~旧配置~~并标注*重点*；English **bold** and `code` ok，详见[接口文档](https://wiki.example.com/p)与![架构图](https://cdn.example.com/a.png)";
         let jira = markdown_to_jira_markup(md);
-        assert!(jira.contains("请在{*}发布前{*}检查{{{}rate_limit{}}}参数"), "{jira}");
+        assert!(
+            jira.contains("请在{*}发布前{*}检查{{{}rate_limit{}}}参数"),
+            "{jira}"
+        );
         assert!(jira.contains("删除{-}旧配置{-}并标注{_}重点{_}"), "{jira}");
         assert!(jira.contains("English *bold* and {{code}} ok"), "{jira}");
-        assert!(jira.contains("[接口文档|https://wiki.example.com/p]"), "{jira}");
+        assert!(
+            jira.contains("[接口文档|https://wiki.example.com/p]"),
+            "{jira}"
+        );
         assert!(jira.contains("!https://cdn.example.com/a.png!"), "{jira}");
     }
 
@@ -522,10 +579,16 @@ fn check(a: &str) -> bool {
             jira.contains("* 外层无序一\n** 内层无序\n**# 三层有序\n* ☑ 已完成子项"),
             "{jira}"
         );
-        assert!(jira.contains("{quote}\n第一段引用\n\n第二段{*}强调{*}\n{quote}"), "{jira}");
+        assert!(
+            jira.contains("{quote}\n第一段引用\n\n第二段{*}强调{*}\n{quote}"),
+            "{jira}"
+        );
         assert!(jira.contains("\n----\n"), "{jira}");
         assert!(jira.contains("||模块||状态||链接||"), "{jira}");
-        assert!(jira.contains("|鉴权|*通过*|[PR|https://git.example.com/mr/1]|"), "{jira}");
+        assert!(
+            jira.contains("|鉴权|*通过*|[PR|https://git.example.com/mr/1]|"),
+            "{jira}"
+        );
         assert!(jira.contains("|限流|{{ok}}| |"), "{jira}");
         assert!(
             jira.contains("{code:rust}\nfn check(a: &str) -> bool {\n    // 代码块内 *不转义* 且保留原样\n    !a.is_empty()\n}\n{code}"),

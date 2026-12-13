@@ -82,7 +82,9 @@ pub fn key(service: Service, kind: Secret) -> String {
 }
 
 pub fn is_session_key(k: &str) -> bool {
-    Service::ALL.iter().any(|svc| k == key(*svc, Secret::Session))
+    Service::ALL
+        .iter()
+        .any(|svc| k == key(*svc, Secret::Session))
 }
 
 fn service_for_key(k: &str) -> Service {
@@ -120,7 +122,11 @@ pub fn env_secret(service: Service, kind: Secret) -> Option<String> {
 
 trait KeyringBackend {
     fn get_password(&self, account: &str) -> std::result::Result<String, keyring::Error>;
-    fn set_password(&self, account: &str, password: &str) -> std::result::Result<(), keyring::Error>;
+    fn set_password(
+        &self,
+        account: &str,
+        password: &str,
+    ) -> std::result::Result<(), keyring::Error>;
     fn delete_credential(&self, account: &str) -> std::result::Result<(), keyring::Error>;
 }
 
@@ -131,7 +137,11 @@ impl KeyringBackend for OsKeyring {
         Entry::new(KEYCHAIN_SERVICE, account)?.get_password()
     }
 
-    fn set_password(&self, account: &str, password: &str) -> std::result::Result<(), keyring::Error> {
+    fn set_password(
+        &self,
+        account: &str,
+        password: &str,
+    ) -> std::result::Result<(), keyring::Error> {
         Entry::new(KEYCHAIN_SERVICE, account)?.set_password(password)
     }
 
@@ -157,7 +167,8 @@ impl Store {
     /// 2. 开发构建默认使用 `<config_dir>/dev-credentials.json`；
     /// 3. 正式构建若存在无头凭据文件 `<config_dir>/credentials.json` 则优先使用，否则使用系统钥匙串。
     pub fn default_for(config_dir: &Path) -> Self {
-        if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty()) {
+        if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty())
+        {
             return Store::File(PathBuf::from(custom));
         }
         if cfg!(debug_assertions) {
@@ -192,7 +203,9 @@ impl Store {
     pub fn keychain_service_account(&self, service: Service) -> Option<String> {
         match self {
             Store::Keychain => Some(format!("{KEYCHAIN_ACCOUNT}:{}", service.key())),
-            Store::KeychainProfile(profile) => Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:{}", service.key())),
+            Store::KeychainProfile(profile) => {
+                Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:{}", service.key()))
+            }
             Store::File(_) => None,
         }
     }
@@ -202,9 +215,9 @@ impl Store {
         validate_agent_profile_id(agent_profile_id)?;
         Ok(match self {
             Store::Keychain => Some(format!("{KEYCHAIN_ACCOUNT}:agent:{agent_profile_id}")),
-            Store::KeychainProfile(profile) => {
-                Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:agent:{agent_profile_id}"))
-            }
+            Store::KeychainProfile(profile) => Some(format!(
+                "{KEYCHAIN_ACCOUNT}:{profile}:agent:{agent_profile_id}"
+            )),
             Store::File(_) => None,
         })
     }
@@ -269,9 +282,9 @@ impl Store {
         validate_secret_slot_id(endpoint_id, "Webhook 端点")?;
         Ok(match self {
             Store::Keychain => Some(format!("{KEYCHAIN_ACCOUNT}:webhook:{endpoint_id}")),
-            Store::KeychainProfile(profile) => {
-                Some(format!("{KEYCHAIN_ACCOUNT}:{profile}:webhook:{endpoint_id}"))
-            }
+            Store::KeychainProfile(profile) => Some(format!(
+                "{KEYCHAIN_ACCOUNT}:{profile}:webhook:{endpoint_id}"
+            )),
             Store::File(_) => None,
         })
     }
@@ -430,17 +443,26 @@ impl Store {
                 Ok(secret) => Ok((!secret.trim().is_empty()).then_some(secret)),
                 Err(keyring::Error::NoEntry) => {
                     let map = read_json_map_if_exists(&fallback_file)?;
-                    Ok(map.get(agent_profile_id).cloned().filter(|s| !s.trim().is_empty()))
+                    Ok(map
+                        .get(agent_profile_id)
+                        .cloned()
+                        .filter(|s| !s.trim().is_empty()))
                 }
                 Err(e) if should_fallback_to_file(&e) => {
                     let map = read_json_map_if_exists(&fallback_file)?;
-                    Ok(map.get(agent_profile_id).cloned().filter(|s| !s.trim().is_empty()))
+                    Ok(map
+                        .get(agent_profile_id)
+                        .cloned()
+                        .filter(|s| !s.trim().is_empty()))
                 }
                 Err(e) => Err(e.into()),
             },
             None => {
                 let map = read_json_map_if_exists(&fallback_file)?;
-                Ok(map.get(agent_profile_id).cloned().filter(|s| !s.trim().is_empty()))
+                Ok(map
+                    .get(agent_profile_id)
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty()))
             }
         }
     }
@@ -552,7 +574,9 @@ impl Store {
         };
         match self {
             Store::Keychain => Ok(base.join("credentials.json")),
-            Store::KeychainProfile(profile) => Ok(base.join("profiles").join(profile).join("credentials.json")),
+            Store::KeychainProfile(profile) => {
+                Ok(base.join("profiles").join(profile).join("credentials.json"))
+            }
             Store::File(path) => Ok(path.clone()),
         }
     }
@@ -656,7 +680,8 @@ impl Store {
             Store::Keychain | Store::KeychainProfile(_) => {
                 if let Err(err) = self.try_save_per_service(backend, &creds) {
                     if should_fallback_to_file(&err) {
-                        let fallback_path = self.resolve_fallback_credentials_file(base_override)?;
+                        let fallback_path =
+                            self.resolve_fallback_credentials_file(base_override)?;
                         write_private_atomic(&fallback_path, &serde_json::to_string(&creds)?)?;
                     } else {
                         return Err(err.into());
@@ -723,7 +748,9 @@ fn validate_secret_slot_id(id: &str, kind_label: &str) -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
     if !valid || id == "." || id == ".." {
-        return Err(crate::Error::Other(format!("非法的 {kind_label} 标识：{id}")));
+        return Err(crate::Error::Other(format!(
+            "非法的 {kind_label} 标识：{id}"
+        )));
     }
     Ok(())
 }
@@ -827,9 +854,9 @@ mod tests {
     impl KeyringBackend for MockKeyring {
         fn get_password(&self, account: &str) -> std::result::Result<String, keyring::Error> {
             if self.unavailable {
-                return Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other(
-                    "org.freedesktop.secrets unavailable",
-                ))));
+                return Err(keyring::Error::NoStorageAccess(Box::new(
+                    std::io::Error::other("org.freedesktop.secrets unavailable"),
+                )));
             }
             self.entries
                 .lock()
@@ -839,26 +866,33 @@ mod tests {
                 .ok_or(keyring::Error::NoEntry)
         }
 
-        fn set_password(&self, account: &str, password: &str) -> std::result::Result<(), keyring::Error> {
+        fn set_password(
+            &self,
+            account: &str,
+            password: &str,
+        ) -> std::result::Result<(), keyring::Error> {
             if self.unavailable {
-                return Err(keyring::Error::PlatformFailure(Box::new(std::io::Error::other(
-                    "no dbus session",
-                ))));
+                return Err(keyring::Error::PlatformFailure(Box::new(
+                    std::io::Error::other("no dbus session"),
+                )));
             }
             if let Some(limit) = self.max_len
                 && password.len() > limit
             {
                 return Err(keyring::Error::TooLong("password".into(), limit as u32));
             }
-            self.entries.lock().unwrap().insert(account.to_string(), password.to_string());
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(account.to_string(), password.to_string());
             Ok(())
         }
 
         fn delete_credential(&self, account: &str) -> std::result::Result<(), keyring::Error> {
             if self.unavailable {
-                return Err(keyring::Error::NoStorageAccess(Box::new(std::io::Error::other(
-                    "org.freedesktop.secrets unavailable",
-                ))));
+                return Err(keyring::Error::NoStorageAccess(Box::new(
+                    std::io::Error::other("org.freedesktop.secrets unavailable"),
+                )));
             }
             self.entries
                 .lock()
@@ -918,17 +952,37 @@ mod tests {
         let alpha_store = Store::keychain_for_config_dir(&base.join("profiles").join("alpha"));
         let beta_store = Store::keychain_for_config_dir(&base.join("profiles").join("beta"));
 
-        assert_eq!(default_store.keychain_account().as_deref(), Some("credentials"));
-        assert_eq!(default_store.keychain_service_account(Service::Jira).as_deref(), Some("credentials:jira"));
         assert_eq!(
-            default_store.keychain_service_account(Service::Confluence).as_deref(),
+            default_store.keychain_account().as_deref(),
+            Some("credentials")
+        );
+        assert_eq!(
+            default_store
+                .keychain_service_account(Service::Jira)
+                .as_deref(),
+            Some("credentials:jira")
+        );
+        assert_eq!(
+            default_store
+                .keychain_service_account(Service::Confluence)
+                .as_deref(),
             Some("credentials:confluence")
         );
-        assert_eq!(default_store.keychain_service_account(Service::Gitlab).as_deref(), Some("credentials:gitlab"));
-
-        assert_eq!(alpha_store.keychain_account().as_deref(), Some("credentials:alpha"));
         assert_eq!(
-            alpha_store.keychain_service_account(Service::Jira).as_deref(),
+            default_store
+                .keychain_service_account(Service::Gitlab)
+                .as_deref(),
+            Some("credentials:gitlab")
+        );
+
+        assert_eq!(
+            alpha_store.keychain_account().as_deref(),
+            Some("credentials:alpha")
+        );
+        assert_eq!(
+            alpha_store
+                .keychain_service_account(Service::Jira)
+                .as_deref(),
             Some("credentials:alpha:jira")
         );
         assert_ne!(
@@ -941,13 +995,22 @@ mod tests {
     fn splits_keychain_by_service_keeps_sessions_on_disk_and_migrates_legacy() {
         let dir = temp_test_dir("keychain-split");
         // 模拟 Windows 2560B 单条容量上限
-        let keyring = MockKeyring { max_len: Some(2560), ..Default::default() };
+        let keyring = MockKeyring {
+            max_len: Some(2560),
+            ..Default::default()
+        };
         let store = Store::Keychain;
 
         // 1. 预置旧版单一 `credentials` 条目，验证首次 load 平滑迁移
         let mut legacy = HashMap::new();
-        legacy.insert(key(Service::Jira, Secret::Token), "legacy-jira-pat".to_string());
-        legacy.insert(key(Service::Gitlab, Secret::Token), "legacy-gl-pat".to_string());
+        legacy.insert(
+            key(Service::Jira, Secret::Token),
+            "legacy-jira-pat".to_string(),
+        );
+        legacy.insert(
+            key(Service::Gitlab, Secret::Token),
+            "legacy-gl-pat".to_string(),
+        );
         keyring
             .set_password("credentials", &serde_json::to_string(&legacy).unwrap())
             .unwrap();
@@ -958,7 +1021,10 @@ mod tests {
         // 2. 写入全套凭据 + 6KB SSO Cookie，验证不会触发 Windows 2560B 超限
         let mut next = migrated;
         next.insert(key(Service::Confluence, Secret::Token), "wiki-pat".into());
-        next.insert(key(Service::Jira, Secret::Session), "JSESSIONID=".to_string() + &"a".repeat(6000));
+        next.insert(
+            key(Service::Jira, Secret::Session),
+            "JSESSIONID=".to_string() + &"a".repeat(6000),
+        );
         next.insert(
             key(Service::Confluence, Secret::Session),
             "SAML=".to_string() + &"b".repeat(6000),
@@ -972,13 +1038,18 @@ mod tests {
             assert!(raw.contains_key("credentials:gitlab"));
             // 旧版合并条目已被清理，且钥匙串中不含大体积 session_cookie
             assert!(!raw.contains_key("credentials"));
-            assert!(raw.values().all(|v| !v.contains("JSESSIONID=") && v.len() < 512));
+            assert!(
+                raw.values()
+                    .all(|v| !v.contains("JSESSIONID=") && v.len() < 512)
+            );
         }
         assert!(dir.join("web-sessions.json").is_file());
         assert_eq!(store.load_with(&keyring, Some(&dir)).unwrap(), next);
 
         // 3. 清空全部凭据后再次读取不应从旧版条目复活
-        store.save_with(&HashMap::new(), &keyring, Some(&dir)).unwrap();
+        store
+            .save_with(&HashMap::new(), &keyring, Some(&dir))
+            .unwrap();
         assert!(store.load_with(&keyring, Some(&dir)).unwrap().is_empty());
         assert!(!dir.join("web-sessions.json").exists());
 
@@ -988,15 +1059,26 @@ mod tests {
     #[test]
     fn falls_back_to_private_file_when_headless_keyring_unavailable() {
         let dir = temp_test_dir("headless");
-        let keyring = MockKeyring { unavailable: true, ..Default::default() };
+        let keyring = MockKeyring {
+            unavailable: true,
+            ..Default::default()
+        };
         let store = Store::KeychainProfile("ci".into());
 
         let mut secrets = HashMap::new();
         secrets.insert(key(Service::Gitlab, Secret::Token), "glpat-headless".into());
-        secrets.insert(key(Service::Gitlab, Secret::Session), "_gitlab_session=xyz".into());
+        secrets.insert(
+            key(Service::Gitlab, Secret::Session),
+            "_gitlab_session=xyz".into(),
+        );
 
         store.save_with(&secrets, &keyring, Some(&dir)).unwrap();
-        assert!(dir.join("profiles").join("ci").join("credentials.json").is_file());
+        assert!(
+            dir.join("profiles")
+                .join("ci")
+                .join("credentials.json")
+                .is_file()
+        );
         assert!(dir.join("web-sessions-ci.json").is_file());
 
         // 同一进程继续通过 KeychainProfile 读取可平滑回退
@@ -1017,7 +1099,9 @@ mod tests {
 
         let mut connector_secrets = HashMap::new();
         connector_secrets.insert(key(Service::Jira, Secret::Token), "jira-pat".into());
-        store.save_with(&connector_secrets, &keyring, Some(&dir)).unwrap();
+        store
+            .save_with(&connector_secrets, &keyring, Some(&dir))
+            .unwrap();
 
         store
             .set_agent_secret_with(&keyring, Some(&dir), "codex-main", "sk-openai-123")
@@ -1031,11 +1115,20 @@ mod tests {
         );
         {
             let raw = keyring.entries.lock().unwrap();
-            assert_eq!(raw.get("credentials:agent:codex-main").map(String::as_str), Some("sk-openai-123"));
-            assert!(!raw.get("credentials:jira").unwrap().contains("sk-openai-123"));
+            assert_eq!(
+                raw.get("credentials:agent:codex-main").map(String::as_str),
+                Some("sk-openai-123")
+            );
+            assert!(
+                !raw.get("credentials:jira")
+                    .unwrap()
+                    .contains("sk-openai-123")
+            );
         }
         // 清空连接器凭据绝不影响 Agent BYOK 凭据
-        store.save_with(&HashMap::new(), &keyring, Some(&dir)).unwrap();
+        store
+            .save_with(&HashMap::new(), &keyring, Some(&dir))
+            .unwrap();
         assert_eq!(
             store
                 .get_agent_secret_with(&keyring, Some(&dir), "codex-main")
@@ -1055,10 +1148,18 @@ mod tests {
 
         // 文件存储模式下使用独立 0600 agent-credentials.json
         let file_store = Store::File(dir.join("dev-credentials.json"));
-        file_store.set_agent_secret("claude-rev", "sk-ant-999").unwrap();
+        file_store
+            .set_agent_secret("claude-rev", "sk-ant-999")
+            .unwrap();
         assert!(dir.join("agent-credentials.json").is_file());
         assert!(!dir.join("dev-credentials.json").exists());
-        assert_eq!(file_store.get_agent_secret("claude-rev").unwrap().as_deref(), Some("sk-ant-999"));
+        assert_eq!(
+            file_store
+                .get_agent_secret("claude-rev")
+                .unwrap()
+                .as_deref(),
+            Some("sk-ant-999")
+        );
         assert!(file_store.set_agent_secret("../escape", "bad").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1092,7 +1193,9 @@ mod tests {
 
         // 文件回退模式写入独立 0600 webhook-credentials.json
         let file_store = Store::File(dir.join("dev-credentials.json"));
-        file_store.set_webhook_secrets("ep-file", &wh_secrets).unwrap();
+        file_store
+            .set_webhook_secrets("ep-file", &wh_secrets)
+            .unwrap();
         let cred_file = dir.join("webhook-credentials.json");
         assert!(cred_file.is_file());
         #[cfg(unix)]
@@ -1101,11 +1204,23 @@ mod tests {
             let mode = std::fs::metadata(&cred_file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        assert_eq!(file_store.get_webhook_secrets("ep-file").unwrap(), wh_secrets);
+        assert_eq!(
+            file_store.get_webhook_secrets("ep-file").unwrap(),
+            wh_secrets
+        );
         file_store.delete_webhook_secrets("ep-file").unwrap();
-        assert!(file_store.get_webhook_secrets("ep-file").unwrap().is_empty());
+        assert!(
+            file_store
+                .get_webhook_secrets("ep-file")
+                .unwrap()
+                .is_empty()
+        );
         assert!(!cred_file.exists());
-        assert!(file_store.set_webhook_secrets("../bad", &wh_secrets).is_err());
+        assert!(
+            file_store
+                .set_webhook_secrets("../bad", &wh_secrets)
+                .is_err()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

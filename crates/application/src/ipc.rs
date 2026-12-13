@@ -40,7 +40,9 @@ pub struct IpcEndpointMeta {
 
 /// 计算可执行文件指纹，无法读取元数据时返回空串。
 pub fn exe_stamp_of(path: &Path) -> String {
-    let Ok(md) = std::fs::metadata(path) else { return String::new() };
+    let Ok(md) = std::fs::metadata(path) else {
+        return String::new();
+    };
     let mtime = md
         .modified()
         .ok()
@@ -52,7 +54,9 @@ pub fn exe_stamp_of(path: &Path) -> String {
 }
 
 fn current_exe_stamp() -> String {
-    std::env::current_exe().map(|p| exe_stamp_of(&p)).unwrap_or_default()
+    std::env::current_exe()
+        .map(|p| exe_stamp_of(&p))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -292,7 +296,12 @@ async fn read_bounded_ipc_line<R: tokio::io::AsyncBufRead + Unpin>(
     }
 }
 
-async fn handle_connection<R, W>(reader: R, mut writer: W, ctx: Arc<AppContext>, expected_token: String) -> Result<()>
+async fn handle_connection<R, W>(
+    reader: R,
+    mut writer: W,
+    ctx: Arc<AppContext>,
+    expected_token: String,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -314,7 +323,8 @@ where
     let mut lines = BufReader::new(reader);
     let mut line_buf = Vec::new();
     loop {
-        let Some(over) = read_bounded_ipc_line(&mut lines, &mut line_buf, max_line_bytes).await? else {
+        let Some(over) = read_bounded_ipc_line(&mut lines, &mut line_buf, max_line_bytes).await?
+        else {
             return Ok(());
         };
         if over {
@@ -496,7 +506,10 @@ async fn send_wire<W: AsyncWrite + Unpin>(writer: &mut W, resp: &WireResponse) -
 }
 
 #[cfg(feature = "intelligence")]
-async fn send_ndjson_item<W: AsyncWrite + Unpin, T: Serialize>(writer: &mut W, item: &T) -> Result<()> {
+async fn send_ndjson_item<W: AsyncWrite + Unpin, T: Serialize>(
+    writer: &mut W,
+    item: &T,
+) -> Result<()> {
     let mut bytes = serde_json::to_vec(item)?;
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;
@@ -566,8 +579,11 @@ pub async fn try_call_endpoint_detailed(
 
     #[cfg(unix)]
     if meta.transport == "unix" {
-        let Ok(Ok(stream)) =
-            tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::UnixStream::connect(&meta.address)).await
+        let Ok(Ok(stream)) = tokio::time::timeout(
+            IPC_CONNECT_TIMEOUT,
+            tokio::net::UnixStream::connect(&meta.address),
+        )
+        .await
         else {
             return IpcCallOutcome::Unavailable;
         };
@@ -575,8 +591,11 @@ pub async fn try_call_endpoint_detailed(
         return exchange_once(r, w, &payload, read_timeout).await;
     }
 
-    let Ok(Ok(stream)) =
-        tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&meta.address)).await
+    let Ok(Ok(stream)) = tokio::time::timeout(
+        IPC_CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect(&meta.address),
+    )
+    .await
     else {
         return IpcCallOutcome::Unavailable;
     };
@@ -675,7 +694,10 @@ pub async fn probe_daemon_ipc(paths: &AppPaths) -> Option<IpcEndpointMeta> {
     match try_call_daemon_ipc_detailed(paths, &CallerInfo::cli(true), "ping", &json!({})).await {
         IpcCallOutcome::Completed(Ok(val)) => {
             let live_pid = val.get("pid").and_then(Value::as_u64).map(|p| p as u32)?;
-            Some(IpcEndpointMeta { pid: live_pid, ..meta })
+            Some(IpcEndpointMeta {
+                pid: live_pid,
+                ..meta
+            })
         }
         _ => None,
     }
@@ -694,8 +716,8 @@ pub async fn subscribe_endpoint_events<F>(
 where
     F: FnMut(seevon_domain::TaskEventEnvelope) -> bool,
 {
-    let meta_bytes = std::fs::read(endpoint_file)
-        .map_err(|_| Error::Other("本地流式 IPC 端点未在线".into()))?;
+    let meta_bytes =
+        std::fs::read(endpoint_file).map_err(|_| Error::Other("本地流式 IPC 端点未在线".into()))?;
     let meta: IpcEndpointMeta = serde_json::from_slice(&meta_bytes)?;
     let wire_req = WireRequest {
         token: meta.token,
@@ -711,16 +733,22 @@ where
 
     #[cfg(unix)]
     if meta.transport == "unix" {
-        let stream = tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::UnixStream::connect(&meta.address))
-            .await
-            .map_err(|_| Error::Other("连接本地 IPC 超时".into()))??;
+        let stream = tokio::time::timeout(
+            IPC_CONNECT_TIMEOUT,
+            tokio::net::UnixStream::connect(&meta.address),
+        )
+        .await
+        .map_err(|_| Error::Other("连接本地 IPC 超时".into()))??;
         let (r, w) = stream.into_split();
         return consume_event_stream(r, w, &payload, after_seq, &mut stop_rx, &mut on_event).await;
     }
 
-    let stream = tokio::time::timeout(IPC_CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&meta.address))
-        .await
-        .map_err(|_| Error::Other("连接本地 IPC 超时".into()))??;
+    let stream = tokio::time::timeout(
+        IPC_CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect(&meta.address),
+    )
+    .await
+    .map_err(|_| Error::Other("连接本地 IPC 超时".into()))??;
     let (r, w) = stream.into_split();
     consume_event_stream(r, w, &payload, after_seq, &mut stop_rx, &mut on_event).await
 }
@@ -843,7 +871,8 @@ impl DiskFingerprint {
         if let Ok(sess) = Store::default_for(&paths.config_dir).session_file() {
             watch.push(sess);
         }
-        if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty()) {
+        if let Some(custom) = std::env::var_os("SEEVON_CREDENTIALS_FILE").filter(|v| !v.is_empty())
+        {
             let p = PathBuf::from(custom);
             watch.push(p.with_extension("sessions.json"));
             watch.push(p);
@@ -951,15 +980,17 @@ impl HybridBackend {
         params: Value,
     ) -> Result<(Value, &'static str)> {
         match self.mode {
-            ExecutionMode::IpcOnly => match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
-                IpcCallOutcome::Completed(res) => res.map(|v| (v, "desktop-ipc")),
-                IpcCallOutcome::DisconnectedAfterSend => Err(Error::Other(
-                    "桌面端 IPC 在请求已发出后断开连接，操作结果待核对，未自动重试".into(),
-                )),
-                IpcCallOutcome::Unavailable => Err(Error::Other(
-                    "Seevon 桌面端当前未运行，无法使用 --ipc-only 模式".into(),
-                )),
-            },
+            ExecutionMode::IpcOnly => {
+                match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
+                    IpcCallOutcome::Completed(res) => res.map(|v| (v, "desktop-ipc")),
+                    IpcCallOutcome::DisconnectedAfterSend => Err(Error::Other(
+                        "桌面端 IPC 在请求已发出后断开连接，操作结果待核对，未自动重试".into(),
+                    )),
+                    IpcCallOutcome::Unavailable => Err(Error::Other(
+                        "Seevon 桌面端当前未运行，无法使用 --ipc-only 模式".into(),
+                    )),
+                }
+            }
             ExecutionMode::Standalone => {
                 let ctx = self.ensure_standalone().await?;
                 let val = rpc::dispatch(&ctx, caller, method, params).await?;
@@ -974,7 +1005,9 @@ impl HybridBackend {
                 }
                 match try_call_ipc_detailed(&self.paths, caller, method, &params).await {
                     IpcCallOutcome::Completed(res) => return res.map(|v| (v, "desktop-ipc")),
-                    IpcCallOutcome::DisconnectedAfterSend if !rpc::is_read_only_request(method, &params) => {
+                    IpcCallOutcome::DisconnectedAfterSend
+                        if !rpc::is_read_only_request(method, &params) =>
+                    {
                         return Err(Error::Other(
                             "桌面端在处理请求期间退出或中断响应，写操作可能已生效；为避免重复提交未自动重放，请先核对当前状态".into(),
                         ));
@@ -989,7 +1022,9 @@ impl HybridBackend {
     }
 
     pub async fn call(&self, caller: &CallerInfo, method: &str, params: Value) -> Result<Value> {
-        self.call_with_route(caller, method, params).await.map(|(v, _)| v)
+        self.call_with_route(caller, method, params)
+            .await
+            .map(|(v, _)| v)
     }
 
     /// 供网关侧（如 `crates/mcp`）在拦截越权写工具时通过当前后端落盘一条 `allowed = false` 的拒绝审计记录。
@@ -1012,7 +1047,10 @@ impl HybridBackend {
             "detail": detail,
             "error": error,
         });
-        if self.call(caller, "audit_record_denied", params).await.is_err()
+        if self
+            .call(caller, "audit_record_denied", params)
+            .await
+            .is_err()
             && self.mode != ExecutionMode::IpcOnly
             && let Ok(ctx) = self.ensure_standalone().await
         {
@@ -1079,7 +1117,14 @@ mod tests {
             .unwrap();
         assert_eq!(route, "desktop-ipc");
         assert_eq!(todo["title"], "通过 IPC 创建的待办");
-        assert!(events.0.lock().unwrap().iter().any(|e| e == "workspace-synced"));
+        assert!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e == "workspace-synced")
+        );
 
         // 2. 模拟桌面端退出：不重启客户端，下一次调用无缝回退到 standalone 直连 SQLite WAL
         drop(server);
@@ -1111,7 +1156,11 @@ mod tests {
             started_at: 1,
             exe_stamp: String::new(),
         };
-        std::fs::write(paths.ipc_endpoint_file(), serde_json::to_vec(&meta).unwrap()).unwrap();
+        std::fs::write(
+            paths.ipc_endpoint_file(),
+            serde_json::to_vec(&meta).unwrap(),
+        )
+        .unwrap();
 
         let accept_once = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -1131,7 +1180,10 @@ mod tests {
             )
             .await;
         accept_once.await.unwrap();
-        assert!(res.is_err(), "已发送但丢失回执的写请求不得在独立模式自动重放");
+        assert!(
+            res.is_err(),
+            "已发送但丢失回执的写请求不得在独立模式自动重放"
+        );
 
         // 确认 standalone 本地库中没有因为自动重放产生记录
         let todos = backend.call(&caller, "ws_todos", json!({})).await.unwrap();
@@ -1195,7 +1247,10 @@ mod tests {
         let backend = HybridBackend::new(paths.clone(), ExecutionMode::Standalone);
         let caller = CallerInfo::cli(false);
 
-        let initial = backend.call(&caller, "get_settings", json!({})).await.unwrap();
+        let initial = backend
+            .call(&caller, "get_settings", json!({}))
+            .await
+            .unwrap();
         assert_eq!(initial["proxy"], "");
 
         // 模拟外部进程直接修改磁盘 config.json 与凭据文件，不重启长驻 backend（如 seevon mcp serve）
@@ -1213,7 +1268,10 @@ mod tests {
         );
         store.save(&secrets).unwrap();
 
-        let refreshed = backend.call(&caller, "get_settings", json!({})).await.unwrap();
+        let refreshed = backend
+            .call(&caller, "get_settings", json!({}))
+            .await
+            .unwrap();
         assert_eq!(refreshed["proxy"], "http://127.0.0.1:8899");
         let jira_svc = refreshed["services"]
             .as_array()
@@ -1251,7 +1309,11 @@ mod tests {
             started_at: 1,
             exe_stamp: String::new(),
         };
-        std::fs::write(paths.ipc_endpoint_file(), serde_json::to_vec(&stale_meta).unwrap()).unwrap();
+        std::fs::write(
+            paths.ipc_endpoint_file(),
+            serde_json::to_vec(&stale_meta).unwrap(),
+        )
+        .unwrap();
         assert!(!probe_ipc_alive(&paths).await);
 
         // 2. 正常启动 IPC Server 后，probe_ipc_alive 返回 true；同时验证网关拒绝审计落盘

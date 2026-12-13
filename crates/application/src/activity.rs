@@ -97,7 +97,7 @@ pub fn get_activity(ctx: &AppContext) -> ActivityFeed {
 }
 
 pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
-    let _guard = ctx.activity_lock.lock().await;
+    let _poll = ctx.activity_poll_lock.lock().await;
     // 在发起网络请求前固定 Jira 与 Wiki 各自的缓存身份分区
     let jira_scope = ctx.cache_scope(Service::Jira);
     let wiki_scope = ctx.cache_scope(Service::Confluence);
@@ -109,7 +109,10 @@ pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
         .get(&ctx.cache, WIKI_STORE_KEY)
         .unwrap_or_default();
     // 兼容旧版：若新 Wiki 分区尚未初始化但 Jira 分区里残留了历史 wiki 事件与游标，平滑拆分迁移一次
-    if wiki_store.last_check.is_none() && wiki_store.events.is_empty() && jira_store.wiki_last_check.is_some() {
+    if wiki_store.last_check.is_none()
+        && wiki_store.events.is_empty()
+        && jira_store.wiki_last_check.is_some()
+    {
         wiki_store.last_check = jira_store.wiki_last_check.take();
     }
     jira_store.events.retain(|e| e.system != "wiki");
@@ -119,15 +122,44 @@ pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
     let mut errors: Vec<String> = Vec::new();
     let mut succeeded = 0;
 
-    if jira_scope.is_active() && ctx.jira().is_ok() {
-        match jira_events(ctx, jira_store.last_check.as_deref(), now).await {
+    let (jira_result, wiki_result) = tokio::join!(
+        async {
+            if jira_scope.is_active() && ctx.jira().is_ok() {
+                Some(jira_events(ctx, jira_store.last_check.as_deref(), now).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if wiki_scope.is_active()
+                && ctx.confluence().is_ok()
+                && ctx.config().wiki_tools.activity
+            {
+                Some(wiki_events(ctx, wiki_store.last_check.as_deref(), now).await)
+            } else {
+                None
+            }
+        }
+    );
+    let _guard = ctx.activity_lock.lock().await;
+    if let Some(result) = jira_result
+        && jira_scope == ctx.cache_scope(Service::Jira)
+    {
+        // 网络等待期间可能已标记已读，合并到最新缓存。
+        jira_store = jira_scope
+            .get(&ctx.cache, JIRA_STORE_KEY)
+            .unwrap_or(jira_store);
+        jira_store.events.retain(|event| event.system != "wiki");
+        match result {
             Ok(found) => {
                 let added: Vec<ActivityEvent> = found
                     .into_iter()
                     .filter(|e| !jira_store.events.iter().any(|x| x.id == e.id))
                     .collect();
                 jira_store.events.extend(added.iter().cloned());
-                jira_store.events.sort_by_key(|e| std::cmp::Reverse(time_of(e)));
+                jira_store
+                    .events
+                    .sort_by_key(|e| std::cmp::Reverse(time_of(e)));
                 jira_store.events.truncate(KEEP);
                 jira_store.last_check = Some(now.to_rfc3339());
                 jira_scope.put(&ctx.cache, JIRA_STORE_KEY, &jira_store);
@@ -137,15 +169,22 @@ pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
             Err(e) => errors.push(format!("Jira：{e}")),
         }
     }
-    if wiki_scope.is_active() && ctx.confluence().is_ok() && ctx.config().wiki_tools.activity {
-        match wiki_events(ctx, wiki_store.last_check.as_deref(), now).await {
+    if let Some(result) = wiki_result
+        && wiki_scope == ctx.cache_scope(Service::Confluence)
+    {
+        wiki_store = wiki_scope
+            .get(&ctx.cache, WIKI_STORE_KEY)
+            .unwrap_or(wiki_store);
+        match result {
             Ok(found) => {
                 let added: Vec<ActivityEvent> = found
                     .into_iter()
                     .filter(|e| !wiki_store.events.iter().any(|x| x.id == e.id))
                     .collect();
                 wiki_store.events.extend(added.iter().cloned());
-                wiki_store.events.sort_by_key(|e| std::cmp::Reverse(time_of(e)));
+                wiki_store
+                    .events
+                    .sort_by_key(|e| std::cmp::Reverse(time_of(e)));
                 wiki_store.events.truncate(KEEP);
                 wiki_store.last_check = Some(now.to_rfc3339());
                 wiki_scope.put(&ctx.cache, WIKI_STORE_KEY, &wiki_store);
@@ -172,7 +211,10 @@ pub async fn poll_activity(ctx: &AppContext) -> Result<ActivityPoll> {
     })
 }
 
-pub async fn mark_activity_read(ctx: &AppContext, ids: Option<Vec<String>>) -> Result<ActivityFeed> {
+pub async fn mark_activity_read(
+    ctx: &AppContext,
+    ids: Option<Vec<String>>,
+) -> Result<ActivityFeed> {
     let _guard = ctx.activity_lock.lock().await;
     let jira_scope = ctx.cache_scope(Service::Jira);
     let wiki_scope = ctx.cache_scope(Service::Confluence);
@@ -221,7 +263,10 @@ async fn jira_events(
 ) -> Result<Vec<ActivityEvent>> {
     let me = ctx.jira_username().await?;
     let (cutoff, first) = cutoff(last, now);
-    let since = cutoff.with_timezone(&Local).format("%Y/%m/%d %H:%M").to_string();
+    let since = cutoff
+        .with_timezone(&Local)
+        .format("%Y/%m/%d %H:%M")
+        .to_string();
     let mut found = ctx.jira()?.activity(&me, &since, cutoff).await?;
     if first {
         found.iter_mut().for_each(|e| e.read = true);
@@ -261,12 +306,20 @@ async fn wiki_events(
         found.push(ActivityEvent {
             id: format!("wiki:n:{}", n.id),
             issue_key: n.page_id.clone().unwrap_or_default(),
-            issue_summary: if n.page_title.is_empty() { n.title.clone() } else { n.page_title.clone() },
+            issue_summary: if n.page_title.is_empty() {
+                n.title.clone()
+            } else {
+                n.page_title.clone()
+            },
             issue_type_icon: None,
             kind,
             actor: n.actor.clone(),
             at,
-            text: if n.text.is_empty() { n.title.clone() } else { n.text.clone() },
+            text: if n.text.is_empty() {
+                n.title.clone()
+            } else {
+                n.text.clone()
+            },
             read: first,
             system: "wiki".into(),
         });
@@ -301,7 +354,9 @@ async fn wiki_events(
 }
 
 fn parse_time_any(s: &str) -> Option<DateTime<FixedOffset>> {
-    DateTime::parse_from_rfc3339(s).ok().or_else(|| parse_time(s))
+    DateTime::parse_from_rfc3339(s)
+        .ok()
+        .or_else(|| parse_time(s))
 }
 
 #[cfg(test)]

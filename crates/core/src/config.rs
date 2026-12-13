@@ -223,7 +223,10 @@ impl AppConfig {
         }
         for (env_keys, service) in [
             (&["SEEVON_JIRA_URL"][..], Service::Jira),
-            (&["SEEVON_CONFLUENCE_URL", "SEEVON_WIKI_URL"][..], Service::Confluence),
+            (
+                &["SEEVON_CONFLUENCE_URL", "SEEVON_WIKI_URL"][..],
+                Service::Confluence,
+            ),
             (&["SEEVON_GITLAB_URL"][..], Service::Gitlab),
         ] {
             if let Some(raw) = env_keys
@@ -298,8 +301,20 @@ pub fn parse_page_id(input: &str) -> Option<String> {
 }
 
 const UI_PATH_SEGMENTS: &[&str] = &[
-    "secure", "browse", "projects", "issues", "login.jsp", "pages", "display", "spaces",
-    "login.action", "index.action", "dashboard", "users", "-", "explore",
+    "secure",
+    "browse",
+    "projects",
+    "issues",
+    "login.jsp",
+    "pages",
+    "display",
+    "spaces",
+    "login.action",
+    "index.action",
+    "dashboard",
+    "users",
+    "-",
+    "explore",
 ];
 
 pub fn normalize_base_url(input: &str) -> Result<String> {
@@ -340,26 +355,46 @@ mod tests {
     #[test]
     fn strips_ui_pages_and_trailing_slash() {
         let cases = [
-            ("https://jira.example.com/secure/Dashboard.jspa", "https://jira.example.com"),
+            (
+                "https://jira.example.com/secure/Dashboard.jspa",
+                "https://jira.example.com",
+            ),
             ("https://wiki.example.com/", "https://wiki.example.com"),
-            ("https://wiki.example.com/pages/viewpage.action?pageId=1#x", "https://wiki.example.com"),
+            (
+                "https://wiki.example.com/pages/viewpage.action?pageId=1#x",
+                "https://wiki.example.com",
+            ),
             ("git.example.com", "https://git.example.com"),
-            ("https://git.example.com/users/sign_in", "https://git.example.com"),
-            ("https://host:8443/jira/browse/ABC-1", "https://host:8443/jira"),
+            (
+                "https://git.example.com/users/sign_in",
+                "https://git.example.com",
+            ),
+            (
+                "https://host:8443/jira/browse/ABC-1",
+                "https://host:8443/jira",
+            ),
             ("", ""),
         ];
         for (input, expected) in cases {
-            assert_eq!(normalize_base_url(input).unwrap(), expected, "input: {input}");
+            assert_eq!(
+                normalize_base_url(input).unwrap(),
+                expected,
+                "input: {input}"
+            );
         }
     }
 
     #[test]
     fn parses_page_id() {
         assert_eq!(
-            parse_page_id("https://wiki.x.com/pages/viewpage.action?pageId=123456789#expand-").as_deref(),
+            parse_page_id("https://wiki.x.com/pages/viewpage.action?pageId=123456789#expand-")
+                .as_deref(),
             Some("123456789")
         );
-        assert_eq!(parse_page_id("https://wiki.x.com/pages/123/Title").as_deref(), Some("123"));
+        assert_eq!(
+            parse_page_id("https://wiki.x.com/pages/123/Title").as_deref(),
+            Some("123")
+        );
         assert_eq!(parse_page_id(" 42 ").as_deref(), Some("42"));
         assert_eq!(parse_page_id("https://wiki.x.com/display/ABC/Title"), None);
     }

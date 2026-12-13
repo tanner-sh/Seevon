@@ -17,7 +17,9 @@ use seevon_workspace::DocInput;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::context::{ATTENTION_EVENT, AppContext, JIRA_ISSUE_CHANGED_EVENT, WORKSPACE_SYNCED_EVENT};
+use crate::context::{
+    ATTENTION_EVENT, AppContext, JIRA_ISSUE_CHANGED_EVENT, WORKSPACE_SYNCED_EVENT,
+};
 use crate::policy::{CallerInfo, RiskLevel, enforce_and_audit};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -63,6 +65,46 @@ pub struct LandDeliverablesOutput {
     pub source_todo_completed: Option<String>,
 }
 
+async fn apply_once(
+    ctx: &AppContext,
+    store: &CheckpointStore,
+    task_id: &str,
+    hash: &str,
+    target: &Path,
+    patch: &str,
+) -> Result<()> {
+    let location = std::fs::canonicalize(target)?;
+    let key = format!(
+        "patch:{task_id}:{hash}:{}",
+        sha256_hex(location.as_os_str().as_encoded_bytes())
+    );
+    let lookup = key.clone();
+    let state = ctx.run_ws(move |ws| ws.get_meta(&lookup)).await?;
+    if state.as_deref() == Some("done") {
+        return Ok(());
+    }
+    // 文件系统错误和 git 预检失败都发生在持久化认领之前。
+    let prepared = store.prepare_patch(&location, patch).await?;
+    if state.is_some() {
+        // 仅当反向预检通过且正向预检失败时补记已落地的回执，不重放未知写入。
+        if prepared.already_applied().await? {
+            return ctx.run_ws(move |ws| ws.set_meta(&key, "done")).await;
+        }
+        return Err(Error::Conflict(
+            "补丁正在应用或上次操作未确认，请先核对目标仓库".into(),
+        ));
+    }
+    let checked = prepared.check().await?;
+    let action = key.clone();
+    if !ctx.run_ws(move |ws| ws.claim_action(&action)).await? {
+        return Err(Error::Conflict(
+            "补丁已由其他执行实例认领，请刷新交付状态".into(),
+        ));
+    }
+    checked.apply().await?;
+    ctx.run_ws(move |ws| ws.set_meta(&key, "done")).await
+}
+
 /// 校验独立验收新鲜度并幂等落地所选交付物。
 pub async fn land_deliverables(
     ctx: &AppContext,
@@ -71,6 +113,18 @@ pub async fn land_deliverables(
     ws: &PreparedWorkspace,
     input: LandDeliverablesInput,
 ) -> Result<LandDeliverablesOutput> {
+    // 串行化同一任务的跨进程交付，包含远程 MR 检查与最终回执落库。
+    let lock_dir = ctx.paths.artifacts_dir();
+    std::fs::create_dir_all(&lock_dir)?;
+    let delivery_lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_dir.join(format!(".{}.lock", sha256_hex(task_id.as_bytes()))))?;
+    delivery_lock
+        .try_lock()
+        .map_err(|_| Error::Conflict("该任务正在交付，请等待当前操作完成".into()))?;
     let tid = task_id.to_string();
     let agg = ctx
         .run_ws(move |w| w.load_task_aggregate(&tid))
@@ -130,7 +184,11 @@ pub async fn land_deliverables(
             "推送任务分支并幂等创建 GitLab MR",
         )?;
     }
-    if input.publish_wiki_parent_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+    if input
+        .publish_wiki_parent_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
         enforce_and_audit(
             ctx,
             caller,
@@ -143,11 +201,9 @@ pub async fn land_deliverables(
 
     // 3. 若任务尚未处于 DELIVERING / DELIVERED，推进至 DELIVERING（若挂起有 delivery 审批单则自动由当前操作人批准）
     if task.status != TaskStatus::Delivering && task.status != TaskStatus::Delivered {
-        if let Some(pending_deliv) = agg
-            .approvals
-            .iter()
-            .find(|a| a.status == seevon_domain::ApprovalStatus::Pending && a.subject_type == "delivery")
-        {
+        if let Some(pending_deliv) = agg.approvals.iter().find(|a| {
+            a.status == seevon_domain::ApprovalStatus::Pending && a.subject_type == "delivery"
+        }) {
             let aid = pending_deliv.id.clone();
             let sv = pending_deliv.subject_version;
             let actor = caller.actor.clone();
@@ -233,7 +289,15 @@ pub async fn land_deliverables(
                         })
                         .ok_or_else(|| Error::Other("未指定要应用补丁的目标本地仓库目录".into()))?;
                     if target_repo != ws.root_path {
-                        cp_store.apply_patch_to_repo(&target_repo, &patch_text).await?;
+                        apply_once(
+                            ctx,
+                            &cp_store,
+                            task_id,
+                            &verified_hash,
+                            &target_repo,
+                            &patch_text,
+                        )
+                        .await?;
                     }
                     applied_patch_target = Some(target_repo.to_string_lossy().to_string());
                 }
@@ -247,7 +311,9 @@ pub async fn land_deliverables(
                         task_id: task_id.to_string(),
                         kind: ArtifactKind::Patch,
                         title: format!("验证通过代码补丁 ({short_hash})"),
-                        summary: format!("共 {line_count} 行 Diff，已绑定独立验收哈希 {short_hash}"),
+                        summary: format!(
+                            "共 {line_count} 行 Diff，已绑定独立验收哈希 {short_hash}"
+                        ),
                         storage_ref: Some(patch_file.to_string_lossy().to_string()),
                         external_url: None,
                         candidate_hash: Some(verified_hash.clone()),
@@ -359,8 +425,12 @@ pub async fn land_deliverables(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        let (storage, _) =
-                            Box::pin(crate::wiki_ops::clean_or_upload_kb_storage(ctx, &saved_doc.content, None)).await?;
+                        let (storage, _) = Box::pin(crate::wiki_ops::clean_or_upload_kb_storage(
+                            ctx,
+                            &saved_doc.content,
+                            None,
+                        ))
+                        .await?;
                         let published = Box::pin(crate::wiki_ops::ws_publish_to_wiki(
                             ctx,
                             Some(saved_doc.id.clone()),
@@ -445,10 +515,13 @@ pub async fn land_deliverables(
                         if todo.ref_system.as_deref() == Some("jira") {
                             linked_jira_key = todo.ref_key.clone();
                         }
-                        if !todo.done && ctx.config().intelligence.auto_complete_source_todo {
-                            if crate::workspace_ops::set_todo_done(ctx, &todo.id, true).await.is_ok() {
-                                source_todo_completed = Some(todo.id);
-                            }
+                        if !todo.done
+                            && ctx.config().intelligence.auto_complete_source_todo
+                            && crate::workspace_ops::set_todo_done(ctx, &todo.id, true)
+                                .await
+                                .is_ok()
+                        {
+                            source_todo_completed = Some(todo.id);
                         }
                     }
                 }
@@ -475,12 +548,27 @@ pub async fn land_deliverables(
             && let Ok(jira) = ctx.jira()
         {
             let marker = format!("[Seevon:{}]", updated_task.id);
-            let already_commented = jira
-                .issue(&issue_key)
-                .await
-                .map(|iss| iss.comments.iter().any(|c| c.body.contains(&marker)))
-                .unwrap_or(false);
-            if !already_commented {
+            let key = format!(
+                "jira-comment:{}:{issue_key}:{}",
+                updated_task.id,
+                sha256_hex(jira.base_url().as_bytes())
+            );
+            let lookup = key.clone();
+            let state = ctx.run_ws(move |ws| ws.get_meta(&lookup)).await?;
+            let confirmed = state.as_deref() == Some("done")
+                || jira
+                    .issue(&issue_key)
+                    .await?
+                    .comments
+                    .iter()
+                    .any(|c| c.body.contains(&marker));
+            if !confirmed {
+                let claim = key.clone();
+                if !ctx.run_ws(move |ws| ws.claim_action(&claim)).await? {
+                    return Err(Error::Conflict(
+                        "Jira 评论正在提交或回执未知，请先核对远端".into(),
+                    ));
+                }
                 let mut body = format!(
                     "{marker} 自主任务 *{}* 已通过 D-10 独立验收并完成交付（候选哈希 `{short_hash}`）。\n",
                     updated_task.title
@@ -492,13 +580,26 @@ pub async fn land_deliverables(
                         body.push_str(&format!("- {}: {}\n", art.title, art.summary));
                     }
                 }
-                if jira.add_comment(&issue_key, &body, None).await.is_ok() {
-                    ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &issue_key);
-                    jira_comment_synced = Some(issue_key);
+                if let Err(error) = jira.add_comment(&issue_key, &body, None).await {
+                    if matches!(
+                        error,
+                        Error::Http {
+                            status: 400 | 403 | 401 | 422,
+                            ..
+                        } | Error::Unauthorized { .. }
+                            | Error::Forbidden { .. }
+                    ) {
+                        ctx.run_ws(move |ws| ws.release_pending_action(&key))
+                            .await?;
+                    }
+                    return Err(error);
                 }
-            } else {
-                jira_comment_synced = Some(issue_key);
+                ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &issue_key);
             }
+            if state.as_deref() != Some("done") {
+                ctx.run_ws(move |ws| ws.set_meta(&key, "done")).await?;
+            }
+            jira_comment_synced = Some(issue_key);
         }
 
         ctx.emit_empty(ATTENTION_EVENT);
@@ -564,7 +665,15 @@ pub async fn apply_verified_task_patch(
         })
         .ok_or_else(|| Error::Other("未指定要应用补丁的目标本地仓库目录".into()))?;
     if target != ws.root_path {
-        cp_store.apply_patch_to_repo(&target, &patch_text).await?;
+        apply_once(
+            ctx,
+            &cp_store,
+            task_id,
+            &verified_hash,
+            &target,
+            &patch_text,
+        )
+        .await?;
     }
     Ok(target.to_string_lossy().to_string())
 }
@@ -590,7 +699,9 @@ async fn create_idempotent_gitlab_mr(
     input: &LandDeliverablesInput,
 ) -> Result<Artifact> {
     if ws.checkout_mode == CheckoutMode::ScratchWorkspace {
-        return Err(Error::Other("无仓库沙箱任务无法创建 GitLab 合并请求".into()));
+        return Err(Error::Other(
+            "无仓库沙箱任务无法创建 GitLab 合并请求".into(),
+        ));
     }
     let project = input
         .gitlab_project
@@ -599,7 +710,9 @@ async fn create_idempotent_gitlab_mr(
         .or(task.spec.project_id.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::Other("未指定 GitLab 目标项目（project），请在交付选项或任务规格中填写".into()))?
+        .ok_or_else(|| {
+            Error::Other("未指定 GitLab 目标项目（project），请在交付选项或任务规格中填写".into())
+        })?
         .to_string();
 
     let target_branch = input
@@ -749,7 +862,10 @@ async fn commit_and_push_feature_branch(
     {
         let helper_dir = ctx.paths.cache_dir.join("askpass");
         std::fs::create_dir_all(&helper_dir)?;
-        let script_path = helper_dir.join(format!("askpass-{}.sh", &sha256_hex(uuid::Uuid::new_v4().as_bytes())[..12]));
+        let script_path = helper_dir.join(format!(
+            "askpass-{}.sh",
+            &sha256_hex(uuid::Uuid::new_v4().as_bytes())[..12]
+        ));
         let script = "#!/bin/sh\ncase \"$1\" in\n  *Username*|*username*) echo \"oauth2\" ;;\n  *) printf '%s\\n' \"$SEEVON_EPHEMERAL_GIT_PAT\" ;;\nesac\n";
         std::fs::write(&script_path, script)?;
         #[cfg(unix)]
@@ -757,14 +873,22 @@ async fn commit_and_push_feature_branch(
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700))?;
         }
-        env_pairs.push(("GIT_ASKPASS".into(), script_path.to_string_lossy().to_string()));
+        env_pairs.push((
+            "GIT_ASKPASS".into(),
+            script_path.to_string_lossy().to_string(),
+        ));
         env_pairs.push(("SEEVON_EPHEMERAL_GIT_PAT".into(), svc_ctx.token));
         askpass_guard = Some(script_path);
     }
 
     let push_res = run_git_cmd(
         repo_dir,
-        &["push", "-u", "origin", &format!("HEAD:refs/heads/{branch_name}")],
+        &[
+            "push",
+            "-u",
+            "origin",
+            &format!("HEAD:refs/heads/{branch_name}"),
+        ],
         &env_pairs,
     )
     .await;
@@ -802,7 +926,11 @@ pub fn render_validation_markdown(task: &Task, val: &ValidationResult) -> String
         task.id,
         val.candidate_hash,
         val.evidence_hash,
-        if val.is_passed() { "通过 (PASSED)" } else { "未通过 (FAILED)" }
+        if val.is_passed() {
+            "通过 (PASSED)"
+        } else {
+            "未通过 (FAILED)"
+        }
     );
     for check in &val.checks {
         md.push_str(&format!(
@@ -860,9 +988,78 @@ async fn synthesize_workspace_markdown(
 }
 
 fn truncate_summary(s: &str, max_chars: usize) -> String {
-    let single = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    let single = s
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     match single.char_indices().nth(max_chars) {
         Some((idx, _)) => format!("{}…", &single[..idx]),
         None => single,
+    }
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+    use seevon_core::{AppPaths, secrets::Store};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn patch_retry_after_io_failure_and_recovery_after_lost_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(tmp.path().join("home"));
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(crate::context::NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let target = tmp.path().canonicalize().unwrap();
+        let key = format!(
+            "patch:t:h:{}",
+            sha256_hex(target.as_os_str().as_encoded_bytes())
+        );
+        let patch = "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n";
+        let mut broken = paths.clone();
+        broken.cache_dir = target.join("file");
+        std::fs::write(target.join("file"), "old\n").unwrap();
+        assert!(
+            apply_once(
+                &ctx,
+                &CheckpointStore::new(broken),
+                "t",
+                "h",
+                &target,
+                patch
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(ctx.workspace.get_meta(&key).unwrap(), None);
+        let store = CheckpointStore::new(paths);
+        assert!(
+            apply_once(&ctx, &store, "t", "h", &target, "invalid")
+                .await
+                .is_err()
+        );
+        assert_eq!(ctx.workspace.get_meta(&key).unwrap(), None);
+        apply_once(&ctx, &store, "t", "h", &target, patch)
+            .await
+            .unwrap();
+        ctx.workspace.set_meta(&key, "pending").unwrap();
+        apply_once(&ctx, &store, "t", "h", &target, patch)
+            .await
+            .unwrap();
+        assert_eq!(
+            ctx.workspace.get_meta(&key).unwrap().as_deref(),
+            Some("done")
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("file")).unwrap(),
+            "new\n"
+        );
     }
 }

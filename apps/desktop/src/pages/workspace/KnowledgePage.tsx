@@ -21,7 +21,8 @@ import { api, errorMessage, type Doc, type DocSummary, type IssueChoice } from "
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { useContextMenu, type MenuEntry } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
-import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
+import { createSummaryRefresh } from "../../lib/summaryRefresh";
+import { compareSummaries, replaceSummary, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { Picker } from "../jira/fieldForm";
@@ -58,20 +59,28 @@ export function KnowledgePage() {
   const [dialog, setDialog] = useState<"jira" | "wiki" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [refresh] = useState(() => createSummaryRefresh<DocSummary>());
   const load = useCallback(async () => {
+    const request = refresh.begin();
     try {
-      const [list, trash] = await Promise.all([api.wsDocs("page"), api.wsDeletedDocs("page", 30)]);
+      const [rows, trash] = await Promise.all([api.wsDocs("page"), api.wsDeletedDocs("page", 30)]);
+      const list = request.finish(rows, compareSummaries);
+      if (!list) return;
       setPages(list);
       setDeletedPages(trash);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (request.fail()) setError(errorMessage(e));
     }
-  }, []);
+  }, [refresh]);
   useEffect(() => {
     void load();
   }, [load]);
-  useWorkspaceRefresh(load);
+  useWorkspaceRefresh(load, (summary) => {
+    if (summary.kind !== "page") return;
+    refresh.remember(summary);
+    setPages((list) => replaceSummary(list, summary));
+  });
 
   useEffect(() => {
     if (current.page === "kb" && current.docId) {
@@ -320,7 +329,6 @@ export function KnowledgePage() {
           <DocPane
             key={selected}
             docId={selected}
-            onSaved={(doc) => setPages((list) => list?.map((p) => (p.id === doc.id ? { ...p, title: doc.title, tags: doc.tags, updatedAt: doc.updatedAt } : p)) ?? list)}
             onDeleted={() => {
               setSelected(null);
               void load();

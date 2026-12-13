@@ -7,9 +7,13 @@ use serde::Serialize;
 
 use crate::storage::{Doc, TokKind, collapse_whitespace, decode_entities};
 
-static ISSUE_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^A-Za-z0-9_\-])([A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,6})(?:$|[^A-Za-z0-9_])").unwrap());
-static ATTR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap());
+static ISSUE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9_\-])([A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,6})(?:$|[^A-Za-z0-9_])")
+        .unwrap()
+});
+static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap()
+});
 
 pub fn attr(tag: &str, name: &str) -> Option<String> {
     ATTR.captures_iter(tag)
@@ -18,8 +22,27 @@ pub fn attr(tag: &str, name: &str) -> Option<String> {
 }
 
 const BLOCK_TAGS: &[&str] = &[
-    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "pre", "blockquote", "table", "ul", "ol", "hr",
-    "ac:task", "ac:layout-cell", "ac:layout-section", "ac:rich-text-body", "ac:plain-text-body",
+    "p",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "tr",
+    "pre",
+    "blockquote",
+    "table",
+    "ul",
+    "ol",
+    "hr",
+    "ac:task",
+    "ac:layout-cell",
+    "ac:layout-section",
+    "ac:rich-text-body",
+    "ac:plain-text-body",
 ];
 
 pub fn readable_lines(storage: &str) -> Vec<String> {
@@ -84,7 +107,10 @@ pub fn readable_lines(storage: &str) -> Vec<String> {
                                 .then(|| attr(&doc.src[t.span.clone()], "ri:filename"))
                                 .flatten()
                         });
-                        out.push(&format!("[图片{}]", file.map(|f| format!(" {f}")).unwrap_or_default()));
+                        out.push(&format!(
+                            "[图片{}]",
+                            file.map(|f| format!(" {f}")).unwrap_or_default()
+                        ));
                         i = tok.close.unwrap_or(i) + 1;
                         continue;
                     }
@@ -110,7 +136,10 @@ pub fn readable_lines(storage: &str) -> Vec<String> {
             }
             TokKind::Text => out.push(&decode_entities(tag)),
             TokKind::Other => {
-                if let Some(body) = tag.strip_prefix("<![CDATA[").and_then(|t| t.strip_suffix("]]>")) {
+                if let Some(body) = tag
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|t| t.strip_suffix("]]>"))
+                {
                     out.newline_or_space(cells > 0);
                     for line in body.lines() {
                         out.push(line);
@@ -136,7 +165,11 @@ impl Lines {
     }
 
     fn newline_or_space(&mut self, space: bool) {
-        if space { self.push(" ") } else { self.newline() }
+        if space {
+            self.push(" ")
+        } else {
+            self.newline()
+        }
     }
 
     fn newline(&mut self) {
@@ -161,9 +194,13 @@ pub fn jira_keys(storage: &str, text: &str) -> Vec<String> {
         for (i, tok) in doc.toks.iter().enumerate() {
             let tag = &doc.src[tok.span.clone()];
             match (tok.kind, tok.name.as_str()) {
-                (TokKind::Start, "ac:structured-macro") => in_jira = attr(tag, "ac:name").as_deref() == Some("jira"),
+                (TokKind::Start, "ac:structured-macro") => {
+                    in_jira = attr(tag, "ac:name").as_deref() == Some("jira")
+                }
                 (TokKind::End, "ac:structured-macro") => in_jira = false,
-                (TokKind::Start, "ac:parameter") if in_jira && attr(tag, "ac:name").as_deref() == Some("key") => {
+                (TokKind::Start, "ac:parameter")
+                    if in_jira && attr(tag, "ac:name").as_deref() == Some("key") =>
+                {
                     let key = doc.text(doc.children(i));
                     if !key.is_empty() && !keys.contains(&key) {
                         keys.push(key);
@@ -195,7 +232,9 @@ pub struct InlineTask {
 }
 
 pub fn inline_tasks(storage: &str) -> Vec<InlineTask> {
-    let Ok(doc) = Doc::parse(storage) else { return Vec::new() };
+    let Ok(doc) = Doc::parse(storage) else {
+        return Vec::new();
+    };
     let mut tasks = Vec::new();
     for (i, tok) in doc.toks.iter().enumerate() {
         if tok.kind != TokKind::Start || tok.name != "ac:task" {
@@ -214,7 +253,9 @@ pub fn inline_tasks(storage: &str) -> Vec<InlineTask> {
             let tag = &doc.src[t.span.clone()];
             match (t.kind, t.name.as_str()) {
                 (TokKind::Start, "ac:task-id") => task.task_id = doc.text(doc.children(j)),
-                (TokKind::Start, "ac:task-status") => task.done = doc.text(doc.children(j)) == "complete",
+                (TokKind::Start, "ac:task-status") => {
+                    task.done = doc.text(doc.children(j)) == "complete"
+                }
                 (TokKind::Start, "ac:task-body") => body = Some(j),
                 (TokKind::Start | TokKind::Empty, "ri:user") => {
                     if let Some(key) = attr(tag, "ri:userkey").or_else(|| attr(tag, "ri:username"))
@@ -255,7 +296,11 @@ int b = 2;]]></ac:plain-text-body></ac:structured-macro><ac:task-list><ac:task><
         assert!(lines.contains(&"1 | 2".to_string()));
         assert!(lines.contains(&"int a = 1;".to_string()));
         assert!(lines.contains(&"[图片 a.png]".to_string()));
-        assert!(!lines.iter().any(|l| l.contains("java") || l.contains("JIRA")));
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("java") || l.contains("JIRA"))
+        );
     }
 
     #[test]

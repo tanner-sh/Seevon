@@ -38,7 +38,10 @@ struct Registry {
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
 fn with<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
-    f(REGISTRY.lock().unwrap().get_or_insert_with(Registry::default))
+    f(REGISTRY
+        .lock()
+        .unwrap()
+        .get_or_insert_with(Registry::default))
 }
 
 /// 启动时注册；失败只记录原因，不影响启动。
@@ -54,8 +57,12 @@ pub fn init(app: &AppHandle, action: Action, shortcut: &str) {
 pub fn set(app: &AppHandle, action: Action, shortcut: &str) -> Result<()> {
     let shortcut = shortcut.trim();
     let manager = app.global_shortcut();
-    if let Some(other) = with(|r| r.bound.iter().find(|(a, s)| **a != action && s.eq_ignore_ascii_case(shortcut)).map(|(a, _)| *a))
-        && !shortcut.is_empty()
+    if let Some(other) = with(|r| {
+        r.bound
+            .iter()
+            .find(|(a, s)| **a != action && s.eq_ignore_ascii_case(shortcut))
+            .map(|(a, _)| *a)
+    }) && !shortcut.is_empty()
     {
         return Err(Error::Other(format!("快捷键已被“{}”使用", other.label())));
     }
@@ -83,16 +90,19 @@ pub fn set(app: &AppHandle, action: Action, shortcut: &str) -> Result<()> {
         Err(e) => {
             // 恢复原来的快捷键
             if let Some(old) = old
-                && manager.on_shortcut(old.as_str(), move |app, _, event| {
-                    if event.state == ShortcutState::Pressed {
-                        action.run(app);
-                    }
-                })
-                .is_ok()
+                && manager
+                    .on_shortcut(old.as_str(), move |app, _, event| {
+                        if event.state == ShortcutState::Pressed {
+                            action.run(app);
+                        }
+                    })
+                    .is_ok()
             {
                 with(|r| r.bound.insert(action, old));
             }
-            Err(Error::Other(format!("无法使用快捷键 {shortcut}：{e}（可能已被其他应用占用）")))
+            Err(Error::Other(format!(
+                "无法使用快捷键 {shortcut}：{e}（可能已被其他应用占用）"
+            )))
         }
     }
 }

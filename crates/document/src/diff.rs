@@ -11,7 +11,10 @@ pub fn unified(old_storage: &str, new_storage: &str) -> String {
 }
 
 pub fn text_diff(old: &str, new: &str) -> String {
-    TextDiff::from_lines(old, new).unified_diff().context_radius(3).to_string()
+    TextDiff::from_lines(old, new)
+        .unified_diff()
+        .context_radius(3)
+        .to_string()
 }
 
 #[cfg(test)]

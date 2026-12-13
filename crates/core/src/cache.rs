@@ -52,23 +52,33 @@ impl Cache {
     }
 
     pub fn put<T: Serialize>(&self, key: &str, value: &T) {
-        let Ok(text) = serde_json::to_string(value) else { return };
+        let Ok(text) = serde_json::to_string(value) else {
+            return;
+        };
         if fs::create_dir_all(&self.dir).is_err() {
             return;
         }
         let hash = Self::key_hash(key);
         let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = self.dir.join(format!("{hash:016x}.{}.{seq}.tmp", std::process::id()));
+        let tmp = self
+            .dir
+            .join(format!("{hash:016x}.{}.{seq}.tmp", std::process::id()));
         if fs::write(&tmp, text).is_ok() && fs::rename(&tmp, self.path(key)).is_err() {
             let _ = fs::remove_file(&tmp);
         }
     }
 
     pub fn clear(&self) {
-        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
         for entry in entries.flatten() {
             let path = entry.path();
-            if matches!(path.extension().and_then(|e| e.to_str()), Some("json" | "tmp")) && path.is_file() {
+            if matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("json" | "tmp")
+            ) && path.is_file()
+            {
                 let _ = fs::remove_file(path);
             }
         }
@@ -96,7 +106,10 @@ mod tests {
 
         let (raw, modified_ms) = cache.get_with_modified("issues").unwrap();
         assert_eq!(raw, r#"["PROJ-1","PROJ-2"]"#);
-        assert!(modified_ms > 1_700_000_000_000, "unexpected modified_ms: {modified_ms}");
+        assert!(
+            modified_ms > 1_700_000_000_000,
+            "unexpected modified_ms: {modified_ms}"
+        );
 
         // 覆盖写入后不残留 .tmp 临时文件
         cache.put("issues", &vec!["PROJ-3"]);

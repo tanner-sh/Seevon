@@ -35,7 +35,11 @@ impl AppState {
         data_dir: PathBuf,
         store: Store,
     ) -> Result<Self> {
-        let paths = AppPaths { config_dir, data_dir, cache_dir };
+        let paths = AppPaths {
+            config_dir,
+            data_dir,
+            cache_dir,
+        };
         let sink = Arc::new(TauriEventSink { app });
         let ctx = AppContext::open(paths, store, sink, false)?;
         Ok(Self {
@@ -68,7 +72,8 @@ impl AppState {
             } else {
                 let _ = self.ctx.intelligence().recover_unfinished_runs().await;
             }
-            let stop_tx = seevon_application::intelligence::spawn_daemon_event_bridge(self.ctx.clone());
+            let stop_tx =
+                seevon_application::intelligence::spawn_daemon_event_bridge(self.ctx.clone());
             *self.daemon_bridge_stop.lock().unwrap() = Some(stop_tx);
         }
         let webhook_stop_tx =

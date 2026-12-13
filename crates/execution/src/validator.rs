@@ -46,7 +46,10 @@ impl IndependentValidator {
             summary: if escaped_links.is_empty() {
                 "工作区符号链接边界安全检查通过".into()
             } else {
-                format!("检测到指向工作区外部的越界符号链接：{}", escaped_links.join(", "))
+                format!(
+                    "检测到指向工作区外部的越界符号链接：{}",
+                    escaped_links.join(", ")
+                )
             },
             command: None,
             exit_code: Some(if escaped_links.is_empty() { 0 } else { 1 }),
@@ -112,7 +115,8 @@ impl IndependentValidator {
         }
 
         // 3. 客观构建与测试命令（按显式结构化配置 -> 项目标准构建清单自动识别）
-        let effective_commands: Vec<Vec<String>> = if !spec.execution.validation_commands.is_empty() {
+        let effective_commands: Vec<Vec<String>> = if !spec.execution.validation_commands.is_empty()
+        {
             spec.execution.validation_commands.clone()
         } else if !approved_commands.is_empty() {
             approved_commands.to_vec()
@@ -127,7 +131,8 @@ impl IndependentValidator {
             policy.git_common_dir = ws.git_common_dir.clone();
             policy.env_overrides = ws.shared_env.clone();
 
-            let per_cmd_timeout = Duration::from_secs(spec.execution.max_duration_seconds.clamp(30, 1800));
+            let per_cmd_timeout =
+                Duration::from_secs(spec.execution.max_duration_seconds.clamp(30, 1800));
             for (idx, argv) in effective_commands.iter().enumerate() {
                 let Some((prog, args)) = argv.split_first() else {
                     continue;

@@ -50,7 +50,11 @@ pub fn parse_time(s: &str) -> Option<DateTime<FixedOffset>> {
 const EXCERPT_CHARS: usize = 160;
 
 /// 从一个问题（带 `comment` 字段和 `changelog`）中找出 `since` 之后别人造成的变化。
-pub fn events_from_issue(issue: &Value, me: &str, since: DateTime<FixedOffset>) -> Vec<ActivityEvent> {
+pub fn events_from_issue(
+    issue: &Value,
+    me: &str,
+    since: DateTime<FixedOffset>,
+) -> Vec<ActivityEvent> {
     let key = value_text(&issue["key"]);
     let fields = &issue["fields"];
     let summary = value_text(&fields["summary"]);
@@ -73,36 +77,84 @@ pub fn events_from_issue(issue: &Value, me: &str, since: DateTime<FixedOffset>) 
 
     let created = value_text(&fields["created"]);
     if after(&created) && !by_me(&fields["reporter"]) {
-        let text = if fields["assignee"]["name"].as_str() == Some(me) { "创建了问题，并分配给你".to_string() } else { "创建了问题".to_string() };
-        events.push(event(format!("{key}:created"), "created", &fields["reporter"], &created, text));
+        let text = if fields["assignee"]["name"].as_str() == Some(me) {
+            "创建了问题，并分配给你".to_string()
+        } else {
+            "创建了问题".to_string()
+        };
+        events.push(event(
+            format!("{key}:created"),
+            "created",
+            &fields["reporter"],
+            &created,
+            text,
+        ));
     }
 
-    for c in fields["comment"]["comments"].as_array().into_iter().flatten() {
+    for c in fields["comment"]["comments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         let at = value_text(&c["created"]);
         if !after(&at) || by_me(&c["author"]) {
             continue;
         }
         let body = value_text(&c["body"]);
-        let kind = if body.contains(&format!("[~{me}]")) { "mention" } else { "comment" };
-        events.push(event(format!("{key}:c:{}", value_text(&c["id"])), kind, &c["author"], &at, excerpt(&body)));
+        let kind = if body.contains(&format!("[~{me}]")) {
+            "mention"
+        } else {
+            "comment"
+        };
+        events.push(event(
+            format!("{key}:c:{}", value_text(&c["id"])),
+            kind,
+            &c["author"],
+            &at,
+            excerpt(&body),
+        ));
     }
 
-    for h in issue["changelog"]["histories"].as_array().into_iter().flatten() {
+    for h in issue["changelog"]["histories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         let at = value_text(&h["created"]);
         if !after(&at) || by_me(&h["author"]) {
             continue;
         }
         let id = format!("{key}:h:{}", value_text(&h["id"]));
         let items: Vec<&Value> = h["items"].as_array().into_iter().flatten().collect();
-        let change = |it: &Value| format!("{} → {}", text_or(&it["fromString"], "无"), text_or(&it["toString"], "无"));
+        let change = |it: &Value| {
+            format!(
+                "{} → {}",
+                text_or(&it["fromString"], "无"),
+                text_or(&it["toString"], "无")
+            )
+        };
         if let Some(status) = items.iter().find(|it| it["field"] == "status") {
             events.push(event(id, "status", &h["author"], &at, change(status)));
         } else if let Some(assignee) = items.iter().find(|it| it["field"] == "assignee") {
             let to_me = assignee["to"].as_str() == Some(me);
-            let text = if to_me { "分配给你".to_string() } else { format!("经办人：{}", change(assignee)) };
-            events.push(event(id, if to_me { "assigned" } else { "field" }, &h["author"], &at, text));
+            let text = if to_me {
+                "分配给你".to_string()
+            } else {
+                format!("经办人：{}", change(assignee))
+            };
+            events.push(event(
+                id,
+                if to_me { "assigned" } else { "field" },
+                &h["author"],
+                &at,
+                text,
+            ));
         } else if !items.is_empty() {
-            let text = items.iter().map(|it| format!("{}：{}", value_text(&it["field"]), change(it))).collect::<Vec<_>>().join("；");
+            let text = items
+                .iter()
+                .map(|it| format!("{}：{}", value_text(&it["field"]), change(it)))
+                .collect::<Vec<_>>()
+                .join("；");
             events.push(event(id, "field", &h["author"], &at, text));
         }
     }
@@ -130,26 +182,45 @@ pub fn my_actions_jql(from: &str, to: &str) -> String {
 }
 
 /// 从一个问题（带 `comment` 字段和 `changelog`）中找出我在时间段内做的事。
-pub fn my_actions_in_issue(issue: &Value, me: &str, start: DateTime<FixedOffset>, end: DateTime<FixedOffset>) -> Vec<MyAction> {
+pub fn my_actions_in_issue(
+    issue: &Value,
+    me: &str,
+    start: DateTime<FixedOffset>,
+    end: DateTime<FixedOffset>,
+) -> Vec<MyAction> {
     let key = value_text(&issue["key"]);
     let fields = &issue["fields"];
     let summary = value_text(&fields["summary"]);
     let within = |at: &str| parse_time(at).is_some_and(|t| t >= start && t < end);
     let by_me = |user: &Value| user["name"].as_str() == Some(me);
-    let action = |at: &str, kind: &str, detail: String| MyAction { at: at.to_string(), kind: kind.into(), key: key.clone(), summary: summary.clone(), detail };
+    let action = |at: &str, kind: &str, detail: String| MyAction {
+        at: at.to_string(),
+        kind: kind.into(),
+        key: key.clone(),
+        summary: summary.clone(),
+        detail,
+    };
     let mut actions = Vec::new();
 
     let created = value_text(&fields["created"]);
     if within(&created) && by_me(&fields["reporter"]) {
         actions.push(action(&created, "create", String::new()));
     }
-    for c in fields["comment"]["comments"].as_array().into_iter().flatten() {
+    for c in fields["comment"]["comments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         let at = value_text(&c["created"]);
         if within(&at) && by_me(&c["author"]) {
             actions.push(action(&at, "comment", excerpt(&value_text(&c["body"]))));
         }
     }
-    for h in issue["changelog"]["histories"].as_array().into_iter().flatten() {
+    for h in issue["changelog"]["histories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         let at = value_text(&h["created"]);
         if !within(&at) || !by_me(&h["author"]) {
             continue;
@@ -158,8 +229,20 @@ pub fn my_actions_in_issue(issue: &Value, me: &str, start: DateTime<FixedOffset>
         for it in h["items"].as_array().into_iter().flatten() {
             let field = value_text(&it["field"]);
             match field.as_str() {
-                "status" => actions.push(action(&at, "transition", format!("{} → {}", text_or(&it["fromString"], "无"), text_or(&it["toString"], "无")))),
-                "assignee" => actions.push(action(&at, "assign", format!("分配给 {}", text_or(&it["toString"], "未分配")))),
+                "status" => actions.push(action(
+                    &at,
+                    "transition",
+                    format!(
+                        "{} → {}",
+                        text_or(&it["fromString"], "无"),
+                        text_or(&it["toString"], "无")
+                    ),
+                )),
+                "assignee" => actions.push(action(
+                    &at,
+                    "assign",
+                    format!("分配给 {}", text_or(&it["toString"], "未分配")),
+                )),
                 // 解决结果随流转一起变化，不单独列出
                 "resolution" | "WorklogId" | "timespent" | "timeestimate" => {}
                 _ => {
@@ -171,7 +254,11 @@ pub fn my_actions_in_issue(issue: &Value, me: &str, start: DateTime<FixedOffset>
             }
         }
         if !changed.is_empty() {
-            actions.push(action(&at, "update", format!("修改了{}", changed.join("、"))));
+            actions.push(action(
+                &at,
+                "update",
+                format!("修改了{}", changed.join("、")),
+            ));
         }
     }
     actions
@@ -199,7 +286,11 @@ fn system_field_name(field: &str) -> Option<&'static str> {
 
 fn text_or(v: &Value, fallback: &str) -> String {
     let s = value_text(v);
-    if s.trim().is_empty() { fallback.to_string() } else { s }
+    if s.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        s
+    }
 }
 
 /// 评论摘要：去掉引用、图片等 wiki 标记，`[~用户名]` 显示为 @用户名。
@@ -210,7 +301,10 @@ fn excerpt(body: &str) -> String {
         let trimmed = line.trim();
         if trimmed.starts_with("{quote}") || trimmed.ends_with("{quote}") {
             // 单行的 {quote}xxx{quote} 也跳过
-            if !(trimmed.len() > 14 && trimmed.starts_with("{quote}") && trimmed.ends_with("{quote}")) {
+            if !(trimmed.len() > 14
+                && trimmed.starts_with("{quote}")
+                && trimmed.ends_with("{quote}"))
+            {
                 in_quote = !in_quote;
             }
             continue;
@@ -226,7 +320,11 @@ fn excerpt(body: &str) -> String {
     let text = strip_markup(&text);
     let mut chars = text.chars();
     let short: String = chars.by_ref().take(EXCERPT_CHARS).collect();
-    if chars.next().is_some() { format!("{short}…") } else { short }
+    if chars.next().is_some() {
+        format!("{short}…")
+    } else {
+        short
+    }
 }
 
 fn strip_markup(text: &str) -> String {
@@ -257,7 +355,10 @@ fn strip_markup(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.replace(['*', '{', '}'], "").split_whitespace().collect::<Vec<_>>().join(" ")
+    out.replace(['*', '{', '}'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -300,7 +401,10 @@ mod tests {
         });
         let start = parse_time("2026-10-22T00:00:00.000+0800").unwrap();
         let end = parse_time("2026-10-23T00:00:00.000+0800").unwrap();
-        let got: Vec<(String, String)> = my_actions_in_issue(&issue, "me", start, end).into_iter().map(|a| (a.kind, a.detail)).collect();
+        let got: Vec<(String, String)> = my_actions_in_issue(&issue, "me", start, end)
+            .into_iter()
+            .map(|a| (a.kind, a.detail))
+            .collect();
         assert_eq!(
             got,
             vec![
@@ -343,7 +447,10 @@ mod tests {
             ]}
         });
         let events = events_from_issue(&issue, "me", since());
-        let summary: Vec<(&str, &str, &str)> = events.iter().map(|e| (e.id.as_str(), e.kind.as_str(), e.text.as_str())).collect();
+        let summary: Vec<(&str, &str, &str)> = events
+            .iter()
+            .map(|e| (e.id.as_str(), e.kind.as_str(), e.text.as_str()))
+            .collect();
         assert_eq!(
             summary,
             vec![
@@ -371,7 +478,10 @@ mod tests {
 
     #[test]
     fn excerpts_are_short_and_plain() {
-        assert_eq!(excerpt("*重要* 见 [文档|http://x] 和 [~bob]"), "重要 见 文档 和 @bob");
+        assert_eq!(
+            excerpt("*重要* 见 [文档|http://x] 和 [~bob]"),
+            "重要 见 文档 和 @bob"
+        );
         assert!(excerpt(&"字".repeat(300)).ends_with('…'));
     }
 }

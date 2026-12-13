@@ -11,7 +11,7 @@ use seevon_domain::{
 };
 use seevon_workspace::TodoInput;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 use crate::context::{AppContext, NoopEventSink};
 use crate::ipc::{start_daemon_ipc_server, subscribe_endpoint_events};
@@ -73,7 +73,11 @@ async fn init_repo_with_bare_origin(base: &Path) -> (PathBuf, PathBuf) {
     (repo, bare)
 }
 
-async fn wait_for_status(ctx: &Arc<AppContext>, task_id: &str, expected: &[TaskStatus]) -> TaskStatus {
+async fn wait_for_status(
+    ctx: &Arc<AppContext>,
+    task_id: &str,
+    expected: &[TaskStatus],
+) -> TaskStatus {
     for _ in 0..160 {
         let tid = task_id.to_string();
         if let Some(t) = ctx.run_ws(move |w| w.get_task(&tid)).await.unwrap() {
@@ -92,7 +96,11 @@ async fn wait_for_status(ctx: &Arc<AppContext>, task_id: &str, expected: &[TaskS
     }
     let tid = task_id.to_string();
     let cur = ctx.run_ws(move |w| w.get_task(&tid)).await.unwrap();
-    panic!("timed out waiting for {:?}, current = {:?}", expected, cur.map(|t| t.status));
+    panic!(
+        "timed out waiting for {:?}, current = {:?}",
+        expected,
+        cur.map(|t| t.status)
+    );
 }
 
 #[tokio::test]
@@ -322,7 +330,12 @@ while True:
     )
     .await
     .unwrap();
-    assert!(turn2_diff["rawPatch"].as_str().unwrap().contains("seevon_verified_v2"));
+    assert!(
+        turn2_diff["rawPatch"]
+            .as_str()
+            .unwrap()
+            .contains("seevon_verified_v2")
+    );
 
     // 6. 测试任意轮次检查点回退（回退至 Turn #1 后旧验收证据立即失效，VAL-01 门禁阻断未重验交付！）
     dispatch(
@@ -347,10 +360,21 @@ while True:
     );
 
     // 重新执行 D-10 非 Agent 独立验收 -> 通过！
-    let reval = dispatch(&ctx, &desktop, "task_run_validation", json!({ "id": task_id }))
-        .await
-        .unwrap();
-    assert!(reval["checks"].as_array().unwrap().iter().all(|c| c["passed"] == true));
+    let reval = dispatch(
+        &ctx,
+        &desktop,
+        "task_run_validation",
+        json!({ "id": task_id }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        reval["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["passed"] == true)
+    );
 
     // 7. 启动本地 Mock Jira + GitLab 服务端，连续两次调用 `task_land_deliverables` 验证全链路幂等性
     let mr_post_count = Arc::new(AtomicUsize::new(0));
@@ -365,17 +389,16 @@ while True:
         let comments_mem = jira_comments_store.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut stream, _)) = listener.accept().await else { break };
-                let mut buf = vec![0u8; 8192];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
-                    continue;
-                }
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let (req, body) = crate::read_full_http_request(&mut stream).await;
                 let first = req.lines().next().unwrap_or("");
-                let req_body = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let req_body = body.as_str();
 
-                let resp_body = if first.starts_with("GET /api/v4/projects/team%2Fcore/merge_requests") {
+                let resp_body = if first
+                    .starts_with("GET /api/v4/projects/team%2Fcore/merge_requests")
+                {
                     if mr_cnt.load(Ordering::SeqCst) > 0 {
                         serde_json::to_string(&json!([{
                             "id": 501, "iid": 88, "project_id": 12,
@@ -465,8 +488,10 @@ while True:
     cfg.gitlab.base_url = format!("http://{mock_addr}");
     cfg.jira.base_url = format!("http://{mock_addr}");
     ctx.update_config(cfg).unwrap();
-    ctx.set_secret(Service::Gitlab, Secret::Token, "glpat-mock").unwrap();
-    ctx.set_secret(Service::Jira, Secret::Token, "jira-pat-mock").unwrap();
+    ctx.set_secret(Service::Gitlab, Secret::Token, "glpat-mock")
+        .unwrap();
+    ctx.set_secret(Service::Jira, Secret::Token, "jira-pat-mock")
+        .unwrap();
 
     // 第一次交付：应用本地补丁 + 生成测试报告 + 保存知识库页面 + 创建 MR + 回写 Jira 评论 + 自动完成来源待办
     let deliv1 = dispatch(
@@ -505,7 +530,7 @@ while True:
         json!({
             "id": task_id,
             "input": {
-                "applyPatchToRepo": false,
+                "applyPatchToRepo": true,
                 "syncJiraComment": true,
                 "completeTask": true
             }
@@ -514,8 +539,16 @@ while True:
     .await
     .unwrap();
     assert_eq!(deliv2["task"]["status"], "DELIVERED");
-    assert_eq!(mr_post_count.load(Ordering::SeqCst), 1, "重试交付严禁重复创建 MR");
-    assert_eq!(jira_comment_count.load(Ordering::SeqCst), 1, "重试交付严禁重复发表 Jira 评论");
+    assert_eq!(
+        mr_post_count.load(Ordering::SeqCst),
+        1,
+        "重试交付严禁重复创建 MR"
+    );
+    assert_eq!(
+        jira_comment_count.load(Ordering::SeqCst),
+        1,
+        "重试交付严禁重复发表 Jira 评论"
+    );
 
     // 8. 验证工作记录（日报素材）自动归集已交付任务并带 `[Agent 协同]` 标注
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -554,7 +587,8 @@ while True:
 }
 
 #[tokio::test]
-async fn governed_workflow_parallel_dag_integrates_sub_worktrees_and_passes_independent_validator() {
+async fn governed_workflow_parallel_dag_integrates_sub_worktrees_and_passes_independent_validator()
+{
     let tmp = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_home(tmp.path().join("seevon-dag"));
     let ctx = AppContext::open(
@@ -686,12 +720,16 @@ while True:
 
     let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
     assert!(
-        wb.node_attempts.iter().any(|n| n.node_id == "backend" && n.status == "succeeded"),
+        wb.node_attempts
+            .iter()
+            .any(|n| n.node_id == "backend" && n.status == "succeeded"),
         "应记录并行子节点 backend 成功轨迹：{:?}",
         wb.node_attempts
     );
     assert!(
-        wb.node_attempts.iter().any(|n| n.node_id == "frontend" && n.status == "succeeded"),
+        wb.node_attempts
+            .iter()
+            .any(|n| n.node_id == "frontend" && n.status == "succeeded"),
         "应记录并行子节点 frontend 成功轨迹：{:?}",
         wb.node_attempts
     );

@@ -395,7 +395,10 @@ pub enum TaskCmd {
     /// 查看交付物记录
     Artifacts { task_id: Option<String> },
     /// 查询对象关联关系
-    Links { object_type: String, object_id: String },
+    Links {
+        object_type: String,
+        object_id: String,
+    },
 }
 
 pub async fn run_today(b: &HybridBackend, c: &CallerInfo, json_mode: bool) -> Result<()> {
@@ -414,47 +417,86 @@ pub async fn run_search(
 ) -> Result<()> {
     let p = (phase != "all").then_some(phase);
     let v = b
-        .call(c, "global_search", json!({ "query": query, "options": { "phase": p, "limit": limit } }))
+        .call(
+            c,
+            "global_search",
+            json!({ "query": query, "options": { "phase": p, "limit": limit } }),
+        )
         .await?;
     if json_mode {
         print_json(&v);
         return Ok(());
     }
-    if let Some(ws) = v.get("workspace").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+    if let Some(ws) = v
+        .get("workspace")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
         println!("=== 工作空间 ({}) ===", ws.len());
         for h in ws {
             println!("  [{}] {:<36} {}", s(h, "kind"), s(h, "id"), s(h, "title"));
         }
     }
-    if let Some(issues) = v.get("issues").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+    if let Some(issues) = v
+        .get("issues")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
         println!("=== Jira 问题 ({}) ===", issues.len());
         for h in issues {
-            println!("  {:<12} [{}] {}", s(h, "key"), s(&h["status"], "name"), s(h, "summary"));
+            println!(
+                "  {:<12} [{}] {}",
+                s(h, "key"),
+                s(&h["status"], "name"),
+                s(h, "summary")
+            );
         }
     }
-    if let Some(pages) = v.get("pages").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+    if let Some(pages) = v
+        .get("pages")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
         println!("=== Wiki 页面 ({}) ===", pages.len());
         for p in pages {
             println!("  {:<12} [{}] {}", s(p, "id"), s(p, "space"), s(p, "title"));
         }
     }
-    if let Some(mrs) = v.get("mergeRequests").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+    if let Some(mrs) = v
+        .get("mergeRequests")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
         println!("=== GitLab MR ({}) ===", mrs.len());
         for m in mrs {
-            println!("  {:<24} [{}] {}", s(m, "reference"), s(m, "state"), s(m, "title"));
+            println!(
+                "  {:<24} [{}] {}",
+                s(m, "reference"),
+                s(m, "state"),
+                s(m, "title")
+            );
         }
     }
     Ok(())
 }
 
-pub async fn run_worklog(b: &HybridBackend, c: &CallerInfo, day: Option<String>, json_mode: bool) -> Result<()> {
+pub async fn run_worklog(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    day: Option<String>,
+    json_mode: bool,
+) -> Result<()> {
     let v = b.call(c, "ws_worklog", json!({ "day": day })).await?;
     if json_mode {
         print_json(&v);
         return Ok(());
     }
     println!("工作记录 · {}", s(&v, "day"));
-    let events = v.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
+    let events = v
+        .get("events")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     if events.is_empty() {
         println!("  当日暂无记录。");
     } else {
@@ -465,13 +507,25 @@ pub async fn run_worklog(b: &HybridBackend, c: &CallerInfo, day: Option<String>,
                 .filter(|k| !k.is_empty())
                 .map(|k| format!(" [{k}]"))
                 .unwrap_or_default();
-            println!("  • [{:<6} {:<10}]{} {} {}", s(&e, "system"), s(&e, "kind"), key, s(&e, "title"), s(&e, "detail"));
+            println!(
+                "  • [{:<6} {:<10}]{} {} {}",
+                s(&e, "system"),
+                s(&e, "kind"),
+                key,
+                s(&e, "title"),
+                s(&e, "detail")
+            );
         }
     }
     Ok(())
 }
 
-pub async fn run_activity(b: &HybridBackend, c: &CallerInfo, cmd: Option<ActivityCmd>, json_mode: bool) -> Result<()> {
+pub async fn run_activity(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: Option<ActivityCmd>,
+    json_mode: bool,
+) -> Result<()> {
     match cmd.unwrap_or(ActivityCmd::List { unread: false }) {
         ActivityCmd::List { unread } => {
             let mut v = b.call(c, "jira_activity", json!({})).await?;
@@ -485,19 +539,33 @@ pub async fn run_activity(b: &HybridBackend, c: &CallerInfo, cmd: Option<Activit
             print_json(&v);
         }
         ActivityCmd::Read { all, ids } => {
-            let arg = if all || ids.is_empty() { Value::Null } else { json!(ids) };
-            let v = b.call(c, "jira_activity_read", json!({ "ids": arg })).await?;
+            let arg = if all || ids.is_empty() {
+                Value::Null
+            } else {
+                json!(ids)
+            };
+            let v = b
+                .call(c, "jira_activity_read", json!({ "ids": arg }))
+                .await?;
             if json_mode {
                 print_json(&v);
             } else {
-                println!("✓ 已更新已读状态（剩余未读 {} 条）", v["unread"].as_u64().unwrap_or(0));
+                println!(
+                    "✓ 已更新已读状态（剩余未读 {} 条）",
+                    v["unread"].as_u64().unwrap_or(0)
+                );
             }
         }
     }
     Ok(())
 }
 
-pub async fn run_todo(b: &HybridBackend, c: &CallerInfo, cmd: TodoCmd, json_mode: bool) -> Result<()> {
+pub async fn run_todo(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: TodoCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         TodoCmd::List { filter } => {
             if filter == "deleted" {
@@ -530,7 +598,13 @@ pub async fn run_todo(b: &HybridBackend, c: &CallerInfo, cmd: TodoCmd, json_mode
             let v = b.call(c, "ws_todo_get", json!({ "id": id })).await?;
             print_json(&v);
         }
-        TodoCmd::Add { title, due, priority, notes, jira } => {
+        TodoCmd::Add {
+            title,
+            due,
+            priority,
+            notes,
+            jira,
+        } => {
             let input = json!({
                 "title": title,
                 "notes": notes.clone().unwrap_or_default(),
@@ -547,7 +621,13 @@ pub async fn run_todo(b: &HybridBackend, c: &CallerInfo, cmd: TodoCmd, json_mode
                 println!("✓ 已创建待办 {}：{}", s(&v, "id"), s(&v, "title"));
             }
         }
-        TodoCmd::Edit { id, title, due, priority, notes } => {
+        TodoCmd::Edit {
+            id,
+            title,
+            due,
+            priority,
+            notes,
+        } => {
             let mut patch = serde_json::Map::new();
             if let Some(t) = title {
                 patch.insert("title".into(), json!(t));
@@ -563,21 +643,43 @@ pub async fn run_todo(b: &HybridBackend, c: &CallerInfo, cmd: TodoCmd, json_mode
                 patch.insert("priority".into(), json!(p));
             }
             let v = b
-                .call(c, "ws_patch_todo", json!({ "id": id, "patch": Value::Object(patch) }))
+                .call(
+                    c,
+                    "ws_patch_todo",
+                    json!({ "id": id, "patch": Value::Object(patch) }),
+                )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已更新待办 {}", s(&v, "id")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已更新待办 {}", s(&v, "id"))
+            }
         }
         TodoCmd::Done { id, undo } => {
-            let v = b.call(c, "ws_set_todo_done", json!({ "id": id, "done": !undo })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已更新待办状态：{}", s(&v, "title")) }
+            let v = b
+                .call(c, "ws_set_todo_done", json!({ "id": id, "done": !undo }))
+                .await?;
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已更新待办状态：{}", s(&v, "title"))
+            }
         }
         TodoCmd::Rm { id } => {
             b.call(c, "ws_delete_todo", json!({ "id": id })).await?;
-            if json_mode { print_json(&json!({ "deleted": id })) } else { println!("✓ 已移入回收站：{id}") }
+            if json_mode {
+                print_json(&json!({ "deleted": id }))
+            } else {
+                println!("✓ 已移入回收站：{id}")
+            }
         }
         TodoCmd::Restore { id } => {
             let v = b.call(c, "ws_restore_todo", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已恢复待办：{}", s(&v, "title")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已恢复待办：{}", s(&v, "title"))
+            }
         }
         TodoCmd::SyncJira => {
             let v = b.call(c, "ws_refresh_jira_todos", json!({})).await?;
@@ -601,7 +703,8 @@ pub async fn run_note(
     match resolved {
         NoteCmd::List { tag, deleted } => {
             let v = if deleted || top_deleted {
-                b.call(c, "ws_deleted_docs", json!({ "kind": "note", "days": 30 })).await?
+                b.call(c, "ws_deleted_docs", json!({ "kind": "note", "days": 30 }))
+                    .await?
             } else {
                 b.call(c, "ws_docs", json!({ "kind": "note" })).await?
             };
@@ -628,7 +731,13 @@ pub async fn run_note(
                 println!("# {}\n\n{}", s(&v, "title"), s(&v, "content"));
             }
         }
-        NoteCmd::Create { title, body, body_file, tags, pinned } => {
+        NoteCmd::Create {
+            title,
+            body,
+            body_file,
+            tags,
+            pinned,
+        } => {
             let content = read_body_input(body, body_file)?;
             let v = b
                 .call(
@@ -637,9 +746,19 @@ pub async fn run_note(
                     json!({ "input": { "kind": "note", "title": title, "content": content, "tags": tags, "pinned": pinned } }),
                 )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已创建笔记 {}", s(&v, "id")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已创建笔记 {}", s(&v, "id"))
+            }
         }
-        NoteCmd::Edit { id, title, body, body_file, tags } => {
+        NoteCmd::Edit {
+            id,
+            title,
+            body,
+            body_file,
+            tags,
+        } => {
             let mut patch = serde_json::Map::new();
             if let Some(t) = title {
                 patch.insert("title".into(), json!(t));
@@ -651,13 +770,25 @@ pub async fn run_note(
                 patch.insert("tags".into(), json!(t));
             }
             let v = b
-                .call(c, "ws_patch_doc", json!({ "id": id, "patch": Value::Object(patch) }))
+                .call(
+                    c,
+                    "ws_patch_doc",
+                    json!({ "id": id, "patch": Value::Object(patch) }),
+                )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已保存笔记 {}", s(&v, "id")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已保存笔记 {}", s(&v, "id"))
+            }
         }
         NoteCmd::Rm { id } => {
             let n = b.call(c, "ws_delete_doc", json!({ "id": id })).await?;
-            if json_mode { print_json(&json!({ "deleted": n })) } else { println!("✓ 已删除笔记：{id}") }
+            if json_mode {
+                print_json(&json!({ "deleted": n }))
+            } else {
+                println!("✓ 已删除笔记：{id}")
+            }
         }
         NoteCmd::Restore { id } => {
             let n = b.call(c, "ws_restore_doc", json!({ "id": id })).await?;
@@ -688,7 +819,8 @@ pub async fn run_kb(
     match resolved {
         KbCmd::List { deleted } => {
             let v = if deleted || top_deleted {
-                b.call(c, "ws_deleted_docs", json!({ "kind": "page", "days": 30 })).await?
+                b.call(c, "ws_deleted_docs", json!({ "kind": "page", "days": 30 }))
+                    .await?
             } else {
                 b.call(c, "ws_docs", json!({ "kind": "page" })).await?
             };
@@ -696,13 +828,25 @@ pub async fn run_kb(
         }
         KbCmd::Get { id } => {
             let v = b.call(c, "ws_doc", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("# {}\n\n{}", s(&v, "title"), s(&v, "content")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("# {}\n\n{}", s(&v, "title"), s(&v, "content"))
+            }
         }
         KbCmd::Search { query, limit } => {
-            let v = b.call(c, "ws_search", json!({ "query": query, "limit": limit })).await?;
+            let v = b
+                .call(c, "ws_search", json!({ "query": query, "limit": limit }))
+                .await?;
             print_json(&v);
         }
-        KbCmd::Create { title, parent, body, body_file, tags } => {
+        KbCmd::Create {
+            title,
+            parent,
+            body,
+            body_file,
+            tags,
+        } => {
             let content = read_body_input(body, body_file)?;
             let v = b
                 .call(
@@ -711,9 +855,18 @@ pub async fn run_kb(
                     json!({ "input": { "kind": "page", "title": title, "content": content, "parentId": parent, "tags": tags } }),
                 )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已创建知识库页面 {}", s(&v, "id")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已创建知识库页面 {}", s(&v, "id"))
+            }
         }
-        KbCmd::Edit { id, title, body, body_file } => {
+        KbCmd::Edit {
+            id,
+            title,
+            body,
+            body_file,
+        } => {
             let mut patch = serde_json::Map::new();
             if let Some(t) = title {
                 patch.insert("title".into(), json!(t));
@@ -722,17 +875,35 @@ pub async fn run_kb(
                 patch.insert("content".into(), json!(read_body_input(body, body_file)?));
             }
             let v = b
-                .call(c, "ws_patch_doc", json!({ "id": id, "patch": Value::Object(patch) }))
+                .call(
+                    c,
+                    "ws_patch_doc",
+                    json!({ "id": id, "patch": Value::Object(patch) }),
+                )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已更新知识库页面 {}", s(&v, "id")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已更新知识库页面 {}", s(&v, "id"))
+            }
         }
         KbCmd::Move { id, parent } => {
-            let v = b.call(c, "ws_move_doc", json!({ "id": id, "parentId": parent, "sort": 0.0 })).await?;
+            let v = b
+                .call(
+                    c,
+                    "ws_move_doc",
+                    json!({ "id": id, "parentId": parent, "sort": 0.0 }),
+                )
+                .await?;
             print_json(&v);
         }
         KbCmd::Rm { id } => {
             let n = b.call(c, "ws_delete_doc", json!({ "id": id })).await?;
-            if json_mode { print_json(&json!({ "deleted": n })) } else { println!("✓ 已删除知识库页面（共 {n} 页）") }
+            if json_mode {
+                print_json(&json!({ "deleted": n }))
+            } else {
+                println!("✓ 已删除知识库页面（共 {n} 页）")
+            }
         }
         KbCmd::Restore { id } => {
             let n = b.call(c, "ws_restore_doc", json!({ "id": id })).await?;
@@ -743,41 +914,92 @@ pub async fn run_kb(
             }
         }
         KbCmd::Backlinks { system, key } => {
-            let v = b.call(c, "ws_backlinks", json!({ "system": system, "key": key })).await?;
+            let v = b
+                .call(c, "ws_backlinks", json!({ "system": system, "key": key }))
+                .await?;
             print_json(&v);
         }
         KbCmd::AssetPreview { id, filename } => {
-            let v = b.call(c, "ws_preview_asset", json!({ "id": id, "filename": filename })).await?;
+            let v = b
+                .call(
+                    c,
+                    "ws_preview_asset",
+                    json!({ "id": id, "filename": filename }),
+                )
+                .await?;
             print_json(&v);
         }
         KbCmd::ClipJira { key, parent } => {
-            let v = b.call(c, "kb_clip_jira", json!({ "key": key, "parentId": parent })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已将 Jira {key} 沉淀为知识库页面 {} ({})", s(&v, "id"), s(&v, "title")) }
-        }
-        KbCmd::ClipWiki { page, parent, reclip } => {
             let v = b
-                .call(c, "kb_clip_wiki", json!({ "page": page, "parentId": parent, "reclipDocId": reclip }))
+                .call(c, "kb_clip_jira", json!({ "key": key, "parentId": parent }))
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已剪藏 Wiki 页面为知识库文档 {} ({})", s(&v, "id"), s(&v, "title")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!(
+                    "✓ 已将 Jira {key} 沉淀为知识库页面 {} ({})",
+                    s(&v, "id"),
+                    s(&v, "title")
+                )
+            }
+        }
+        KbCmd::ClipWiki {
+            page,
+            parent,
+            reclip,
+        } => {
+            let v = b
+                .call(
+                    c,
+                    "kb_clip_wiki",
+                    json!({ "page": page, "parentId": parent, "reclipDocId": reclip }),
+                )
+                .await?;
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!(
+                    "✓ 已剪藏 Wiki 页面为知识库文档 {} ({})",
+                    s(&v, "id"),
+                    s(&v, "title")
+                )
+            }
         }
         KbCmd::Publish { id, mode, parent } => {
             let v = b
-                .call(c, "kb_publish_to_wiki", json!({ "docId": id, "mode": mode, "parent": parent }))
+                .call(
+                    c,
+                    "kb_publish_to_wiki",
+                    json!({ "docId": id, "mode": mode, "parent": parent }),
+                )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已发布到 Confluence：{}", s(&v, "url")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已发布到 Confluence：{}", s(&v, "url"))
+            }
         }
     }
     Ok(())
 }
 
-pub async fn run_weekly(b: &HybridBackend, c: &CallerInfo, cmd: WeeklyCmd, json_mode: bool) -> Result<()> {
+pub async fn run_weekly(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: WeeklyCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         WeeklyCmd::Load { section } => {
-            let v = b.call(c, "weekly_load", json!({ "section": section })).await?;
+            let v = b
+                .call(c, "weekly_load", json!({ "section": section }))
+                .await?;
             print_json(&v);
         }
         WeeklyCmd::Draft { section } => {
-            let v = b.call(c, "weekly_draft", json!({ "section": section })).await?;
+            let v = b
+                .call(c, "weekly_draft", json!({ "section": section }))
+                .await?;
             if json_mode {
                 print_json(&v);
             } else {
@@ -809,7 +1031,12 @@ pub async fn run_weekly(b: &HybridBackend, c: &CallerInfo, cmd: WeeklyCmd, json_
 }
 
 #[cfg(feature = "intelligence")]
-pub async fn run_daemon(b: &HybridBackend, c: &CallerInfo, cmd: DaemonCmd, json_mode: bool) -> Result<()> {
+pub async fn run_daemon(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: DaemonCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         DaemonCmd::Serve => unreachable!("handled directly in main"),
         DaemonCmd::Status => {
@@ -819,9 +1046,16 @@ pub async fn run_daemon(b: &HybridBackend, c: &CallerInfo, cmd: DaemonCmd, json_
             } else {
                 println!(
                     "守护进程：{}（启用={} · PID={} · 活跃任务={}）",
-                    if v["online"].as_bool().unwrap_or(false) { "在线" } else { "离线" },
+                    if v["online"].as_bool().unwrap_or(false) {
+                        "在线"
+                    } else {
+                        "离线"
+                    },
                     v["enabled"].as_bool().unwrap_or(false),
-                    v["pid"].as_u64().map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
+                    v["pid"]
+                        .as_u64()
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".into()),
                     v["activeTasks"].as_u64().unwrap_or(0),
                 );
             }
@@ -831,7 +1065,10 @@ pub async fn run_daemon(b: &HybridBackend, c: &CallerInfo, cmd: DaemonCmd, json_
             if json_mode {
                 print_json(&v);
             } else {
-                println!("✓ 后台守护进程已就绪（PID={}）", v["pid"].as_u64().unwrap_or(0));
+                println!(
+                    "✓ 后台守护进程已就绪（PID={}）",
+                    v["pid"].as_u64().unwrap_or(0)
+                );
             }
         }
         DaemonCmd::Stop => {
@@ -847,7 +1084,12 @@ pub async fn run_daemon(b: &HybridBackend, c: &CallerInfo, cmd: DaemonCmd, json_
 }
 
 #[cfg(feature = "intelligence")]
-pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode: bool) -> Result<()> {
+pub async fn run_task(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: TaskCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         TaskCmd::List => {
             let v = b.call(c, "task_list", json!({})).await?;
@@ -878,9 +1120,17 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
             from_jira,
         } => {
             let source = if let Some(tid) = from_todo {
-                TaskSource { kind: TaskSourceKind::TodoDelegation, ref_id: Some(tid), ref_title: None }
+                TaskSource {
+                    kind: TaskSourceKind::TodoDelegation,
+                    ref_id: Some(tid),
+                    ref_title: None,
+                }
             } else if let Some(jkey) = from_jira {
-                TaskSource { kind: TaskSourceKind::Jira, ref_id: Some(jkey), ref_title: None }
+                TaskSource {
+                    kind: TaskSourceKind::Jira,
+                    ref_id: Some(jkey),
+                    ref_title: None,
+                }
             } else {
                 TaskSource::default()
             };
@@ -922,20 +1172,35 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
                 ..Default::default()
             };
             let v = b
-                .call(c, "task_create", json!({ "input": { "title": title, "spec": spec, "submit": submit } }))
+                .call(
+                    c,
+                    "task_create",
+                    json!({ "input": { "title": title, "spec": spec, "submit": submit } }),
+                )
                 .await?;
             if json_mode {
                 print_json(&v);
             } else {
-                println!("✓ 已创建自主任务 {} [{}]：{}", s(&v, "id"), s(&v, "status"), s(&v, "title"));
+                println!(
+                    "✓ 已创建自主任务 {} [{}]：{}",
+                    s(&v, "id"),
+                    s(&v, "status"),
+                    s(&v, "title")
+                );
             }
         }
         TaskCmd::Submit { id } => {
             let v = b.call(c, "task_submit", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 任务已提交进入 {}", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 任务已提交进入 {}", s(&v, "status"))
+            }
         }
         TaskCmd::Steer { id, message } => {
-            let v = b.call(c, "task_steer", json!({ "id": id, "message": message })).await?;
+            let v = b
+                .call(c, "task_steer", json!({ "id": id, "message": message }))
+                .await?;
             if json_mode {
                 print_json(&v);
             } else {
@@ -943,20 +1208,57 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
             }
         }
         TaskCmd::Queue { id, message } => {
-            let v = b.call(c, "task_queue_input", json!({ "id": id, "message": message })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已追加排队追问（任务 {}）", s(&v, "id")) }
+            let v = b
+                .call(
+                    c,
+                    "task_queue_input",
+                    json!({ "id": id, "message": message }),
+                )
+                .await?;
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已追加排队追问（任务 {}）", s(&v, "id"))
+            }
         }
         TaskCmd::Interrupt { id, reason } => {
-            let v = b.call(c, "task_interrupt", json!({ "id": id, "reason": reason })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已中断当前轮次（状态 {}）", s(&v, "status")) }
+            let v = b
+                .call(c, "task_interrupt", json!({ "id": id, "reason": reason }))
+                .await?;
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已中断当前轮次（状态 {}）", s(&v, "status"))
+            }
         }
         TaskCmd::Revert { id, turn_seq } => {
-            let v = b.call(c, "task_revert_checkpoint", json!({ "id": id, "turnSeq": turn_seq })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已回退工作区至 Turn #{turn_seq}（状态 {}）", s(&v, "status")) }
-        }
-        TaskCmd::Diff { id, scope, turn_seq } => {
             let v = b
-                .call(c, "task_diff", json!({ "id": id, "scope": scope, "turnSeq": turn_seq }))
+                .call(
+                    c,
+                    "task_revert_checkpoint",
+                    json!({ "id": id, "turnSeq": turn_seq }),
+                )
+                .await?;
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!(
+                    "✓ 已回退工作区至 Turn #{turn_seq}（状态 {}）",
+                    s(&v, "status")
+                )
+            }
+        }
+        TaskCmd::Diff {
+            id,
+            scope,
+            turn_seq,
+        } => {
+            let v = b
+                .call(
+                    c,
+                    "task_diff",
+                    json!({ "id": id, "scope": scope, "turnSeq": turn_seq }),
+                )
                 .await?;
             if json_mode {
                 print_json(&v);
@@ -1047,17 +1349,31 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
                     }),
                 )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已提交审批决策（任务状态 {}）", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已提交审批决策（任务状态 {}）", s(&v, "status"))
+            }
         }
         TaskCmd::Input { id, answers_json } => {
             let answers: Value = serde_json::from_str(&answers_json)?;
             let v = b
-                .call(c, "task_provide_input", json!({ "id": id, "answers": answers }))
+                .call(
+                    c,
+                    "task_provide_input",
+                    json!({ "id": id, "answers": answers }),
+                )
                 .await?;
-            if json_mode { print_json(&v) } else { println!("✓ 已提交澄清输入（任务状态 {}）", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 已提交澄清输入（任务状态 {}）", s(&v, "status"))
+            }
         }
         TaskCmd::Validate { id } => {
-            let v = b.call(c, "task_run_validation", json!({ "id": id })).await?;
+            let v = b
+                .call(c, "task_run_validation", json!({ "id": id }))
+                .await?;
             print_json(&v);
         }
         TaskCmd::Deliver {
@@ -1085,23 +1401,43 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
         }
         TaskCmd::Pause { id } => {
             let v = b.call(c, "task_pause", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 任务已进入 {}", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 任务已进入 {}", s(&v, "status"))
+            }
         }
         TaskCmd::Resume { id } => {
             let v = b.call(c, "task_resume", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 任务已恢复至 {}", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 任务已恢复至 {}", s(&v, "status"))
+            }
         }
         TaskCmd::Retry { id } => {
             let v = b.call(c, "task_retry", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 任务已重新入队 {}", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 任务已重新入队 {}", s(&v, "status"))
+            }
         }
         TaskCmd::Cancel { id } => {
             let v = b.call(c, "task_cancel", json!({ "id": id })).await?;
-            if json_mode { print_json(&v) } else { println!("✓ 任务已进入 {}", s(&v, "status")) }
+            if json_mode {
+                print_json(&v)
+            } else {
+                println!("✓ 任务已进入 {}", s(&v, "status"))
+            }
         }
         TaskCmd::Rm { id } => {
             b.call(c, "task_delete", json!({ "id": id })).await?;
-            if json_mode { print_json(&json!({ "deleted": id })) } else { println!("✓ 已删除任务 {id}") }
+            if json_mode {
+                print_json(&json!({ "deleted": id }))
+            } else {
+                println!("✓ 已删除任务 {id}")
+            }
         }
         TaskCmd::Workflows => print_json(&b.call(c, "workflow_templates", json!({})).await?),
         TaskCmd::Policies => print_json(&b.call(c, "provider_policies", json!({})).await?),
@@ -1141,19 +1477,37 @@ pub async fn run_task(b: &HybridBackend, c: &CallerInfo, cmd: TaskCmd, json_mode
             }
         }
         TaskCmd::ProfileRm { id } => {
-            b.call(c, "agent_profile_delete", json!({ "id": id })).await?;
+            b.call(c, "agent_profile_delete", json!({ "id": id }))
+                .await?;
             if json_mode {
                 print_json(&json!({ "deleted": id }));
             } else {
                 println!("✓ 已删除 Agent Profile {id}");
             }
         }
-        TaskCmd::Probe { id } => print_json(&b.call(c, "agent_profile_probe", json!({ "id": id })).await?),
-        TaskCmd::Approvals { task_id } => print_json(&b.call(c, "task_approvals", json!({ "taskId": task_id })).await?),
-        TaskCmd::Artifacts { task_id } => print_json(&b.call(c, "artifact_list", json!({ "taskId": task_id })).await?),
-        TaskCmd::Links { object_type, object_id } => {
-            print_json(&b.call(c, "object_links_for", json!({ "objectType": object_type, "objectId": object_id })).await?)
-        }
+        TaskCmd::Probe { id } => print_json(
+            &b.call(c, "agent_profile_probe", json!({ "id": id }))
+                .await?,
+        ),
+        TaskCmd::Approvals { task_id } => print_json(
+            &b.call(c, "task_approvals", json!({ "taskId": task_id }))
+                .await?,
+        ),
+        TaskCmd::Artifacts { task_id } => print_json(
+            &b.call(c, "artifact_list", json!({ "taskId": task_id }))
+                .await?,
+        ),
+        TaskCmd::Links {
+            object_type,
+            object_id,
+        } => print_json(
+            &b.call(
+                c,
+                "object_links_for",
+                json!({ "objectType": object_type, "objectId": object_id }),
+            )
+            .await?,
+        ),
     }
     Ok(())
 }

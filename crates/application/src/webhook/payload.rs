@@ -169,6 +169,8 @@ pub fn event_catalog() -> Vec<WebhookEventCatalogItem> {
 pub struct NormalizedWebhookEvent {
     /// 用于 `(endpoint_id, dedup_key)` 幂等去重的稳定事件指纹。
     pub dedup_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_event_seq: Option<u64>,
     pub event_type: String,
     pub occurred_at: String,
     pub source_system: String,
@@ -204,6 +206,7 @@ impl NormalizedWebhookEvent {
             .unwrap_or("seevon.webhook.ping");
         if et.starts_with("gitlab.mr.") {
             Self {
+                task_event_seq: None,
                 dedup_key: format!("test:{et}:{}", uuid::Uuid::new_v4()),
                 event_type: et.to_string(),
                 occurred_at: now,
@@ -233,6 +236,7 @@ impl NormalizedWebhookEvent {
             }
         } else if et.starts_with("jira.") {
             Self {
+                task_event_seq: None,
                 dedup_key: format!("test:{et}:{}", uuid::Uuid::new_v4()),
                 event_type: et.to_string(),
                 occurred_at: now,
@@ -260,6 +264,7 @@ impl NormalizedWebhookEvent {
             }
         } else {
             Self {
+                task_event_seq: None,
                 dedup_key: format!("test:ping:{}", uuid::Uuid::new_v4()),
                 event_type: "seevon.webhook.ping".into(),
                 occurred_at: now,
@@ -456,7 +461,7 @@ pub fn render_payload(
                 hints.insert("mcpArguments".into(), args.clone());
             }
 
-            let body = json!({
+            let mut body = json!({
                 "schemaVersion": 1,
                 "deliveryId": delivery_id,
                 "eventId": event.dedup_key,
@@ -490,6 +495,9 @@ pub fn render_payload(
                 },
                 "seevonHints": Value::Object(hints),
             });
+            if let Some(seq) = event.task_event_seq {
+                body["taskEventSeq"] = json!(seq);
+            }
             Ok(serde_json::to_string(&body)?)
         }
 
@@ -523,7 +531,10 @@ pub fn render_payload(
             let mut root = serde_json::Map::new();
             if let Some(secret) = signing_secret.map(str::trim).filter(|s| !s.is_empty()) {
                 root.insert("timestamp".into(), Value::String(timestamp_sec.to_string()));
-                root.insert("sign".into(), Value::String(feishu_sign(secret, timestamp_sec)));
+                root.insert(
+                    "sign".into(),
+                    Value::String(feishu_sign(secret, timestamp_sec)),
+                );
             }
             root.insert("msg_type".into(), Value::String("interactive".into()));
             root.insert(
@@ -673,7 +684,9 @@ fn render_safe_json_template(
     let trimmed = rendered.trim();
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         serde_json::from_str::<Value>(trimmed).map_err(|e| {
-            Error::Other(format!("自定义 Webhook JSON 模板渲染后不是合法的 JSON：{e}"))
+            Error::Other(format!(
+                "自定义 Webhook JSON 模板渲染后不是合法的 JSON：{e}"
+            ))
         })?;
     }
     Ok(rendered)
@@ -740,7 +753,8 @@ mod tests {
             WebhookPayloadFormat::Wecom,
             WebhookPayloadFormat::Slack,
         ] {
-            let out = render_payload(fmt, None, "deliv-1", &ev, Some("sec_123"), 1700000000).unwrap();
+            let out =
+                render_payload(fmt, None, "deliv-1", &ev, Some("sec_123"), 1700000000).unwrap();
             let parsed: Value = serde_json::from_str(&out).unwrap();
             if fmt == WebhookPayloadFormat::Feishu {
                 assert!(parsed.get("sign").is_some());
@@ -759,7 +773,16 @@ mod tests {
         )
         .unwrap();
         let parsed: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(parsed["admin"], Value::Bool(false), "恶双引号绝不能逃逸篡改 JSON 结构");
-        assert!(parsed["message"].as_str().unwrap().contains("\"admin\": true"));
+        assert_eq!(
+            parsed["admin"],
+            Value::Bool(false),
+            "恶双引号绝不能逃逸篡改 JSON 结构"
+        );
+        assert!(
+            parsed["message"]
+                .as_str()
+                .unwrap()
+                .contains("\"admin\": true")
+        );
     }
 }

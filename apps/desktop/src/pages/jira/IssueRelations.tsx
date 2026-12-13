@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { mergeIssuePage } from "../../lib/paging";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { GitBranch, Layers, Link2, Plus, X } from "lucide-react";
 import { api, errorMessage, type EpicIssues, type IssueChoice, type IssueDetail, type IssueRef, type IssueSummary, type LinkType } from "../../api";
 import { Avatar, ErrorBox, Skeleton, StatusPill, SysImg } from "../../components/common";
@@ -35,28 +36,29 @@ export function EpicIssuesList({ issueKey }: { issueKey: string }) {
   const [error, setError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
+  const generation = useRef(0);
+  const [offset, setOffset] = useState(0);
   const load = useCallback(async () => {
+    const current = ++generation.current;
     setError(null);
     setResult(null);
+    setLoadingMore(false);
+    setOffset(0);
     try {
-      setResult(await api.jiraEpicIssues(issueKey, 0, EPIC_PAGE_SIZE));
+      const page = await api.jiraEpicIssues(issueKey, 0, EPIC_PAGE_SIZE);
+      if (current !== generation.current) return;
+      setResult(page);
+      setOffset(page.issues.length);
+      if (!page.issues.length && page.total > 0) setError("未收到关联问题，请刷新重试");
     } catch (e) {
-      setError(errorMessage(e));
+      if (current === generation.current) setError(errorMessage(e));
     }
   }, [issueKey]);
 
   useEffect(() => {
-    let alive = true;
-    setError(null);
-    setResult(null);
-    api.jiraEpicIssues(issueKey, 0, EPIC_PAGE_SIZE).then(
-      (res) => alive && setResult(res),
-      (e) => alive && setError(errorMessage(e)),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [issueKey]);
+    void load();
+    return () => { generation.current++; };
+  }, [load]);
 
   useJiraIssueChange((updated) => {
     setResult((cur) => {
@@ -70,22 +72,22 @@ export function EpicIssuesList({ issueKey }: { issueKey: string }) {
 
   const loadMore = async () => {
     if (!result || loadingMore) return;
+    const current = generation.current;
     setLoadingMore(true);
     try {
-      const next = await api.jiraEpicIssues(issueKey, result.issues.length, EPIC_PAGE_SIZE);
-      setResult((cur) =>
-        cur
-          ? {
-              ...cur,
-              total: next.total,
-              issues: [...cur.issues, ...next.issues.filter((i) => !cur.issues.some((x) => x.key === i.key))],
-            }
-          : next,
-      );
+      const next = await api.jiraEpicIssues(issueKey, offset, EPIC_PAGE_SIZE);
+      if (current !== generation.current) return;
+      const end = offset + next.issues.length;
+      const merged = mergeIssuePage(result.issues, next.issues);
+      if (merged.length === result.issues.length || (end >= next.total && merged.length < next.total)) {
+        setError("关联问题列表已变化，请刷新后重试");
+      }
+      setOffset(end);
+      setResult(cur => cur && { ...cur, total: next.total, issues: mergeIssuePage(cur.issues, next.issues) });
     } catch (e) {
-      setError(errorMessage(e));
+      if (current === generation.current) setError(errorMessage(e));
     } finally {
-      setLoadingMore(false);
+      if (current === generation.current) setLoadingMore(false);
     }
   };
 
@@ -130,7 +132,7 @@ export function EpicIssuesList({ issueKey }: { issueKey: string }) {
               />
             ))}
           </ul>
-          {result.total > result.issues.length && (
+          {!error && result.total > offset && (
             <div>
               <button className="btn subtle small-btn" disabled={loadingMore} onClick={() => void loadMore()}>
                 {loadingMore ? "加载中…" : `加载更多（还有 ${result.total - result.issues.length} 条）`}

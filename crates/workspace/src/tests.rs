@@ -14,7 +14,11 @@ fn schema_has_zero_inbox_table() {
     let ws = Workspace::open(&dir.join("workspace.db")).unwrap();
     let conn = ws.conn.lock().unwrap();
     let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE lower(name) LIKE '%inbox%'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE lower(name) LIKE '%inbox%'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(count, 0, "Seevon 数据库不得包含任何 inbox 表或索引");
     let _ = std::fs::remove_dir_all(&dir);
@@ -230,7 +234,10 @@ fn sync_preserves_concurrent_edits_in_both_timestamp_orders_idempotently_and_exc
 
     ws_a.sync(&sync_root).unwrap();
     ws_b.sync(&sync_root).unwrap();
-    assert!(ws_b.list_tasks().unwrap().is_empty(), "自主任务不得通过同步文件夹同步");
+    assert!(
+        ws_b.list_tasks().unwrap().is_empty(),
+        "自主任务不得通过同步文件夹同步"
+    );
 
     // ---------------- 场景 1：incoming 时间戳较新（wins == true） ----------------
     let a_edit_1 = ws_a
@@ -256,11 +263,21 @@ fn sync_preserves_concurrent_edits_in_both_timestamp_orders_idempotently_and_exc
     // B 先导出较新修改，A 同步时 wins == true：主文档更新为 B 版本，A 本地版本存为确定性冲突副本
     ws_b.sync(&sync_root).unwrap();
     let rep_a1 = ws_a.sync(&sync_root).unwrap();
-    assert_eq!(rep_a1.conflicts, 1, "wins == true 并发修改应产生 1 份冲突副本");
-    assert_eq!(ws_a.doc(&doc_newer_peer.id).unwrap().unwrap().content, b_edit_1.content);
-    let expected_conflict_1 = crate::sync::conflict_doc_id(&a_edit_1.id, &a_edit_1.updated_by, a_edit_1.updated_at);
+    assert_eq!(
+        rep_a1.conflicts, 1,
+        "wins == true 并发修改应产生 1 份冲突副本"
+    );
+    assert_eq!(
+        ws_a.doc(&doc_newer_peer.id).unwrap().unwrap().content,
+        b_edit_1.content
+    );
+    let expected_conflict_1 =
+        crate::sync::conflict_doc_id(&a_edit_1.id, &a_edit_1.updated_by, a_edit_1.updated_at);
     assert!(crate::sync::safe_id(&expected_conflict_1));
-    let copy_1 = ws_a.doc(&expected_conflict_1).unwrap().expect("应生成确定性 ID 的冲突副本");
+    let copy_1 = ws_a
+        .doc(&expected_conflict_1)
+        .unwrap()
+        .expect("应生成确定性 ID 的冲突副本");
     assert_eq!(copy_1.title, "接口设计（冲突副本）");
     assert_eq!(copy_1.content, a_edit_1.content);
 
@@ -290,13 +307,17 @@ fn sync_preserves_concurrent_edits_in_both_timestamp_orders_idempotently_and_exc
 
     // B 执行同步：导出自身较新版本后读取 A 的较早并发记录（wins == false）
     let rep_b2 = ws_b.sync(&sync_root).unwrap();
-    assert_eq!(rep_b2.conflicts, 1, "wins == false 时绝不能静默丢弃对端较早的并发修改");
+    assert_eq!(
+        rep_b2.conflicts, 1,
+        "wins == false 时绝不能静默丢弃对端较早的并发修改"
+    );
     assert_eq!(
         ws_b.doc(&doc_older_peer.id).unwrap().unwrap().content,
         b_edit_2.content,
         "主文档应继续保持时间戳较新的本机版本"
     );
-    let expected_conflict_2 = crate::sync::conflict_doc_id(&a_edit_2.id, &a_edit_2.updated_by, a_edit_2.updated_at);
+    let expected_conflict_2 =
+        crate::sync::conflict_doc_id(&a_edit_2.id, &a_edit_2.updated_by, a_edit_2.updated_at);
     assert!(crate::sync::safe_id(&expected_conflict_2));
     let copy_2_on_b = ws_b
         .doc(&expected_conflict_2)
@@ -312,22 +333,48 @@ fn sync_preserves_concurrent_edits_in_both_timestamp_orders_idempotently_and_exc
 
     {
         let conn_a = ws_a.conn.lock().unwrap();
-        let log_a = sync_root.join("devices").join(format!("{}.jsonl", ws_a.device_id()));
+        let log_a = sync_root
+            .join("devices")
+            .join(format!("{}.jsonl", ws_a.device_id()));
         crate::sync::compact(&conn_a, &log_a).unwrap();
         let conn_b = ws_b.conn.lock().unwrap();
-        let log_b = sync_root.join("devices").join(format!("{}.jsonl", ws_b.device_id()));
+        let log_b = sync_root
+            .join("devices")
+            .join(format!("{}.jsonl", ws_b.device_id()));
         crate::sync::compact(&conn_b, &log_b).unwrap();
     }
 
     let rep_after_compact_a = ws_a.sync(&sync_root).unwrap();
     let rep_after_compact_b = ws_b.sync(&sync_root).unwrap();
-    assert_eq!(rep_after_compact_a.conflicts, 0, "快照重读不得重复生成冲突副本");
-    assert_eq!(rep_after_compact_b.conflicts, 0, "快照重读不得重复生成冲突副本");
+    assert_eq!(
+        rep_after_compact_a.conflicts, 0,
+        "快照重读不得重复生成冲突副本"
+    );
+    assert_eq!(
+        rep_after_compact_b.conflicts, 0,
+        "快照重读不得重复生成冲突副本"
+    );
 
-    assert_eq!(ws_a.docs("note").unwrap().len(), 2, "note 应仅有主文档 + 1 份冲突副本");
-    assert_eq!(ws_b.docs("note").unwrap().len(), 2, "对端也应看到回传的 note 冲突副本");
-    assert_eq!(ws_a.docs("page").unwrap().len(), 2, "page 应仅有主文档 + 1 份冲突副本");
-    assert_eq!(ws_b.docs("page").unwrap().len(), 2, "page 应仅有主文档 + 1 份冲突副本");
+    assert_eq!(
+        ws_a.docs("note").unwrap().len(),
+        2,
+        "note 应仅有主文档 + 1 份冲突副本"
+    );
+    assert_eq!(
+        ws_b.docs("note").unwrap().len(),
+        2,
+        "对端也应看到回传的 note 冲突副本"
+    );
+    assert_eq!(
+        ws_a.docs("page").unwrap().len(),
+        2,
+        "page 应仅有主文档 + 1 份冲突副本"
+    );
+    assert_eq!(
+        ws_b.docs("page").unwrap().len(),
+        2,
+        "page 应仅有主文档 + 1 份冲突副本"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -337,7 +384,12 @@ fn task_delegation_creates_typed_link_and_enforces_state_machine() {
     let dir = temp_dir("task-domain");
     let ws = Workspace::open(&dir.join("workspace.db")).unwrap();
 
-    let todo = ws.save_todo(TodoInput { title: "优化鉴权中间件".into(), ..Default::default() }).unwrap();
+    let todo = ws
+        .save_todo(TodoInput {
+            title: "优化鉴权中间件".into(),
+            ..Default::default()
+        })
+        .unwrap();
     let task = ws
         .create_task(CreateTaskInput {
             title: None,
@@ -369,9 +421,16 @@ fn task_delegation_creates_typed_link_and_enforces_state_machine() {
     assert_eq!(ws.backlinks("task", &task.id).unwrap()[0].id, todo.id);
 
     // 禁止从 DRAFT 直接跳到 DELIVERED
-    assert!(ws.transition_task_status(&task.id, TaskStatus::Delivered, Some(1)).is_err());
+    assert!(
+        ws.transition_task_status(&task.id, TaskStatus::Delivered, Some(1))
+            .is_err()
+    );
 
-    let mut edit = CreateTaskInput { title: Some("修改后的目标".into()), spec: task.spec.clone(), submit: false };
+    let mut edit = CreateTaskInput {
+        title: Some("修改后的目标".into()),
+        spec: task.spec.clone(),
+        submit: false,
+    };
     edit.spec.objective = "  补齐限流验证  ".into();
     edit.spec.source = Default::default();
     let edited = ws.update_task_draft(&task.id, edit.clone(), 1).unwrap();
@@ -382,22 +441,39 @@ fn task_delegation_creates_typed_link_and_enforces_state_machine() {
     assert_eq!(edited.spec.source, task.spec.source);
     assert_eq!(edited.objective, "补齐限流验证");
     assert_eq!(edited.spec.objective, edited.objective);
-    assert_eq!(ws.backlinks("todo", &todo.id).unwrap()[0].title, edited.title);
+    assert_eq!(
+        ws.backlinks("todo", &todo.id).unwrap()[0].title,
+        edited.title
+    );
     assert!(ws.update_task_draft(&task.id, edit.clone(), 1).is_err());
 
     edit.submit = true;
     let queued = ws.update_task_draft(&task.id, edit.clone(), 2).unwrap();
     assert_eq!(queued.revision, 3);
     assert_eq!(queued.status, TaskStatus::Queued);
-    assert_eq!(ws.get_task(&task.id).unwrap().unwrap().status, TaskStatus::Queued);
+    assert_eq!(
+        ws.get_task(&task.id).unwrap().unwrap().status,
+        TaskStatus::Queued
+    );
     assert!(ws.update_task_draft(&task.id, edit.clone(), 3).is_err());
-    assert!(ws.transition_task_status(&task.id, TaskStatus::Contextualizing, Some(1)).is_err());
+    assert!(
+        ws.transition_task_status(&task.id, TaskStatus::Contextualizing, Some(1))
+            .is_err()
+    );
 
     let cancelled = ws.cancel_task(&task.id, queued.revision).unwrap();
     assert_eq!(cancelled.status, TaskStatus::Cancelled);
     let mut active = cancelled;
-    for status in [TaskStatus::Queued, TaskStatus::Contextualizing, TaskStatus::Planning, TaskStatus::AwaitingApproval, TaskStatus::Running] {
-        active = ws.transition_task_status(&active.id, status, Some(active.revision)).unwrap();
+    for status in [
+        TaskStatus::Queued,
+        TaskStatus::Contextualizing,
+        TaskStatus::Planning,
+        TaskStatus::AwaitingApproval,
+        TaskStatus::Running,
+    ] {
+        active = ws
+            .transition_task_status(&active.id, status, Some(active.revision))
+            .unwrap();
     }
     let cancelling = ws.cancel_task(&active.id, active.revision).unwrap();
     assert_eq!(cancelling.status, TaskStatus::Cancelling);
@@ -426,7 +502,13 @@ fn doc_cascade_delete_and_restore() {
     let dir = temp_dir("doc-restore");
     let ws = Workspace::open(&dir.join("workspace.db")).unwrap();
 
-    let parent = ws.save_doc(DocInput { kind: "page".into(), title: "父页面".into(), ..Default::default() }).unwrap();
+    let parent = ws
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "父页面".into(),
+            ..Default::default()
+        })
+        .unwrap();
     let child = ws
         .save_doc(DocInput {
             kind: "page".into(),
@@ -440,7 +522,10 @@ fn doc_cascade_delete_and_restore() {
     assert!(ws.docs("page").unwrap().is_empty());
     assert_eq!(ws.restore_doc(&parent.id).unwrap(), 2);
     assert_eq!(ws.docs("page").unwrap().len(), 2);
-    assert_eq!(ws.doc(&child.id).unwrap().unwrap().parent_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(
+        ws.doc(&child.id).unwrap().unwrap().parent_id.as_deref(),
+        Some(parent.id.as_str())
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -511,7 +596,9 @@ fn patch_todo_and_doc_preserve_all_unspecified_fields_and_block_deleted_revival(
             parent_id: Some(parent.id.clone()),
             tags: vec!["架构".into()],
             pinned: true,
-            published_url: Some("https://wiki.example.com/pages/viewpage.action?pageId=1&pageVersion=1".into()),
+            published_url: Some(
+                "https://wiki.example.com/pages/viewpage.action?pageId=1&pageVersion=1".into(),
+            ),
             ..Default::default()
         })
         .unwrap();
@@ -540,7 +627,10 @@ fn patch_todo_and_doc_preserve_all_unspecified_fields_and_block_deleted_revival(
         ..Default::default()
     });
     assert!(late_save.is_err(), "软删除后的普通延迟保存必须被拒绝");
-    assert!(ws.doc(&doc.id).unwrap().unwrap().deleted, "文档必须仍在回收站");
+    assert!(
+        ws.doc(&doc.id).unwrap().unwrap().deleted,
+        "文档必须仍在回收站"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -555,19 +645,36 @@ fn sync_migration_compaction_preserves_peer_records_and_resolves_parent_cycles()
     let ws_c = Workspace::open(&dir.join("c.db")).unwrap();
 
     // A 创建两条记录并软删除其中一条；B 创建一条记录，通过旧目录同步
-    let todo_a = ws_a.save_todo(TodoInput { title: "来自设备A的待办".into(), ..Default::default() }).unwrap();
-    let todo_a_del = ws_a.save_todo(TodoInput { title: "A已删除的待办".into(), ..Default::default() }).unwrap();
+    let todo_a = ws_a
+        .save_todo(TodoInput {
+            title: "来自设备A的待办".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let todo_a_del = ws_a
+        .save_todo(TodoInput {
+            title: "A已删除的待办".into(),
+            ..Default::default()
+        })
+        .unwrap();
     ws_a.delete_todo(&todo_a_del.id).unwrap();
     ws_a.sync(&root_old).unwrap();
 
-    let todo_b = ws_b.save_todo(TodoInput { title: "来自设备B的待办".into(), ..Default::default() }).unwrap();
+    let todo_b = ws_b
+        .save_todo(TodoInput {
+            title: "来自设备B的待办".into(),
+            ..Default::default()
+        })
+        .unwrap();
     ws_b.sync(&root_old).unwrap();
 
     // 仅由 B 迁移至新同步目录，并强制触发日志压缩
     ws_b.sync(&root_new).unwrap();
     {
         let conn = ws_b.conn.lock().unwrap();
-        let b_log = root_new.join("devices").join(format!("{}.jsonl", ws_b.device_id()));
+        let b_log = root_new
+            .join("devices")
+            .join(format!("{}.jsonl", ws_b.device_id()));
         crate::sync::compact(&conn, &b_log).unwrap();
     }
 
@@ -576,19 +683,37 @@ fn sync_migration_compaction_preserves_peer_records_and_resolves_parent_cycles()
     let c_active: Vec<String> = ws_c.todos().unwrap().into_iter().map(|t| t.id).collect();
     assert!(c_active.contains(&todo_a.id), "设备C应恢复设备A的待办");
     assert!(c_active.contains(&todo_b.id), "设备C应恢复设备B的待办");
-    assert!(ws_c.todo(&todo_a_del.id).unwrap().unwrap().deleted, "设备C应保留设备A的删除墓碑");
+    assert!(
+        ws_c.todo(&todo_a_del.id).unwrap().unwrap().deleted,
+        "设备C应保留设备A的删除墓碑"
+    );
 
     // 验证两台设备各自合法移动知识库页面、合并后成环时能自动破环且不卡死
-    let page_1 = ws_b.save_doc(DocInput { kind: "page".into(), title: "页面1".into(), ..Default::default() }).unwrap();
-    let page_2 = ws_b.save_doc(DocInput { kind: "page".into(), title: "页面2".into(), ..Default::default() }).unwrap();
+    let page_1 = ws_b
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "页面1".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let page_2 = ws_b
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "页面2".into(),
+            ..Default::default()
+        })
+        .unwrap();
     // 直接保存自身为父节点必须报错拦截
-    assert!(ws_b.save_doc(DocInput {
-        id: Some(page_1.id.clone()),
-        kind: "page".into(),
-        title: "页面1".into(),
-        parent_id: Some(page_1.id.clone()),
-        ..Default::default()
-    }).is_err());
+    assert!(
+        ws_b.save_doc(DocInput {
+            id: Some(page_1.id.clone()),
+            kind: "page".into(),
+            title: "页面1".into(),
+            parent_id: Some(page_1.id.clone()),
+            ..Default::default()
+        })
+        .is_err()
+    );
 
     ws_b.sync(&root_new).unwrap();
     ws_c.sync(&root_new).unwrap();
@@ -603,7 +728,13 @@ fn sync_migration_compaction_preserves_peer_records_and_resolves_parent_cycles()
     assert!(cyc_report.conflicts >= 1, "成环合并应被识别并计入冲突处理");
 
     // 同步破环后可正常新建和移动其他页面，不会死循环持锁
-    let page_3 = ws_c.save_doc(DocInput { kind: "page".into(), title: "页面3".into(), ..Default::default() }).unwrap();
+    let page_3 = ws_c
+        .save_doc(DocInput {
+            kind: "page".into(),
+            title: "页面3".into(),
+            ..Default::default()
+        })
+        .unwrap();
     assert!(ws_c.move_doc(&page_3.id, Some(&page_1.id), 0.0).is_ok());
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -738,16 +869,28 @@ fn doc_attachments_save_patch_fts_search_and_sync() {
         )
         .unwrap();
     assert_eq!(patched_att.attachments, vec![att2.clone()]);
-    assert!(ws_a.search("网关容量压测报告", 10).unwrap().is_empty(), "替换掉的旧附件名不应继续命中");
-    assert_eq!(ws_a.search("鉴权服务契约规范", 10).unwrap()[0].id, created.id);
+    assert!(
+        ws_a.search("网关容量压测报告", 10).unwrap().is_empty(),
+        "替换掉的旧附件名不应继续命中"
+    );
+    assert_eq!(
+        ws_a.search("鉴权服务契约规范", 10).unwrap()[0].id,
+        created.id
+    );
 
     // 验证多设备同步携带文档附件元数据与底层二进制资源，且对端 FTS 同样可搜附件名
     ws_a.sync(&sync_root).unwrap();
     ws_b.sync(&sync_root).unwrap();
     let synced_doc = ws_b.doc(&created.id).unwrap().unwrap();
     assert_eq!(synced_doc.attachments, vec![att2]);
-    assert_eq!(ws_b.asset(&asset2.id).unwrap().unwrap().1, b"openapi: 3.1.0");
-    assert_eq!(ws_b.search("鉴权服务契约规范", 10).unwrap()[0].id, created.id);
+    assert_eq!(
+        ws_b.asset(&asset2.id).unwrap().unwrap().1,
+        b"openapi: 3.1.0"
+    );
+    assert_eq!(
+        ws_b.search("鉴权服务契约规范", 10).unwrap()[0].id,
+        created.id
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -833,9 +976,19 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
     assert_eq!(ws.device_id(), "v1-device-001");
     assert_eq!(ws.todos().unwrap().len(), 1);
     assert_eq!(ws.docs("note").unwrap().len(), 1);
-    assert!(ws.doc("daily-2026-10-01").unwrap().is_none(), "升级后残留 daily 应不再可见");
-    assert!(ws.search("旧版日记文本", 10).unwrap().is_empty(), "升级后残留 daily 应从 FTS 清理");
-    assert_eq!(ws.search("平滑迁移正文关键字", 10).unwrap().len(), 1, "升级后原有笔记 FTS 重建可命中");
+    assert!(
+        ws.doc("daily-2026-10-01").unwrap().is_none(),
+        "升级后残留 daily 应不再可见"
+    );
+    assert!(
+        ws.search("旧版日记文本", 10).unwrap().is_empty(),
+        "升级后残留 daily 应从 FTS 清理"
+    );
+    assert_eq!(
+        ws.search("平滑迁移正文关键字", 10).unwrap().len(),
+        1,
+        "升级后原有笔记 FTS 重建可命中"
+    );
 
     let backups_dir = dir.join("backups");
     let pre_v1_backups: Vec<_> = std::fs::read_dir(&backups_dir)
@@ -847,7 +1000,11 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
                 .is_some_and(|n| n.starts_with("workspace-pre-v1-") && n.ends_with(".db"))
         })
         .collect();
-    assert_eq!(pre_v1_backups.len(), 1, "升级非空 v1 磁盘库前必须自动生成一份 pre-v1 备份");
+    assert_eq!(
+        pre_v1_backups.len(),
+        1,
+        "升级非空 v1 磁盘库前必须自动生成一份 pre-v1 备份"
+    );
 
     // 3. 高版本数据库拒绝降级打开测试
     let future_db_path = dir.join("future-v99.db");
@@ -910,7 +1067,11 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
 
     // 破坏当前库业务数据（删除原笔记、新增干扰待办）
     ws.delete_doc("n-v1").unwrap();
-    ws.save_todo(TodoInput { title: "误操作新增待办".into(), ..Default::default() }).unwrap();
+    ws.save_todo(TodoInput {
+        title: "误操作新增待办".into(),
+        ..Default::default()
+    })
+    .unwrap();
     assert!(ws.docs("note").unwrap().is_empty());
     assert_eq!(ws.todos().unwrap().len(), 2);
 
@@ -920,7 +1081,11 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
     assert!(ws.restore_from(&bad_file).is_err());
     assert!(ws.restore_from(&dir.join("missing.db")).is_err());
     assert!(ws.restore_from(&future_db_path).is_err());
-    assert_eq!(ws.todos().unwrap().len(), 2, "恢复校验失败不得改动当前活跃库");
+    assert_eq!(
+        ws.todos().unwrap().len(),
+        2,
+        "恢复校验失败不得改动当前活跃库"
+    );
 
     // 从 v2 手工备份恢复
     let restored_v2 = ws.restore_from(&manual_backup).unwrap();
@@ -940,7 +1105,11 @@ fn schema_v1_to_v2_auto_backup_upgrade_downgrade_guard_and_backup_restore_roundt
                 .is_some_and(|n| n.starts_with("workspace-before-restore-") && n.ends_with(".db"))
         })
         .collect();
-    assert_eq!(before_restore_backups.len(), 1, "restore_from 前必须自动生成 before-restore 快照");
+    assert_eq!(
+        before_restore_backups.len(),
+        1,
+        "restore_from 前必须自动生成 before-restore 快照"
+    );
 
     // 直接从旧版 pre-v1 备份恢复并自动平滑迁移到 v2
     let restored_from_v1 = ws.restore_from(&pre_v1_backups[0]).unwrap();
@@ -1150,7 +1319,11 @@ fn v2_to_v3_migration_preserves_legacy_tasks_and_creates_pre_v2_backup() {
                 .is_some_and(|n| n.starts_with("workspace-pre-v2-") && n.ends_with(".db"))
         })
         .collect();
-    assert_eq!(pre_v2_backups.len(), 1, "升级非空 v2 库前必须自动生成 pre-v2 备份");
+    assert_eq!(
+        pre_v2_backups.len(),
+        1,
+        "升级非空 v2 库前必须自动生成 pre-v2 备份"
+    );
 
     // 存量 v2 任务可直接继续通过 v3 事件溯源命令推进
     let legacy = ws.get_task("legacy-t1").unwrap().unwrap();
@@ -1163,7 +1336,10 @@ fn v2_to_v3_migration_preserves_legacy_tasks_and_creates_pre_v2_backup() {
         .unwrap();
     assert_eq!(queued.status, TaskStatus::Queued);
     assert_eq!(queued.revision, 3);
-    assert_eq!(ws.list_task_events(Some("legacy-t1"), 0, 50).unwrap().len(), 1);
+    assert_eq!(
+        ws.list_task_events(Some("legacy-t1"), 0, 50).unwrap().len(),
+        1
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1342,8 +1518,14 @@ fn event_sourced_projector_matches_cursor_replay_and_never_syncs_runtime_tables(
     let projected_task = ws.get_task(&tid).unwrap().unwrap();
     assert_eq!(replayed.task.as_ref().unwrap(), &projected_task);
     assert_eq!(projected_task.status, TaskStatus::Delivered);
-    assert_eq!(replayed.checkpoints, ws.list_task_checkpoints(&tid).unwrap());
-    assert_eq!(replayed.queued_followups, ws.list_queued_followups(&tid).unwrap());
+    assert_eq!(
+        replayed.checkpoints,
+        ws.list_task_checkpoints(&tid).unwrap()
+    );
+    assert_eq!(
+        replayed.queued_followups,
+        ws.list_queued_followups(&tid).unwrap()
+    );
     assert_eq!(
         replayed.latest_validation,
         ws.latest_validation_result(&tid).unwrap()
@@ -1358,24 +1540,55 @@ fn event_sourced_projector_matches_cursor_replay_and_never_syncs_runtime_tables(
 
     // 2. 校验工作区独占租约与单调递增 fencing_token
     let lease_1 = ws
-        .acquire_workspace_lease("/tmp/repo-x", &tid, "run-1", CheckoutMode::InPlaceLocal, 1234, 60_000)
+        .acquire_workspace_lease(
+            "/tmp/repo-x",
+            &tid,
+            "run-1",
+            CheckoutMode::InPlaceLocal,
+            1234,
+            60_000,
+        )
         .unwrap();
     assert_eq!(lease_1.fencing_token, 1);
     assert!(
-        ws.acquire_workspace_lease("/tmp/repo-x", "other-task", "run-2", CheckoutMode::InPlaceLocal, 1235, 60_000)
-            .is_err(),
+        ws.acquire_workspace_lease(
+            "/tmp/repo-x",
+            "other-task",
+            "run-2",
+            CheckoutMode::InPlaceLocal,
+            1235,
+            60_000
+        )
+        .is_err(),
         "未过期的原位独占租约必须拒绝其他任务抢占"
     );
     ws.release_workspace_lease("/tmp/repo-x", lease_1.fencing_token)
         .unwrap();
     let lease_2 = ws
-        .acquire_workspace_lease("/tmp/repo-x", "other-task", "run-2", CheckoutMode::InPlaceLocal, 1235, 60_000)
+        .acquire_workspace_lease(
+            "/tmp/repo-x",
+            "other-task",
+            "run-2",
+            CheckoutMode::InPlaceLocal,
+            1235,
+            60_000,
+        )
         .unwrap();
     assert_eq!(lease_2.fencing_token, 2);
     assert!(
         !ws.heartbeat_workspace_lease("/tmp/repo-x", lease_1.fencing_token, 60_000)
             .unwrap(),
         "过期 fencing_token 续租必须被拒绝"
+    );
+
+    ws.conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE workspace_leases SET expires_at=0", [])
+        .unwrap();
+    assert!(
+        !ws.heartbeat_workspace_lease("/tmp/repo-x", lease_2.fencing_token, 60_000)
+            .unwrap()
     );
 
     // 3. 校验 Seevon/v1/ 同步严格排除 task_events / checkpoints / followups / leases
@@ -1400,7 +1613,10 @@ fn webhook_outbox_deduplication_retry_and_sync_exclusion() {
             url: "http://127.0.0.1:18789/hooks/seevon".into(),
             enabled: true,
             payload_format: WebhookPayloadFormat::Json,
-            events: vec!["jira.issue.assigned".into(), "gitlab.mr.review_requested".into()],
+            events: vec![
+                "jira.issue.assigned".into(),
+                "gitlab.mr.review_requested".into(),
+            ],
             filters: WebhookFilters {
                 projects: vec!["AUTH".into(), "team/".into()],
                 keywords: Vec::new(),
@@ -1462,8 +1678,30 @@ fn webhook_outbox_deduplication_retry_and_sync_exclusion() {
     )
     .unwrap();
     assert_eq!(
-        ws.get_webhook_endpoint(&ep.id).unwrap().unwrap().consecutive_failures,
+        ws.get_webhook_endpoint(&ep.id)
+            .unwrap()
+            .unwrap()
+            .consecutive_failures,
         1
+    );
+    let second = ws
+        .enqueue_webhook_delivery(EnqueueWebhookDeliveryInput {
+            id: None,
+            endpoint_id: ep.id.clone(),
+            dedup_key: "later".into(),
+            event_type: "task.delivered".into(),
+            object_key: "AUTH-12".into(),
+            title: "later".into(),
+            request_body: "{}".into(),
+            max_attempts: 4,
+            due_at: 1500,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(ws.reset_webhook_delivery_for_retry(&second.id).is_err());
+    assert_eq!(
+        ws.list_due_webhook_deliveries(5000, 10).unwrap()[0].id,
+        first.id
     );
     assert!(ws.list_due_webhook_deliveries(3000, 10).unwrap().is_empty());
     assert_eq!(ws.list_due_webhook_deliveries(5000, 10).unwrap().len(), 1);
@@ -1471,6 +1709,10 @@ fn webhook_outbox_deduplication_retry_and_sync_exclusion() {
     // 重试投递成功 -> 连续失败计数清零
     ws.complete_webhook_delivery_success(&first.id, 200, 35, r#"{"ok":true}"#)
         .unwrap();
+    assert_eq!(
+        ws.list_due_webhook_deliveries(5000, 10).unwrap()[0].id,
+        second.id
+    );
     let refreshed_ep = ws.get_webhook_endpoint(&ep.id).unwrap().unwrap();
     assert_eq!(refreshed_ep.consecutive_failures, 0);
     assert!(refreshed_ep.last_error.is_none());
@@ -1495,7 +1737,7 @@ fn webhook_outbox_deduplication_retry_and_sync_exclusion() {
     assert!(!updated_ep.enabled);
     assert_eq!(
         ws.list_webhook_deliveries(Some(&ep.id), 20).unwrap().len(),
-        1,
+        2,
         "编辑/禁用端点后必须保留既有投递日志"
     );
     let dup_after_edit = ws
@@ -1520,7 +1762,253 @@ fn webhook_outbox_deduplication_retry_and_sync_exclusion() {
     ws.sync(&sync_root).unwrap();
     peer_ws.sync(&sync_root).unwrap();
     assert!(peer_ws.list_webhook_endpoints().unwrap().is_empty());
-    assert!(peer_ws.list_webhook_deliveries(None, 20).unwrap().is_empty());
+    assert!(
+        peer_ws
+            .list_webhook_deliveries(None, 20)
+            .unwrap()
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sync_retries_repaired_records_and_unicode_search_preserves_connection() {
+    let dir = temp_dir("repair");
+    let a = Workspace::open(&dir.join("a.db")).unwrap();
+    let b = Workspace::open(&dir.join("b.db")).unwrap();
+    a.save_todo(TodoInput {
+        title: "test".into(),
+        notes: "İ中文测试".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(a.search("中文测试", 10).unwrap()[0].snippet, "İ中文测试");
+    a.sync(&dir).unwrap();
+    let path = dir.join("devices").join(format!("{}.jsonl", a.device_id()));
+    let bytes = std::fs::read(&path).unwrap();
+    let mut bad = bytes.clone();
+    bad[0] = b'!';
+    std::fs::write(&path, bad).unwrap();
+    assert!(b.sync(&dir).is_err());
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(b.sync(&dir).unwrap().imported, 1);
+    assert_eq!(b.sync(&dir).unwrap().imported, 0);
+    assert_eq!(b.todos().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn v4_summary_and_index_migration_preserves_edits() {
+    let dir = temp_dir("v4");
+    let path = dir.join("test.db");
+    let id = {
+        let ws = Workspace::open(&path).unwrap();
+        let doc = ws
+            .save_doc(DocInput {
+                kind: "note".into(),
+                title: "hello".into(),
+                content: "旧内容abc".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        ws.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE search_keys;
+          ALTER TABLE docs DROP COLUMN excerpt; ALTER TABLE docs DROP COLUMN attachment_count;
+          UPDATE meta SET value='4' WHERE key='schema_version';",
+            )
+            .unwrap();
+        doc.id
+    };
+    let ws = Workspace::open(&path).unwrap();
+    assert_eq!(ws.doc_summary(&id).unwrap().excerpt, "旧内容abc");
+    ws.patch_doc(
+        &id,
+        DocPatch {
+            content: Some("替换后的正文".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(ws.search("旧内容", 5).unwrap().is_empty());
+    assert_eq!(ws.search("替换后", 5).unwrap().len(), 1);
+    assert_eq!(ws.docs("note").unwrap()[0].excerpt, "替换后的正文");
+    drop(ws);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn outbox_cursor_does_not_advance_on_failed_insert() {
+    let ws = Workspace::open(Path::new(":memory:")).unwrap();
+    ws.enqueue_task_deliveries(12, vec![]).unwrap();
+    let input = EnqueueWebhookDeliveryInput {
+        id: None,
+        endpoint_id: "missing".into(),
+        dedup_key: "k".into(),
+        event_type: "task.failed".into(),
+        object_key: "t".into(),
+        title: "task".into(),
+        request_body: "{}".into(),
+        max_attempts: 1,
+        due_at: 0,
+    };
+    assert!(ws.enqueue_task_deliveries(13, vec![input]).is_err());
+    ws.enqueue_task_deliveries(11, vec![]).unwrap();
+    assert_eq!(
+        ws.get_meta("webhook_task_seq").unwrap().as_deref(),
+        Some("12")
+    );
+}
+
+#[test]
+fn search_keeps_status_and_short_literal_queries_after_reindex() {
+    let ws = Workspace::open(Path::new(":memory:")).unwrap();
+    let todo = ws
+        .save_todo(TodoInput {
+            title: "A_100%".into(),
+            notes: "共同关键字".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    ws.set_todo_done(&todo.id, true).unwrap();
+    let doc = ws
+        .save_doc(DocInput {
+            kind: "note".into(),
+            title: "笔记".into(),
+            content: "共同关键字".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let hits = ws.search("共同关键字", 10).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter()
+            .any(|hit| hit.id == todo.id && hit.done && hit.kind == "todo")
+    );
+    assert!(
+        hits.iter()
+            .any(|hit| hit.id == doc.id && !hit.done && hit.kind == "note")
+    );
+    assert_eq!(ws.search("笔记", 1).unwrap()[0].id, doc.id);
+    for literal in ["%", "_"] {
+        assert_eq!(ws.search(literal, 10).unwrap().len(), 1);
+    }
+    ws.delete_doc(&doc.id).unwrap();
+    assert_eq!(ws.search("共同关键字", 10).unwrap().len(), 1);
+}
+
+#[test]
+fn independent_connections_preserve_disjoint_patches_and_exclude_second_run() {
+    use seevon_domain::CheckoutMode;
+    let dir = temp_dir("writers");
+    let path = dir.join("workspace.db");
+    let a = Workspace::open(&path).unwrap();
+    let b = Workspace::open(&path).unwrap();
+    for _ in 0..16 {
+        let doc = a
+            .save_doc(DocInput {
+                kind: "note".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                start.wait();
+                a.patch_doc(
+                    &doc.id,
+                    DocPatch {
+                        title: Some("new title".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            });
+            start.wait();
+            b.patch_doc(
+                &doc.id,
+                DocPatch {
+                    content: Some("new body".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        });
+        let saved = a.doc(&doc.id).unwrap().unwrap();
+        assert_eq!(saved.title, "new title");
+        assert_eq!(saved.content, "new body");
+    }
+    let lease = a
+        .acquire_workspace_lease("repo", "task", "run1", CheckoutMode::InPlaceLocal, 1, 60000)
+        .unwrap();
+    assert!(b.remaining_task_lease_ms("repo", "task").unwrap() > 0);
+    for id in ["run1", "run2"] {
+        assert!(matches!(
+            b.acquire_workspace_lease("repo", "task", id, CheckoutMode::InPlaceLocal, 1, 60000),
+            Err(Error::Conflict(_))
+        ));
+    }
+    assert!(
+        a.heartbeat_workspace_lease("repo", lease.fencing_token, 60000)
+            .unwrap()
+    );
+    a.release_workspace_lease("repo", lease.fencing_token)
+        .unwrap();
+    assert!(
+        b.acquire_workspace_lease("repo", "task", "run2", CheckoutMode::InPlaceLocal, 1, 60000)
+            .unwrap()
+            .fencing_token
+            > lease.fencing_token
+    );
+    drop((a, b));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn multi_batch_sync_commits_only_valid_lines_and_resumes_at_the_bad_record() {
+    let dir = temp_dir("sync-batches");
+    let a = Workspace::open(&dir.join("a.db")).unwrap();
+    let b = Workspace::open(&dir.join("b.db")).unwrap();
+    for i in 0..580 {
+        a.save_doc(DocInput {
+            kind: "note".into(),
+            title: format!("note {i}"),
+            content: "abc ".repeat(512),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    assert_eq!(a.sync(&dir).unwrap().exported, 580);
+    assert_eq!(a.sync(&dir).unwrap().exported, 0);
+    let file = dir.join("devices").join(format!("{}.jsonl", a.device_id()));
+    let bytes = std::fs::read(&file).unwrap();
+    let offset = bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .nth(519)
+        .unwrap()
+        .0
+        + 1;
+    let mut bad = bytes.clone();
+    bad[offset] = b'!';
+    std::fs::write(&file, bad).unwrap();
+    assert!(
+        b.sync(&dir)
+            .unwrap_err()
+            .to_string()
+            .contains(&offset.to_string())
+    );
+    assert_eq!(b.docs("note").unwrap().len(), 520);
+    std::fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
+    assert_eq!(b.sync(&dir).unwrap().imported, 59);
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(b.sync(&dir).unwrap().imported, 1);
+    assert_eq!(b.sync(&dir).unwrap().imported, 0);
+    assert_eq!(b.docs("note").unwrap().len(), 580);
+    drop((a, b));
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -8,7 +8,9 @@ use seevon_core::secrets::Secret;
 use seevon_core::{ConnectionInfo, Error, McpAccessConfig, Result, Service};
 use serde::{Deserialize, Serialize};
 
-use crate::context::{ATTENTION_EVENT, AppContext, SETTINGS_CHANGED_EVENT, confirms_login_required};
+use crate::context::{
+    ATTENTION_EVENT, AppContext, SETTINGS_CHANGED_EVENT, confirms_login_required,
+};
 
 pub const WEB_SERVICES: [Service; 2] = [Service::Jira, Service::Confluence];
 const WEB_STATUS_TIMEOUT: Duration = Duration::from_secs(8);
@@ -31,7 +33,8 @@ pub enum WebAccess {
 
 pub async fn web_access_status(ctx: &AppContext) -> Result<HashMap<Service, WebAccess>> {
     let [jira, wiki] = WEB_SERVICES;
-    let (jira_access, wiki_access) = tokio::try_join!(web_access(ctx, jira), web_access(ctx, wiki))?;
+    let (jira_access, wiki_access) =
+        tokio::try_join!(web_access(ctx, jira), web_access(ctx, wiki))?;
     Ok([(jira, jira_access), (wiki, wiki_access)]
         .into_iter()
         .filter_map(|(service, access)| access.map(|access| (service, access)))
@@ -42,7 +45,9 @@ async fn web_access(ctx: &AppContext, service: Service) -> Result<Option<WebAcce
     if ctx.secret(service, Secret::Session)?.is_some() {
         return Ok(Some(WebAccess::Session));
     }
-    let Ok(svc) = ctx.context(service) else { return Ok(None) };
+    let Ok(svc) = ctx.context(service) else {
+        return Ok(None);
+    };
     let response = svc
         .http
         .get(format!("{}{}", svc.base_url, probe_path(service)))
@@ -51,7 +56,9 @@ async fn web_access(ctx: &AppContext, service: Service) -> Result<Option<WebAcce
         .send()
         .await;
     let access = match response {
-        Ok(response) if confirms_login_required(&response, &svc.base_url) => WebAccess::LoginRequired,
+        Ok(response) if confirms_login_required(&response, &svc.base_url) => {
+            WebAccess::LoginRequired
+        }
         Ok(response) if response.status().is_success() => WebAccess::Token,
         _ => WebAccess::Unavailable,
     };
@@ -114,7 +121,9 @@ pub fn get_settings(ctx: &AppContext) -> Result<Settings> {
                 base_url: config.endpoint(service).base_url.clone(),
                 has_token: ctx.secret(service, Secret::Token)?.is_some(),
                 supports_web_login: WEB_SERVICES.contains(&service),
-                web_username: ctx.secret(service, Secret::WebUsername)?.unwrap_or_default(),
+                web_username: ctx
+                    .secret(service, Secret::WebUsername)?
+                    .unwrap_or_default(),
                 has_web_password: ctx.secret(service, Secret::WebPassword)?.is_some(),
             })
         })
@@ -312,8 +321,14 @@ pub async fn doctor_report(ctx: &AppContext, probe_network: bool) -> Result<Doct
             Ok((todos, tasks))
         })
         .await?;
-    let jira_indexed_issues = ctx.run_issue_index(|i| i.stats().map(|s| s.count)).await.unwrap_or(0);
-    let wiki_indexed_pages = ctx.run_wiki_index(|i| i.stats().map(|s| s.count)).await.unwrap_or(0);
+    let jira_indexed_issues = ctx
+        .run_issue_index(|i| i.stats().map(|s| s.count))
+        .await
+        .unwrap_or(0);
+    let wiki_indexed_pages = ctx
+        .run_wiki_index(|i| i.stats().map(|s| s.count))
+        .await
+        .unwrap_or(0);
 
     let mut services = Vec::new();
     for svc in Service::ALL {
@@ -404,7 +419,10 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(restarted.config().proxy.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(
+            restarted.config().proxy.as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
         restarted
             .workspace
             .create_task(seevon_workspace::CreateTaskInput {
@@ -493,14 +511,36 @@ mod tests {
             },
         )
         .unwrap();
-        let jira_view = updated.services.iter().find(|s| s.service == Service::Jira).unwrap();
+        let jira_view = updated
+            .services
+            .iter()
+            .find(|s| s.service == Service::Jira)
+            .unwrap();
         assert!(!jira_view.has_token);
-        assert!(jira_view.web_username.is_empty(), "切换实例未填新密码时不得保留旧用户名");
-        assert!(!jira_view.has_web_password, "切换实例未填新密码时不得保留旧密码");
+        assert!(
+            jira_view.web_username.is_empty(),
+            "切换实例未填新密码时不得保留旧用户名"
+        );
+        assert!(
+            !jira_view.has_web_password,
+            "切换实例未填新密码时不得保留旧密码"
+        );
         assert!(ctx.secret(Service::Jira, Secret::Token).unwrap().is_none());
-        assert!(ctx.secret(Service::Jira, Secret::Session).unwrap().is_none());
-        assert!(ctx.secret(Service::Jira, Secret::WebUsername).unwrap().is_none());
-        assert!(ctx.secret(Service::Jira, Secret::WebPassword).unwrap().is_none());
+        assert!(
+            ctx.secret(Service::Jira, Secret::Session)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            ctx.secret(Service::Jira, Secret::WebUsername)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            ctx.secret(Service::Jira, Secret::WebPassword)
+                .unwrap()
+                .is_none()
+        );
 
         // 模拟切换前在途的旧保活或旧窗口尝试写回旧实例会话：必须因地址不匹配被拒绝
         ctx.replace_web_session_for_base(
@@ -510,13 +550,23 @@ mod tests {
             Some("JSESSIONID=rotated"),
         )
         .unwrap();
-        assert!(!ctx
-            .set_web_session_for_base(Service::Jira, "https://jira-a.example.com", "JSESSIONID=late")
-            .unwrap());
-        assert!(ctx.secret(Service::Jira, Secret::Session).unwrap().is_none());
+        assert!(
+            !ctx.set_web_session_for_base(
+                Service::Jira,
+                "https://jira-a.example.com",
+                "JSESSIONID=late"
+            )
+            .unwrap()
+        );
+        assert!(
+            ctx.secret(Service::Jira, Secret::Session)
+                .unwrap()
+                .is_none()
+        );
 
         // 为新实例绑定新账号后，在途的旧身份慢响应写回 scope_a 不会串入新账号缓存
-        ctx.set_secret(Service::Jira, Secret::Token, "pat-instance-b").unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat-instance-b")
+            .unwrap();
         scope_a.put(&ctx.cache, "jira:search:slow", &vec!["STALE-FROM-A"]);
         assert!(
             ctx.cache_get::<Vec<String>>(Service::Jira, "jira:search:slow")

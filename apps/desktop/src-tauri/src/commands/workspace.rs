@@ -92,6 +92,21 @@ pub async fn ws_save_doc(state: State<'_, AppState>, input: DocInput) -> Result<
 }
 
 #[tauri::command]
+pub async fn ws_patch_doc_with_summary(
+    state: State<'_, AppState>,
+    id: String,
+    patch: seevon_workspace::DocPatch,
+) -> Result<(Doc, DocSummary)> {
+    state
+        .ctx
+        .run_ws(move |ws| {
+            let doc = ws.patch_doc(&id, patch)?;
+            Ok((doc, ws.doc_summary(&id)?))
+        })
+        .await
+}
+
+#[tauri::command]
 pub async fn ws_move_doc(
     state: State<'_, AppState>,
     id: String,
@@ -139,7 +154,10 @@ pub async fn ws_backlinks(
     key: String,
 ) -> Result<Vec<Backlink>> {
     #[allow(unused_mut)]
-    let mut links = state.ctx.run_ws(move |ws| ws.backlinks(&system, &key)).await?;
+    let mut links = state
+        .ctx
+        .run_ws(move |ws| ws.backlinks(&system, &key))
+        .await?;
     #[cfg(not(feature = "intelligence"))]
     links.retain(|b| b.kind != "task" && b.item_type != "task");
     Ok(links)

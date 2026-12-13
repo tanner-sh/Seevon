@@ -9,6 +9,76 @@ use serde_json::{Value, json};
 
 use crate::output::{b, print_json, s, u};
 
+#[derive(clap::Args, Debug)]
+pub struct AddWebhook {
+    /// 可选固定端点 ID（留空则自动生成 UUID）
+    #[arg(long)]
+    id: Option<String>,
+    #[arg(short, long)]
+    name: String,
+    #[arg(short, long)]
+    url: String,
+    /// 输出格式：json | feishu | dingtalk | wecom | slack | custom_template
+    #[arg(short, long, default_value = "json")]
+    format: String,
+    /// 订阅事件类型（支持逗号分隔或重复传参，支持通配符如 `jira.*,gitlab.mr.review_requested`）
+    #[arg(
+        short,
+        long,
+        value_delimiter = ',',
+        default_value = "jira.issue.assigned,jira.issue.mentioned,gitlab.mr.review_requested"
+    )]
+    events: Vec<String>,
+    /// 项目过滤（如 Jira 项目 Key `AUTH` 或 GitLab 路径前缀 `team/`，逗号分隔）
+    #[arg(long, value_delimiter = ',')]
+    projects: Vec<String>,
+    /// 关键词过滤（标题或摘要需包含任一关键词，逗号分隔）
+    #[arg(long, value_delimiter = ',')]
+    keywords: Vec<String>,
+    /// 包含当前登录用户本人触发的动作（默认自动忽略本人操作防刷屏）
+    #[arg(long)]
+    include_self: bool,
+    /// HMAC / 飞书 / 钉钉签名密钥（安全写入系统钥匙串，不落明文配置）
+    #[arg(long)]
+    secret: Option<String>,
+    /// 自定义鉴权请求头，形如 `Authorization:Bearer xxx`（可多次传入，安全写入系统钥匙串）
+    #[arg(long = "header")]
+    headers: Vec<String>,
+    /// 自定义 JSON 模板字符串（当 `--format custom_template` 时使用）
+    #[arg(long)]
+    template: Option<String>,
+    /// 从文件读取自定义 JSON 模板
+    #[arg(long)]
+    template_file: Option<String>,
+    /// 代理路由策略：auto | direct | app_proxy
+    #[arg(long, default_value = "auto")]
+    proxy: String,
+    /// 请求超时毫秒数（2000~60000，默认 10000）
+    #[arg(long)]
+    timeout_ms: Option<u64>,
+    /// 失败最大重试次数（0~8，默认 4）
+    #[arg(long)]
+    max_retries: Option<u32>,
+    /// 命中事件时同时自动在 Seevon 中创建去重待办
+    #[arg(long)]
+    auto_todo: bool,
+    /// 命中事件时同时自动创建受控任务（默认 plan 只读规划且强制人工确认交付）
+    #[cfg(feature = "intelligence")]
+    #[arg(long)]
+    auto_task: bool,
+    /// 自动创建任务的模式：plan | draft | review
+    #[cfg(feature = "intelligence")]
+    #[arg(long, default_value = "plan")]
+    auto_task_mode: String,
+    /// 自动创建任务绑定的本地代码工作区目录
+    #[cfg(feature = "intelligence")]
+    #[arg(long)]
+    auto_task_workspace: Option<String>,
+    /// 创建后先保持禁用状态
+    #[arg(long)]
+    disabled: bool,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum WebhookCmd {
     /// 列出已配置的出站 Webhook 端点与当前健康状态
@@ -24,69 +94,7 @@ pub enum WebhookCmd {
         interval: Option<u32>,
     },
     /// 新增或覆盖一个出站 Webhook 端点
-    Add {
-        /// 可选固定端点 ID（留空则自动生成 UUID）
-        #[arg(long)]
-        id: Option<String>,
-        #[arg(short, long)]
-        name: String,
-        #[arg(short, long)]
-        url: String,
-        /// 输出格式：json | feishu | dingtalk | wecom | slack | custom_template
-        #[arg(short, long, default_value = "json")]
-        format: String,
-        /// 订阅事件类型（支持逗号分隔或重复传参，支持通配符如 `jira.*,gitlab.mr.review_requested`）
-        #[arg(short, long, value_delimiter = ',', default_value = "jira.issue.assigned,jira.issue.mentioned,gitlab.mr.review_requested")]
-        events: Vec<String>,
-        /// 项目过滤（如 Jira 项目 Key `AUTH` 或 GitLab 路径前缀 `team/`，逗号分隔）
-        #[arg(long, value_delimiter = ',')]
-        projects: Vec<String>,
-        /// 关键词过滤（标题或摘要需包含任一关键词，逗号分隔）
-        #[arg(long, value_delimiter = ',')]
-        keywords: Vec<String>,
-        /// 包含当前登录用户本人触发的动作（默认自动忽略本人操作防刷屏）
-        #[arg(long)]
-        include_self: bool,
-        /// HMAC / 飞书 / 钉钉签名密钥（安全写入系统钥匙串，不落明文配置）
-        #[arg(long)]
-        secret: Option<String>,
-        /// 自定义鉴权请求头，形如 `Authorization:Bearer xxx`（可多次传入，安全写入系统钥匙串）
-        #[arg(long = "header")]
-        headers: Vec<String>,
-        /// 自定义 JSON 模板字符串（当 `--format custom_template` 时使用）
-        #[arg(long)]
-        template: Option<String>,
-        /// 从文件读取自定义 JSON 模板
-        #[arg(long)]
-        template_file: Option<String>,
-        /// 代理路由策略：auto | direct | app_proxy
-        #[arg(long, default_value = "auto")]
-        proxy: String,
-        /// 请求超时毫秒数（2000~60000，默认 10000）
-        #[arg(long)]
-        timeout_ms: Option<u64>,
-        /// 失败最大重试次数（0~8，默认 4）
-        #[arg(long)]
-        max_retries: Option<u32>,
-        /// 命中事件时同时自动在 Seevon 中创建去重待办
-        #[arg(long)]
-        auto_todo: bool,
-        /// 命中事件时同时自动创建受控任务（默认 plan 只读规划且强制人工确认交付）
-        #[cfg(feature = "intelligence")]
-        #[arg(long)]
-        auto_task: bool,
-        /// 自动创建任务的模式：plan | draft | review
-        #[cfg(feature = "intelligence")]
-        #[arg(long, default_value = "plan")]
-        auto_task_mode: String,
-        /// 自动创建任务绑定的本地代码工作区目录
-        #[cfg(feature = "intelligence")]
-        #[arg(long)]
-        auto_task_workspace: Option<String>,
-        /// 创建后先保持禁用状态
-        #[arg(long)]
-        disabled: bool,
-    },
+    Add(Box<AddWebhook>),
     /// 启用指定 Webhook 端点
     Enable { id: String },
     /// 暂停指定 Webhook 端点
@@ -143,10 +151,16 @@ pub async fn run_webhook(
                 .call(caller, "webhook_endpoints_list", json!({}))
                 .await?;
             if json_mode {
-                return Ok(print_json(&v));
+                return {
+                    print_json(&v);
+                    Ok(())
+                };
             }
             let Some(items) = v.as_array() else {
-                return Ok(print_json(&v));
+                return {
+                    print_json(&v);
+                    Ok(())
+                };
             };
             if items.is_empty() {
                 println!("尚未配置出站 Webhook。可使用 `seevon webhook add --help` 查看创建示例。");
@@ -193,7 +207,11 @@ pub async fn run_webhook(
                     let st = &current["settings"];
                     println!(
                         "后台轮询：{} · 检查间隔：{} 秒 · 支持事件类型：{} 种",
-                        if b(st, "enabled") { "已开启" } else { "已关闭" },
+                        if b(st, "enabled") {
+                            "已开启"
+                        } else {
+                            "已关闭"
+                        },
                         u(st, "pollIntervalSeconds"),
                         current["catalog"].as_array().map_or(0, Vec::len)
                     );
@@ -238,36 +256,38 @@ pub async fn run_webhook(
             Ok(())
         }
 
-        WebhookCmd::Add {
-            id,
-            name,
-            url,
-            format,
-            events,
-            projects,
-            keywords,
-            include_self,
-            secret,
-            headers,
-            template,
-            template_file,
-            proxy,
-            timeout_ms,
-            max_retries,
-            auto_todo,
-            #[cfg(feature = "intelligence")]
-            auto_task,
-            #[cfg(feature = "intelligence")]
-            auto_task_mode,
-            #[cfg(feature = "intelligence")]
-            auto_task_workspace,
-            disabled,
-        } => {
+        WebhookCmd::Add(input) => {
+            let AddWebhook {
+                id,
+                name,
+                url,
+                format,
+                events,
+                projects,
+                keywords,
+                include_self,
+                secret,
+                headers,
+                template,
+                template_file,
+                proxy,
+                timeout_ms,
+                max_retries,
+                auto_todo,
+                #[cfg(feature = "intelligence")]
+                auto_task,
+                #[cfg(feature = "intelligence")]
+                auto_task_mode,
+                #[cfg(feature = "intelligence")]
+                auto_task_workspace,
+                disabled,
+            } = *input;
             let custom_template = match (template, template_file) {
                 (Some(t), _) => Some(t),
-                (None, Some(path)) => Some(std::fs::read_to_string(&path).map_err(|e| {
-                    Error::Other(format!("无法读取模板文件 `{path}`：{e}"))
-                })?),
+                (None, Some(path)) => Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| Error::Other(format!("无法读取模板文件 `{path}`：{e}")))?,
+                ),
                 (None, None) => None,
             };
             let secret_headers = if headers.is_empty() {
@@ -400,10 +420,16 @@ pub async fn run_webhook(
                 )
                 .await?;
             if json_mode {
-                return Ok(print_json(&v));
+                return {
+                    print_json(&v);
+                    Ok(())
+                };
             }
             let Some(items) = v.as_array() else {
-                return Ok(print_json(&v));
+                return {
+                    print_json(&v);
+                    Ok(())
+                };
             };
             if items.is_empty() {
                 println!("暂无 Webhook 投递记录。");
@@ -436,7 +462,11 @@ pub async fn run_webhook(
 
         WebhookCmd::Retry { delivery_id } => {
             let v = backend
-                .call(caller, "webhook_delivery_retry", json!({ "id": delivery_id }))
+                .call(
+                    caller,
+                    "webhook_delivery_retry",
+                    json!({ "id": delivery_id }),
+                )
                 .await?;
             if json_mode {
                 print_json(&v);

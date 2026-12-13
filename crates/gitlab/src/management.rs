@@ -329,6 +329,29 @@ impl GitlabClient {
         } else if !fields.is_empty() {
             request = request.json(&fields);
         }
+        if matches!(operation.output, Output::Text) {
+            let ranged = request
+                .try_clone()
+                .ok_or_else(|| bad("无法复制日志请求"))?
+                .header("Range", format!("bytes=-{max_bytes}"))
+                .header("Accept-Encoding", "identity")
+                .send()
+                .await?;
+            match ranged.status().as_u16() {
+                206 => {
+                    if let Some((start, total)) = ranged
+                        .headers()
+                        .get("Content-Range")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| tail_range(v, max_bytes))
+                    {
+                        return read_tail(ranged, max_bytes, start, Some(total)).await;
+                    }
+                }
+                400 | 416 => (),
+                _ => return read_tail(check(ranged).await?, max_bytes, 0, None).await,
+            }
+        }
         let response = check(request.send().await?).await?;
         let mut result = match operation.output {
             Output::Page => read_page(response, page, per_page).await,
@@ -346,7 +369,7 @@ impl GitlabClient {
                     json!({"items":items,"page":page,"perPage":per_page,"nextPage":next,"total":total}),
                 )
             }
-            Output::Text => read_tail(response, max_bytes).await,
+            Output::Text => read_tail(response, max_bytes, 0, None).await,
             Output::Empty => Ok(json!({"ok":true})),
             Output::Json => Ok(response.json().await?),
         }?;
@@ -405,13 +428,13 @@ fn project_management_result(operation: &str, search_scope: Option<&str>, result
         ("group", _) => {
             if let Some(group) = result.as_object_mut() {
                 group.retain(|key, value| {
-                    if matches!(key.as_str(), "projects" | "shared_projects") {
-                        if let Some(projects) = value.as_array_mut() {
-                            for project in projects {
-                                retain_fields(project, PROJECT_FIELDS);
-                            }
-                            return true;
+                    if matches!(key.as_str(), "projects" | "shared_projects")
+                        && let Some(projects) = value.as_array_mut()
+                    {
+                        for project in projects {
+                            retain_fields(project, PROJECT_FIELDS);
                         }
+                        return true;
                     }
                     GROUP_FIELDS.contains(&key.as_str())
                 });
@@ -463,11 +486,34 @@ async fn read_page(response: Response, page: u64, per_page: u64) -> Result<Value
     )
 }
 
-async fn read_tail(mut response: Response, limit: usize) -> Result<Value> {
+fn tail_range(header: &str, limit: usize) -> Option<(usize, usize)> {
+    let (bounds, total) = header.strip_prefix("bytes ")?.split_once('/')?;
+    let (start, end) = bounds.split_once('-')?;
+    let total = total.parse::<usize>().ok()?;
+    let start = start.parse::<usize>().ok()?;
+    (end.parse::<usize>().ok()?.checked_add(1)? == total && start == total.saturating_sub(limit))
+        .then_some((start, total))
+}
+
+#[test]
+fn range_must_cover_the_requested_tail() {
+    assert_eq!(tail_range("bytes 92-99/100", 8), Some((92, 100)));
+    assert_eq!(tail_range("bytes 0-7/100", 8), None);
+    assert_eq!(tail_range("bytes 99-99/100", 8), None);
+}
+
+async fn read_tail(
+    mut response: Response,
+    limit: usize,
+    offset: usize,
+    expected: Option<usize>,
+) -> Result<Value> {
     let mut tail = VecDeque::new();
-    let mut total = 0;
+    let mut total = offset;
     while let Some(chunk) = response.chunk().await? {
-        total += chunk.len();
+        total = total
+            .checked_add(chunk.len())
+            .ok_or_else(|| bad("日志长度异常"))?;
         if chunk.len() >= limit {
             tail.clear();
             tail.extend(&chunk[chunk.len() - limit..]);
@@ -476,6 +522,9 @@ async fn read_tail(mut response: Response, limit: usize) -> Result<Value> {
             tail.drain(..discard);
             tail.extend(&chunk);
         }
+    }
+    if expected.is_some_and(|n| n != total) {
+        return Err(bad("日志响应长度不匹配"));
     }
     let bytes = tail.make_contiguous();
     let bytes = if total > limit {
@@ -563,8 +612,13 @@ mod tests {
             }
             let mut request_body = vec![0; length];
             stream.read_exact(&mut request_body).await.unwrap();
+            let status = if headers.contains("Content-Range:") {
+                "206 Partial Content"
+            } else {
+                "200 OK"
+            };
             let response = format!(
-                "HTTP/1.1 200 OK\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len(),
             );
             stream.write_all(response.as_bytes()).await.unwrap();
@@ -633,6 +687,21 @@ mod tests {
                 "branch":"feature/a","content":"","commit_message":"empty file","last_commit_id":"abc"
             })
         );
+    }
+
+    #[tokio::test]
+    async fn trace_range_preserves_total_bytes() {
+        let (client, server) = fixture("tail", "Content-Range: bytes 96-99/100\r\n").await;
+        let result = client
+            .management(
+                find_operation("job_trace", false).unwrap(),
+                &json!({"project":7,"job_id":2,"max_bytes":4}),
+            )
+            .await
+            .unwrap();
+        let (head, _) = server.await.unwrap();
+        assert!(head.to_lowercase().contains("range: bytes=-4"));
+        assert_eq!(result, json!({"text":"tail","truncated":true,"bytes":100}));
     }
 
     #[tokio::test]

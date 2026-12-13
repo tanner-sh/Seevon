@@ -301,9 +301,13 @@ impl Workspace {
             params![id],
         )
         .db()?;
-        tx.execute("DELETE FROM workspace_leases WHERE task_id = ?1", params![id])
+        tx.execute(
+            "DELETE FROM workspace_leases WHERE task_id = ?1",
+            params![id],
+        )
+        .db()?;
+        tx.execute("DELETE FROM tasks WHERE id = ?1", params![id])
             .db()?;
-        tx.execute("DELETE FROM tasks WHERE id = ?1", params![id]).db()?;
         tx.commit().db()?;
         Ok(())
     }
@@ -329,10 +333,13 @@ impl Workspace {
                       LIMIT ?3",
                 )
                 .db()?;
-            stmt.query_map(params![tid, after_seq as i64, limit], event_envelope_from_row)
-                .db()?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .db()
+            stmt.query_map(
+                params![tid, after_seq as i64, limit],
+                event_envelope_from_row,
+            )
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()
         } else {
             let mut stmt = conn
                 .prepare(
@@ -420,10 +427,13 @@ impl Workspace {
                   LIMIT ?2",
             )
             .db()?;
-        stmt.query_map(params![task_id, limit.clamp(1, 100) as i64], validation_from_row)
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()
+        stmt.query_map(
+            params![task_id, limit.clamp(1, 100) as i64],
+            validation_from_row,
+        )
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()
     }
 
     // ==================== 运行实例、子节点尝试、工作区租约与配方哈希审批 ====================
@@ -563,7 +573,21 @@ impl Workspace {
             .db()
     }
 
-    /// 申请工作区租约并单调递增 `fencing_token`（原位工作区未过期锁存在且不属于当前任务时拒绝获取，PRD §9.2 / §11.1）。
+    /// 进程退出后文件锁自动释放，数据库中的旧租约仍需等待过期。
+    pub fn remaining_task_lease_ms(&self, workspace_key: &str, task_id: &str) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let expiry: Option<i64> = conn
+            .query_row(
+                "SELECT expires_at FROM workspace_leases WHERE workspace_key=?1 AND task_id=?2",
+                params![workspace_key, task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()?;
+        Ok(expiry.unwrap_or_default().saturating_sub(now_ms()).max(0) as u64)
+    }
+
+    /// 任何尚未过期的租约都拒绝重复申请。续租只能使用原持有者的 fencing_token。
     pub fn acquire_workspace_lease(
         &self,
         workspace_key: &str,
@@ -574,7 +598,9 @@ impl Workspace {
         ttl_ms: i64,
     ) -> Result<WorkspaceLease> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().db()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let now = now_ms();
         let existing: Option<WorkspaceLease> = tx
             .query_row(
@@ -589,11 +615,10 @@ impl Workspace {
 
         if let Some(ref cur) = existing
             && cur.expires_at > now
-            && cur.task_id != task_id
         {
             return Err(Error::Conflict(format!(
-                "工作区 `{workspace_key}` 当前正被任务 {} 独占持有，请选择隔离 Worktree 模式或等待其结束",
-                cur.task_id
+                "工作区 `{workspace_key}` 当前正被任务 {} 的运行 {} 独占持有，请选择隔离 Worktree 模式或等待其结束",
+                cur.task_id, cur.run_id
             )));
         }
 
@@ -658,13 +683,16 @@ impl Workspace {
         fencing_token: u64,
         ttl_ms: i64,
     ) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let now = now_ms();
-        let conn = self.conn.lock().unwrap();
-        let affected = conn
+        let affected = tx
             .execute(
                 "UPDATE workspace_leases
                     SET heartbeat_at = ?1, expires_at = ?2
-                  WHERE workspace_key = ?3 AND fencing_token = ?4",
+                  WHERE workspace_key = ?3 AND fencing_token = ?4 AND expires_at > ?1",
                 params![
                     now,
                     now + ttl_ms.max(5_000),
@@ -673,6 +701,7 @@ impl Workspace {
                 ],
             )
             .db()?;
+        tx.commit().db()?;
         Ok(affected > 0)
     }
 
@@ -686,7 +715,12 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn approve_worktree_hook(&self, repo_path: &str, config_sha256: &str, approved_by: &str) -> Result<()> {
+    pub fn approve_worktree_hook(
+        &self,
+        repo_path: &str,
+        config_sha256: &str,
+        approved_by: &str,
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO worktree_hook_approvals (repo_path, config_sha256, approved_by, approved_at)
@@ -995,10 +1029,14 @@ fn load_aggregate_conn(conn: &Connection, task_id: &str) -> Result<TaskAggregate
     let mut agg = TaskAggregate::default();
 
     let mut stmt = conn
-        .prepare("SELECT payload_json, created_at FROM task_events WHERE task_id = ?1 ORDER BY seq ASC")
+        .prepare(
+            "SELECT payload_json, created_at FROM task_events WHERE task_id = ?1 ORDER BY seq ASC",
+        )
         .db()?;
     let rows = stmt
-        .query_map(params![task_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        .query_map(params![task_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
@@ -1070,11 +1108,7 @@ fn project_event(
     match event {
         TaskDomainEvent::TaskCreated { task } => {
             let spec_json = serde_json::to_string(&task.spec)?;
-            let plan_json = task
-                .plan
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
+            let plan_json = task.plan.as_ref().map(serde_json::to_string).transpose()?;
             conn.execute(
                 "INSERT INTO tasks (id, title, objective, status, revision, spec_json, plan_json, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -1220,9 +1254,7 @@ fn project_event(
             decided_at,
             revision,
         } => {
-            let status_str = serde_json::to_string(status)?
-                .trim_matches('"')
-                .to_string();
+            let status_str = serde_json::to_string(status)?.trim_matches('"').to_string();
             conn.execute(
                 "UPDATE approvals SET status = ?1, actor = ?2, decision_note = ?3, decided_at = ?4 WHERE id = ?5",
                 params![status_str, actor, note, decided_at, approval_id],
@@ -1262,9 +1294,7 @@ fn project_event(
             line_annotations,
             status,
         } => {
-            let status_str = serde_json::to_string(status)?
-                .trim_matches('"')
-                .to_string();
+            let status_str = serde_json::to_string(status)?.trim_matches('"').to_string();
             conn.execute(
                 "UPDATE queued_followups SET message = ?1, annotations_json = ?2, status = ?3, updated_at = ?4 WHERE id = ?5",
                 params![
@@ -1386,7 +1416,12 @@ fn task_by_id(conn: &Connection, id: &str) -> Result<Option<Task>> {
     .db()
 }
 
-fn write_context_links(conn: &Connection, task_id: &str, context_refs: &[String], at: i64) -> Result<()> {
+fn write_context_links(
+    conn: &Connection,
+    task_id: &str,
+    context_refs: &[String],
+    at: i64,
+) -> Result<()> {
     for raw in context_refs {
         let Some((source_type, source_id)) = parse_context_ref(raw) else {
             continue;
@@ -1543,7 +1578,10 @@ fn profile_from_row(row: &Row<'_>) -> rusqlite::Result<AgentProfile> {
         name: row.get(1)?,
         provider_type,
         role_default: row.get(3)?,
-        model: cfg.get("model").and_then(|v| v.as_str()).map(str::to_string),
+        model: cfg
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         executable_path: cfg
             .get("executablePath")
             .and_then(|v| v.as_str())
@@ -1588,8 +1626,7 @@ fn checkpoint_from_row(row: &Row<'_>) -> rusqlite::Result<TaskCheckpoint> {
 
 fn followup_from_row(row: &Row<'_>) -> rusqlite::Result<QueuedFollowup> {
     let ann_str: String = row.get(4)?;
-    let line_annotations: Vec<LineAnnotation> =
-        serde_json::from_str(&ann_str).unwrap_or_default();
+    let line_annotations: Vec<LineAnnotation> = serde_json::from_str(&ann_str).unwrap_or_default();
     let status_str: String = row.get(5)?;
     let status: QueuedFollowupStatus =
         serde_json::from_str(&format!("\"{status_str}\"")).unwrap_or_default();

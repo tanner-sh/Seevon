@@ -7,8 +7,8 @@ use seevon_application::intelligence::LandDeliverablesInput;
 use seevon_application::rpc;
 use seevon_core::{IntelligenceConfig, Result};
 use seevon_domain::{
-    InteractionMode, LineAnnotation, PermissionMode, TaskStatus, WorkflowTemplate,
-    builtin_workflow_templates, default_provider_policies, ProviderCompliancePolicy,
+    InteractionMode, LineAnnotation, PermissionMode, ProviderCompliancePolicy, TaskStatus,
+    WorkflowTemplate, builtin_workflow_templates, default_provider_policies,
 };
 use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
 use serde_json::{Value, json};
@@ -185,7 +185,12 @@ pub async fn task_interrupt(
     id: String,
     reason: Option<String>,
 ) -> Result<Value> {
-    desk_rpc(&state, "task_interrupt", json!({ "id": id, "reason": reason })).await
+    desk_rpc(
+        &state,
+        "task_interrupt",
+        json!({ "id": id, "reason": reason }),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -419,18 +424,12 @@ pub async fn agent_profile_delete(state: State<'_, AppState>, id: String) -> Res
 }
 
 #[tauri::command]
-pub async fn task_approvals(
-    state: State<'_, AppState>,
-    task_id: Option<String>,
-) -> Result<Value> {
+pub async fn task_approvals(state: State<'_, AppState>, task_id: Option<String>) -> Result<Value> {
     desk_rpc(&state, "task_approvals", json!({ "taskId": task_id })).await
 }
 
 #[tauri::command]
-pub async fn artifact_list(
-    state: State<'_, AppState>,
-    task_id: Option<String>,
-) -> Result<Value> {
+pub async fn artifact_list(state: State<'_, AppState>, task_id: Option<String>) -> Result<Value> {
     desk_rpc(&state, "artifact_list", json!({ "taskId": task_id })).await
 }
 
@@ -449,7 +448,12 @@ pub async fn intelligence_save_settings(
     state: State<'_, AppState>,
     config: IntelligenceConfig,
 ) -> Result<Value> {
-    desk_rpc(&state, "intelligence_save_settings", json!({ "config": config })).await
+    desk_rpc(
+        &state,
+        "intelligence_save_settings",
+        json!({ "config": config }),
+    )
+    .await
 }
 
 #[tauri::command]

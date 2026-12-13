@@ -123,27 +123,48 @@ impl SandboxPolicy {
 
         // 限制写范围：仅放行受控工作区（非只读模式）、独立外部 TMPDIR、系统设备空洞与显式附加写路径（如 CLI 会话状态目录）
         sb.push_str("(deny file-write*)\n");
-        for dev in ["/dev/null", "/dev/tty", "/dev/dtracehelper", "/dev/urandom", "/dev/random"] {
-            sb.push_str(&format!("(allow file-write* (literal \"{}\"))\n", escape_sbpl(dev)));
+        for dev in [
+            "/dev/null",
+            "/dev/tty",
+            "/dev/dtracehelper",
+            "/dev/urandom",
+            "/dev/random",
+        ] {
+            sb.push_str(&format!(
+                "(allow file-write* (literal \"{}\"))\n",
+                escape_sbpl(dev)
+            ));
         }
         for p in expand_canonical_variants(external_tmpdir) {
-            sb.push_str(&format!("(allow file-write* (subpath \"{}\"))\n", escape_sbpl(&p)));
+            sb.push_str(&format!(
+                "(allow file-write* (subpath \"{}\"))\n",
+                escape_sbpl(&p)
+            ));
         }
         if !self.read_only_workspace {
             for p in expand_canonical_variants(&self.workspace_root) {
-                sb.push_str(&format!("(allow file-write* (subpath \"{}\"))\n", escape_sbpl(&p)));
+                sb.push_str(&format!(
+                    "(allow file-write* (subpath \"{}\"))\n",
+                    escape_sbpl(&p)
+                ));
             }
         }
         if let Some(ref git_common) = self.git_common_dir
             && !self.read_only_workspace
         {
             for p in expand_canonical_variants(git_common) {
-                sb.push_str(&format!("(allow file-write* (subpath \"{}\"))\n", escape_sbpl(&p)));
+                sb.push_str(&format!(
+                    "(allow file-write* (subpath \"{}\"))\n",
+                    escape_sbpl(&p)
+                ));
             }
         }
         for extra in &self.extra_write_paths {
             for p in expand_canonical_variants(extra) {
-                sb.push_str(&format!("(allow file-write* (subpath \"{}\"))\n", escape_sbpl(&p)));
+                sb.push_str(&format!(
+                    "(allow file-write* (subpath \"{}\"))\n",
+                    escape_sbpl(&p)
+                ));
             }
         }
 
@@ -159,10 +180,16 @@ impl SandboxPolicy {
         }
         for gd in git_dirs {
             for p in expand_canonical_variants(&gd.join("hooks")) {
-                sb.push_str(&format!("(deny file-write* (subpath \"{}\"))\n", escape_sbpl(&p)));
+                sb.push_str(&format!(
+                    "(deny file-write* (subpath \"{}\"))\n",
+                    escape_sbpl(&p)
+                ));
             }
             for p in expand_canonical_variants(&gd.join("config")) {
-                sb.push_str(&format!("(deny file-write* (literal \"{}\"))\n", escape_sbpl(&p)));
+                sb.push_str(&format!(
+                    "(deny file-write* (literal \"{}\"))\n",
+                    escape_sbpl(&p)
+                ));
             }
         }
 
@@ -170,8 +197,12 @@ impl SandboxPolicy {
         for denied in self.denied_sensitive_paths() {
             for p in expand_canonical_variants(&denied) {
                 let esc = escape_sbpl(&p);
-                sb.push_str(&format!("(deny file-read* file-write* (subpath \"{esc}\"))\n"));
-                sb.push_str(&format!("(deny file-read* file-write* (literal \"{esc}\"))\n"));
+                sb.push_str(&format!(
+                    "(deny file-read* file-write* (subpath \"{esc}\"))\n"
+                ));
+                sb.push_str(&format!(
+                    "(deny file-read* file-write* (literal \"{esc}\"))\n"
+                ));
             }
         }
         for sock_variant in expand_canonical_variants(&self.app_paths.ipc_socket_path()) {
@@ -253,7 +284,16 @@ impl ProcessGroupSupervisor {
             .find(|p| Path::new(p).is_file())
         {
             let mut c = Command::new(bwrap);
-            c.args(["--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+            c.args([
+                "--die-with-parent",
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+            ]);
             c.arg("--bind")
                 .arg(&self.external_tmpdir)
                 .arg(&self.external_tmpdir);
@@ -377,7 +417,10 @@ impl ProcessGroupSupervisor {
                 Ok(BoundedCommandOutput {
                     exit_code: -1,
                     stdout: String::new(),
-                    stderr: format!("命令执行超过超时上限（{}s），已强制终止整棵进程树", timeout.as_secs()),
+                    stderr: format!(
+                        "命令执行超过超时上限（{}s），已强制终止整棵进程树",
+                        timeout.as_secs()
+                    ),
                     duration_ms: started.elapsed().as_millis() as u64,
                     timed_out: true,
                 })

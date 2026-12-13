@@ -8,7 +8,10 @@ use tauri::State;
 use crate::state::AppState;
 
 #[tauri::command]
-pub async fn weekly_load(state: State<'_, AppState>, section: Option<String>) -> Result<WeeklyView> {
+pub async fn weekly_load(
+    state: State<'_, AppState>,
+    section: Option<String>,
+) -> Result<WeeklyView> {
     weekly::weekly_load(&state.ctx, section.as_deref()).await
 }
 

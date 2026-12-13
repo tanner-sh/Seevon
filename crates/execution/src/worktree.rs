@@ -97,11 +97,14 @@ impl WorktreeManager {
         match effective_mode {
             CheckoutMode::ScratchWorkspace => self.prepare_scratch(task_id).await,
             CheckoutMode::InPlaceLocal => {
-                let repo = repo_path.ok_or_else(|| Error::Other("InPlaceLocal 模式必须指定本地仓库目录".into()))?;
+                let repo = repo_path
+                    .ok_or_else(|| Error::Other("InPlaceLocal 模式必须指定本地仓库目录".into()))?;
                 self.prepare_in_place(task_id, repo).await
             }
             CheckoutMode::IsolatedWorktree => {
-                let repo = repo_path.ok_or_else(|| Error::Other("IsolatedWorktree 模式必须指定本地 Git 仓库目录".into()))?;
+                let repo = repo_path.ok_or_else(|| {
+                    Error::Other("IsolatedWorktree 模式必须指定本地 Git 仓库目录".into())
+                })?;
                 self.prepare_isolated_worktree(task_id, None, repo, None, approved_recipe_hashes)
                     .await
             }
@@ -146,9 +149,17 @@ impl WorktreeManager {
         })
     }
 
-    async fn prepare_in_place(&self, _task_id: &str, repo_path: &Path) -> Result<PreparedWorkspace> {
-        let canon_repo = std::fs::canonicalize(repo_path)
-            .map_err(|e| Error::Other(format!("无法访问本地工作区目录 {}：{e}", repo_path.display())))?;
+    async fn prepare_in_place(
+        &self,
+        _task_id: &str,
+        repo_path: &Path,
+    ) -> Result<PreparedWorkspace> {
+        let canon_repo = std::fs::canonicalize(repo_path).map_err(|e| {
+            Error::Other(format!(
+                "无法访问本地工作区目录 {}：{e}",
+                repo_path.display()
+            ))
+        })?;
         let base_commit = git_stdout(&canon_repo, &["rev-parse", "HEAD"]).await.ok();
         let branch_name = git_stdout(&canon_repo, &["rev-parse", "--abbrev-ref", "HEAD"])
             .await
@@ -181,13 +192,22 @@ impl WorktreeManager {
         explicit_base_commit: Option<&str>,
         approved_recipe_hashes: &HashSet<String>,
     ) -> Result<PreparedWorkspace> {
-        let canon_repo = std::fs::canonicalize(repo_path)
-            .map_err(|e| Error::Other(format!("无法访问 Git 仓库目录 {}：{e}", repo_path.display())))?;
+        let canon_repo = std::fs::canonicalize(repo_path).map_err(|e| {
+            Error::Other(format!(
+                "无法访问 Git 仓库目录 {}：{e}",
+                repo_path.display()
+            ))
+        })?;
         let base_commit = match explicit_base_commit.filter(|s| !s.trim().is_empty()) {
             Some(c) => c.trim().to_string(),
             None => git_stdout(&canon_repo, &["rev-parse", "HEAD"])
                 .await
-                .map_err(|e| Error::Other(format!("目录 {} 不是具有初始提交的 Git 仓库：{e}", canon_repo.display())))?,
+                .map_err(|e| {
+                    Error::Other(format!(
+                        "目录 {} 不是具有初始提交的 Git 仓库：{e}",
+                        canon_repo.display()
+                    ))
+                })?,
         };
         let git_common_dir = resolve_git_common_dir(&canon_repo).await?;
 
@@ -308,10 +328,13 @@ impl WorktreeManager {
             }
             let src = source_repo.join(rel);
             let dst = worktree_dir.join(rel);
-            if src.is_dir() && !src.is_symlink() && !dst.exists() && is_git_ignored(source_repo, rel).await {
-                if clone_directory_cow(&src, &dst).await.is_ok() {
-                    cloned_caches.push(rel.clone());
-                }
+            if src.is_dir()
+                && !src.is_symlink()
+                && !dst.exists()
+                && is_git_ignored(source_repo, rel).await
+                && clone_directory_cow(&src, &dst).await.is_ok()
+            {
+                cloned_caches.push(rel.clone());
             }
         }
 
@@ -342,10 +365,9 @@ impl WorktreeManager {
         }
 
         // 4. 钩子哈希审批门禁：未获批的 setup/teardown 或 allow_dotenv 一律拦截并返回待审批摘要
-        let has_hooks = !recipe.setup.is_empty() || !recipe.teardown.is_empty() || recipe.allow_dotenv;
-        if has_hooks
-            && let Some(sha) = config_sha256
-        {
+        let has_hooks =
+            !recipe.setup.is_empty() || !recipe.teardown.is_empty() || recipe.allow_dotenv;
+        if has_hooks && let Some(sha) = config_sha256 {
             if !is_hash_approved {
                 return Ok((
                     cloned_caches,
@@ -362,8 +384,10 @@ impl WorktreeManager {
             }
 
             // 已由用户针对当前精确 SHA-256 批准：在受限进程组与 OS 沙箱内顺序运行结构化 setup 参数数组
-            let supervisor = ProcessGroupSupervisor::new(&self.paths.cache_dir, &format!("wt-setup-{task_id}"))?;
-            let mut policy = SandboxPolicy::for_workspace(self.paths.clone(), worktree_dir.to_path_buf());
+            let supervisor =
+                ProcessGroupSupervisor::new(&self.paths.cache_dir, &format!("wt-setup-{task_id}"))?;
+            let mut policy =
+                SandboxPolicy::for_workspace(self.paths.clone(), worktree_dir.to_path_buf());
             policy.git_common_dir = Some(git_common_dir.to_path_buf());
             policy.env_overrides = safe_env.clone();
 
@@ -413,7 +437,10 @@ impl WorktreeManager {
                 .await
                 .map(Some);
         }
-        let msg = format!("seevon(node:{node_id}): {}", summary.lines().next().unwrap_or("node output"));
+        let msg = format!(
+            "seevon(node:{node_id}): {}",
+            summary.lines().next().unwrap_or("node output")
+        );
         run_git(
             &node_ws.root_path,
             &[
@@ -477,7 +504,8 @@ impl WorktreeManager {
         }
 
         let commit_hash = git_stdout(&integration_ws.root_path, &["rev-parse", "HEAD"]).await?;
-        let tree_hash = git_stdout(&integration_ws.root_path, &["rev-parse", "HEAD^{tree}"]).await?;
+        let tree_hash =
+            git_stdout(&integration_ws.root_path, &["rev-parse", "HEAD^{tree}"]).await?;
         Ok(IntegrationOutcome::Merged {
             commit_hash,
             tree_hash,
@@ -498,7 +526,8 @@ impl WorktreeManager {
         match ws.checkout_mode {
             CheckoutMode::InPlaceLocal => {
                 // 原位模式仅清理 `.seevon/context` 只读快照，绝不触碰用户工作区代码
-                let _ = tokio::fs::remove_dir_all(ws.root_path.join(".seevon").join("context")).await;
+                let _ =
+                    tokio::fs::remove_dir_all(ws.root_path.join(".seevon").join("context")).await;
                 Ok(())
             }
             CheckoutMode::ScratchWorkspace => {
@@ -546,11 +575,7 @@ pub(crate) fn sanitize_segment(raw: &str) -> String {
         })
         .take(64)
         .collect();
-    if out.is_empty() {
-        "task".into()
-    } else {
-        out
-    }
+    if out.is_empty() { "task".into() } else { out }
 }
 
 fn short_slug(raw: &str, len: usize) -> String {
@@ -591,7 +616,9 @@ fn is_sensitive_secret_filename(rel: &str) -> bool {
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     lower == ".env"
-        || (lower.starts_with(".env.") && !lower.ends_with(".example") && !lower.ends_with(".sample"))
+        || (lower.starts_with(".env.")
+            && !lower.ends_with(".example")
+            && !lower.ends_with(".sample"))
         || lower.ends_with(".pem")
         || lower.ends_with(".key")
         || lower == "id_rsa"
@@ -644,8 +671,13 @@ async fn ensure_seevon_git_exclude(worktree_dir: &Path, git_common_dir: Option<&
     if let Some(parent) = exclude_path.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
-    let existing = tokio::fs::read_to_string(&exclude_path).await.unwrap_or_default();
-    if !existing.lines().any(|l| l.trim() == ".seevon/" || l.trim() == ".seevon") {
+    let existing = tokio::fs::read_to_string(&exclude_path)
+        .await
+        .unwrap_or_default();
+    if !existing
+        .lines()
+        .any(|l| l.trim() == ".seevon/" || l.trim() == ".seevon")
+    {
         let mut next = existing;
         if !next.is_empty() && !next.ends_with('\n') {
             next.push('\n');
@@ -699,7 +731,11 @@ pub(crate) async fn resolve_git_common_dir(repo_or_worktree: &Path) -> Result<Pa
 }
 
 pub(crate) async fn list_porcelain_paths(cwd: &Path) -> Result<Vec<String>> {
-    let out = run_git(cwd, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
+    let out = run_git(
+        cwd,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    )
+    .await?;
     Ok(parse_porcelain_z_paths(&out.stdout))
 }
 
@@ -717,12 +753,12 @@ pub(crate) fn parse_porcelain_z_paths(bytes: &[u8]) -> Vec<String> {
             paths.push(path_str);
         }
         // Rename/copy 在 `-z` 下带有紧随其后的源路径字段
-        if status[0] == b'R' || status[0] == b'C' || status[1] == b'R' || status[1] == b'C' {
-            if let Some(orig) = entries.next() {
-                let orig_str = String::from_utf8_lossy(orig).to_string();
-                if !orig_str.is_empty() && !orig_str.starts_with(".seevon/") {
-                    paths.push(orig_str);
-                }
+        if (status[0] == b'R' || status[0] == b'C' || status[1] == b'R' || status[1] == b'C')
+            && let Some(orig) = entries.next()
+        {
+            let orig_str = String::from_utf8_lossy(orig).to_string();
+            if !orig_str.is_empty() && !orig_str.starts_with(".seevon/") {
+                paths.push(orig_str);
             }
         }
     }

@@ -1,14 +1,14 @@
 // 工作空间数据的通用辅助：修改后延迟同步、监听数据变化、日期处理。
 import { useEffect, useRef } from "react";
-import { api, WORKSPACE_SYNCED_EVENT } from "../api";
+import { type DocSummary, api, WORKSPACE_SYNCED_EVENT } from "../api";
 
 export const WORKSPACE_CHANGED_EVENT = "seevon-workspace-changed";
 const SYNC_DELAY_MS = 4000;
 let syncTimer: number | null = null;
 
 /** 本地数据有修改：通知其他界面与 Today 关注项刷新，并在稍后同步到其他设备（连续修改只同步一次）。 */
-export function workspaceChanged() {
-  window.dispatchEvent(new Event(WORKSPACE_CHANGED_EVENT));
+export function workspaceChanged(summary?: DocSummary) {
+  window.dispatchEvent(new CustomEvent(WORKSPACE_CHANGED_EVENT, { detail: summary }));
   if (syncTimer) window.clearTimeout(syncTimer);
   syncTimer = window.setTimeout(() => {
     syncTimer = null;
@@ -17,15 +17,22 @@ export function workspaceChanged() {
 }
 
 /** 本地或其他设备的数据变化时调用 `refresh`。 */
-export function useWorkspaceRefresh(refresh: () => void) {
+export function useWorkspaceRefresh(refresh: () => void, onSummary?: (summary: DocSummary) => void) {
+  const updates = useRef(onSummary);
+  updates.current = onSummary;
   const ref = useRef(refresh);
   ref.current = refresh;
   useEffect(() => {
     const onChange = () => ref.current();
-    window.addEventListener(WORKSPACE_CHANGED_EVENT, onChange);
+    const local = (event: Event) => {
+      const summary = (event as CustomEvent<DocSummary>).detail;
+      if (summary && updates.current) updates.current(summary);
+      else onChange();
+    };
+    window.addEventListener(WORKSPACE_CHANGED_EVENT, local);
     const unsubscribe = api.subscribe(WORKSPACE_SYNCED_EVENT, onChange);
     return () => {
-      window.removeEventListener(WORKSPACE_CHANGED_EVENT, onChange);
+      window.removeEventListener(WORKSPACE_CHANGED_EVENT, local);
       unsubscribe();
     };
   }, []);
@@ -123,3 +130,12 @@ export function momentPresets(): { label: string; at: number }[] {
 }
 
 export const REPEAT_LABELS: Record<string, string> = { daily: "每天", weekdays: "工作日", weekly: "每周", monthly: "每月" };
+
+export function compareSummaries(a: DocSummary, b: DocSummary) {
+  return Number(b.pinned) - Number(a.pinned) || a.sort - b.sort || b.updatedAt - a.updatedAt;
+}
+
+export function replaceSummary(list: DocSummary[] | null, summary: DocSummary) {
+  return list?.map(item => item.id === summary.id && item.updatedAt <= summary.updatedAt ? summary : item)
+    .sort(compareSummaries) ?? null;
+}

@@ -49,7 +49,12 @@ pub fn active_running_task_count(app: &AppHandle) -> usize {
         .ctx
         .workspace
         .list_tasks()
-        .map(|tasks| tasks.iter().filter(|t| is_active_execution_status(t.status)).count())
+        .map(|tasks| {
+            tasks
+                .iter()
+                .filter(|t| is_active_execution_status(t.status))
+                .count()
+        })
         .unwrap_or(0)
 }
 
@@ -173,7 +178,9 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("main")
         // 产品图标的叠卡和勾号做成单色模板，菜单栏会按背景自动着色。
-        .icon(Image::from_bytes(include_bytes!("../icons/tray-template.png"))?)
+        .icon(Image::from_bytes(include_bytes!(
+            "../icons/tray-template.png"
+        ))?)
         .icon_as_template(true)
         .tooltip("Seevon")
         .menu(&menu)
@@ -256,7 +263,10 @@ mod tests {
             TaskStatus::Delivering,
             TaskStatus::Cancelling,
         ] {
-            assert!(is_active_execution_status(active), "{active:?} should block exit");
+            assert!(
+                is_active_execution_status(active),
+                "{active:?} should block exit"
+            );
         }
         for idle in [
             TaskStatus::Draft,
@@ -268,7 +278,10 @@ mod tests {
             TaskStatus::Failed,
             TaskStatus::Cancelled,
         ] {
-            assert!(!is_active_execution_status(idle), "{idle:?} should not block exit");
+            assert!(
+                !is_active_execution_status(idle),
+                "{idle:?} should not block exit"
+            );
         }
     }
 }

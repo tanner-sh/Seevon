@@ -10,7 +10,9 @@ use serde::Serialize;
 use crate::weekly::OutlineItem;
 
 /// 条目末尾的进度：`--100%`、`------90%`、`– 100%`、`--转开发解决`（最多 12 个字）。
-static PROGRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?\S)(\s*(?:-{2,}|–|—)\s*)([^\s\-–—][^\-–—]{0,11})\s*$").unwrap());
+static PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(.*?\S)(\s*(?:-{2,}|–|—)\s*)([^\s\-–—][^\-–—]{0,11})\s*$").unwrap()
+});
 
 /// 没有往周记录时使用的进度写法。
 pub const DEFAULT_SEPARATOR: &str = " --";
@@ -20,7 +22,10 @@ const SAME_ITEM: f64 = 0.6;
 /// 拆出条目末尾的进度：`(内容, 进度)`。
 pub fn split_progress(text: &str) -> (&str, Option<&str>) {
     match PROGRESS.captures(text) {
-        Some(c) => (c.get(1).unwrap().as_str(), Some(c.get(3).unwrap().as_str().trim())),
+        Some(c) => (
+            c.get(1).unwrap().as_str(),
+            Some(c.get(3).unwrap().as_str().trim()),
+        ),
         None => (text.trim(), None),
     }
 }
@@ -32,7 +37,10 @@ pub fn is_finished(progress: Option<&str>) -> bool {
 
 /// 比较用的文字：去掉空白、标点，转小写。
 fn normalize(text: &str) -> Vec<char> {
-    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// 两段文字的相似度（0–1）：一方包含另一方（至少 6 个字）记为 1，否则按相邻两字的重合比例。
@@ -41,7 +49,11 @@ pub fn similarity(a: &str, b: &str) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
     if short.len() >= 6 && long.windows(short.len()).any(|w| w == short.as_slice()) {
         return 1.0;
     }
@@ -87,7 +99,11 @@ pub fn past_items(content: &[OutlineItem]) -> Vec<PastItem> {
             continue;
         }
         let (body, progress) = split_progress(text);
-        out.push(PastItem { group: if nested { group.clone() } else { String::new() }, text: body.to_string(), progress: progress.map(str::to_string) });
+        out.push(PastItem {
+            group: if nested { group.clone() } else { String::new() },
+            text: body.to_string(),
+            progress: progress.map(str::to_string),
+        });
     }
     out
 }
@@ -123,7 +139,11 @@ pub fn past_separator(weeks: &[Vec<OutlineItem>]) -> String {
             *counts.entry(c[2].to_string()).or_default() += 1;
         }
     }
-    counts.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0))).map(|(s, _)| s).unwrap_or_else(|| DEFAULT_SEPARATOR.into())
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(s, _)| s)
+        .unwrap_or_else(|| DEFAULT_SEPARATOR.into())
 }
 
 /// 往周条目中与 `text` 最相似的（达到判断为同一件事的程度）。
@@ -141,7 +161,11 @@ pub fn guess_group(text: &str, past: &[PastItem], groups: &[String]) -> Option<S
     if let Some(same) = find_same(text, past).filter(|i| !i.group.is_empty()) {
         return Some(same.group.clone());
     }
-    groups.iter().filter(|g| g.chars().count() >= 2 && text.contains(g.as_str())).max_by_key(|g| g.chars().count()).cloned()
+    groups
+        .iter()
+        .filter(|g| g.chars().count() >= 2 && text.contains(g.as_str()))
+        .max_by_key(|g| g.chars().count())
+        .cloned()
 }
 
 #[cfg(test)]
@@ -153,40 +177,82 @@ mod tests {
             .iter()
             .map(|l| {
                 let level = (l.len() - l.trim_start().len()) / 2;
-                OutlineItem { level: level as u8, text: l.trim().to_string() }
+                OutlineItem {
+                    level: level as u8,
+                    text: l.trim().to_string(),
+                }
             })
             .collect()
     }
 
     #[test]
     fn splits_progress() {
-        assert_eq!(split_progress("修复导入 --100%"), ("修复导入", Some("100%")));
-        assert_eq!(split_progress("导出功能开发 ------90%"), ("导出功能开发", Some("90%")));
-        assert_eq!(split_progress("登录问题排查 – 100%"), ("登录问题排查", Some("100%")));
-        assert_eq!(split_progress("报表字段调整 --转开发解决"), ("报表字段调整", Some("转开发解决")));
+        assert_eq!(
+            split_progress("修复导入 --100%"),
+            ("修复导入", Some("100%"))
+        );
+        assert_eq!(
+            split_progress("导出功能开发 ------90%"),
+            ("导出功能开发", Some("90%"))
+        );
+        assert_eq!(
+            split_progress("登录问题排查 – 100%"),
+            ("登录问题排查", Some("100%"))
+        );
+        assert_eq!(
+            split_progress("报表字段调整 --转开发解决"),
+            ("报表字段调整", Some("转开发解决"))
+        );
         assert_eq!(split_progress("A-1 拆分 x-y"), ("A-1 拆分 x-y", None));
         assert_eq!(split_progress("没有进度"), ("没有进度", None));
-        assert!(is_finished(Some("100%")) && is_finished(Some("已完成")) && !is_finished(Some("80%")) && !is_finished(None));
+        assert!(
+            is_finished(Some("100%"))
+                && is_finished(Some("已完成"))
+                && !is_finished(Some("80%"))
+                && !is_finished(None)
+        );
     }
 
     #[test]
     fn measures_similarity() {
-        assert_eq!(similarity("订单金额计算修复", "【客户】订单金额计算修复（第二轮）"), 1.0);
+        assert_eq!(
+            similarity("订单金额计算修复", "【客户】订单金额计算修复（第二轮）"),
+            1.0
+        );
         assert!(similarity("订单报表增加三个字段", "订单报表增加两个字段") > 0.6);
         assert!(similarity("订单报表增加三个字段", "导入期货文件报错") < 0.2);
     }
 
     #[test]
     fn learns_from_past_weeks() {
-        let last = outline(&["产品甲", "  导出功能开发 ------90%", "客户乙", "  订单金额计算修复 --80%", "  已完成的事 --100%"]);
+        let last = outline(&[
+            "产品甲",
+            "  导出功能开发 ------90%",
+            "客户乙",
+            "  订单金额计算修复 --80%",
+            "  已完成的事 --100%",
+        ]);
         let older = outline(&["产品甲", "  别的事 --100%", "客户丙", "  另一件事 --100%"]);
         let items = past_items(&last);
-        assert_eq!(items[1], PastItem { group: "客户乙".into(), text: "订单金额计算修复".into(), progress: Some("80%".into()) });
+        assert_eq!(
+            items[1],
+            PastItem {
+                group: "客户乙".into(),
+                text: "订单金额计算修复".into(),
+                progress: Some("80%".into())
+            }
+        );
         let groups = past_groups(&[last.clone(), older.clone()]);
         assert_eq!(groups, vec!["产品甲", "客户乙", "客户丙"]);
         assert_eq!(past_separator(&[last, older]), " --");
-        assert_eq!(guess_group("客户乙订单金额计算修复", &items, &groups), Some("客户乙".into()));
-        assert_eq!(guess_group("客户丙：新需求", &items, &groups), Some("客户丙".into()));
+        assert_eq!(
+            guess_group("客户乙订单金额计算修复", &items, &groups),
+            Some("客户乙".into())
+        );
+        assert_eq!(
+            guess_group("客户丙：新需求", &items, &groups),
+            Some("客户丙".into())
+        );
         assert_eq!(guess_group("完全无关", &items, &groups), None);
         // 只有一层时每条都是条目，没有分组
         assert_eq!(past_items(&outline(&["一件事 --100%"]))[0].group, "");

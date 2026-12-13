@@ -15,9 +15,9 @@ use serde_json::json;
 
 use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
 use commands_webhook::WebhookCmd;
+use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TodoCmd, WeeklyCmd};
 #[cfg(feature = "intelligence")]
 use commands_ws::{DaemonCmd, TaskCmd};
-use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TodoCmd, WeeklyCmd};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -188,7 +188,10 @@ async fn execute(cli: Cli) -> Result<()> {
         return commands_ext::print_completions(shell);
     }
     #[cfg(feature = "intelligence")]
-    if let Commands::Daemon { cmd: DaemonCmd::Serve } = &cli.command {
+    if let Commands::Daemon {
+        cmd: DaemonCmd::Serve,
+    } = &cli.command
+    {
         let ctx = seevon_application::AppContext::open_standalone(cli.profile.as_deref())?;
         return seevon_application::intelligence::run_daemon_serve(ctx).await;
     }
@@ -206,11 +209,17 @@ async fn execute(cli: Cli) -> Result<()> {
 
     match cli.command {
         Commands::Today => commands_ws::run_today(&backend, &caller, json_mode).await,
-        Commands::Search { query, phase, limit } => {
-            commands_ws::run_search(&backend, &caller, query, phase, limit, json_mode).await
+        Commands::Search {
+            query,
+            phase,
+            limit,
+        } => commands_ws::run_search(&backend, &caller, query, phase, limit, json_mode).await,
+        Commands::Worklog { day } => {
+            commands_ws::run_worklog(&backend, &caller, day, json_mode).await
         }
-        Commands::Worklog { day } => commands_ws::run_worklog(&backend, &caller, day, json_mode).await,
-        Commands::Activity { cmd } => commands_ws::run_activity(&backend, &caller, cmd, json_mode).await,
+        Commands::Activity { cmd } => {
+            commands_ws::run_activity(&backend, &caller, cmd, json_mode).await
+        }
         Commands::Todo { cmd } => commands_ws::run_todo(&backend, &caller, cmd, json_mode).await,
         Commands::Note { deleted, cmd } => {
             commands_ws::run_note(&backend, &caller, cmd, deleted, json_mode).await
@@ -218,22 +227,30 @@ async fn execute(cli: Cli) -> Result<()> {
         Commands::Kb { deleted, cmd } => {
             commands_ws::run_kb(&backend, &caller, cmd, deleted, json_mode).await
         }
-        Commands::Weekly { cmd } => commands_ws::run_weekly(&backend, &caller, cmd, json_mode).await,
+        Commands::Weekly { cmd } => {
+            commands_ws::run_weekly(&backend, &caller, cmd, json_mode).await
+        }
         Commands::Jira { cmd } => commands_ext::run_jira(&backend, &caller, cmd, json_mode).await,
         Commands::Wiki { cmd } => commands_ext::run_wiki(&backend, &caller, cmd, json_mode).await,
-        Commands::Gitlab { cmd } => commands_ext::run_gitlab(&backend, &caller, cmd, json_mode).await,
+        Commands::Gitlab { cmd } => {
+            commands_ext::run_gitlab(&backend, &caller, cmd, json_mode).await
+        }
         Commands::Coderef { cmd } => commands_ext::run_coderef(&backend, &caller, cmd).await,
         #[cfg(feature = "intelligence")]
         Commands::Task { cmd } => commands_ws::run_task(&backend, &caller, cmd, json_mode).await,
         #[cfg(feature = "intelligence")]
-        Commands::Daemon { cmd } => commands_ws::run_daemon(&backend, &caller, cmd, json_mode).await,
+        Commands::Daemon { cmd } => {
+            commands_ws::run_daemon(&backend, &caller, cmd, json_mode).await
+        }
         Commands::Sync => {
             let v = backend.call(&caller, "ws_sync", json!({})).await?;
             output::print_json(&v);
             Ok(())
         }
         Commands::Backup { path } => {
-            let v = backend.call(&caller, "ws_backup", json!({ "path": path })).await?;
+            let v = backend
+                .call(&caller, "ws_backup", json!({ "path": path }))
+                .await?;
             if json_mode {
                 output::print_json(&v);
             } else {
@@ -256,7 +273,9 @@ async fn execute(cli: Cli) -> Result<()> {
             Ok(())
         }
         Commands::Restore { path } => {
-            let v = backend.call(&caller, "ws_restore", json!({ "path": path })).await?;
+            let v = backend
+                .call(&caller, "ws_restore", json!({ "path": path }))
+                .await?;
             if json_mode {
                 output::print_json(&v);
             } else {
@@ -279,18 +298,24 @@ async fn execute(cli: Cli) -> Result<()> {
             Ok(())
         }
         Commands::Preview { path } => {
-            let v = backend.call(&caller, "preview_local_file", json!({ "path": path })).await?;
+            let v = backend
+                .call(&caller, "preview_local_file", json!({ "path": path }))
+                .await?;
             output::print_json(&v);
             Ok(())
         }
-        Commands::Doctor { offline } => commands_ext::run_doctor(&backend, &caller, offline, json_mode).await,
+        Commands::Doctor { offline } => {
+            commands_ext::run_doctor(&backend, &caller, offline, json_mode).await
+        }
         Commands::Config { cmd } => commands_ext::run_config(&backend, &caller, cmd).await,
         Commands::Auth { cmd } => commands_ext::run_auth(&backend, &caller, cmd, json_mode).await,
         Commands::Webhook { cmd } => {
             commands_webhook::run_webhook(&backend, &caller, cmd, json_mode).await
         }
         Commands::Audit { limit } => {
-            let v = backend.call(&caller, "audit_logs", json!({ "limit": limit })).await?;
+            let v = backend
+                .call(&caller, "audit_logs", json!({ "limit": limit }))
+                .await?;
             output::print_json(&v);
             Ok(())
         }
@@ -317,11 +342,51 @@ mod tests {
             &["seevon", "kb", "--deleted"],
             &["seevon", "kb", "list", "--deleted"],
             &["seevon", "kb", "restore", "page-1"],
-            &["seevon", "jira", "create", "--fields-json", "{}", "--markdown"],
-            &["seevon", "jira", "update", "ABC-1", "--fields-json", "{}", "--markdown"],
-            &["seevon", "jira", "edit", "ABC-1", "--fields-json", "{}", "--markdown"],
-            &["seevon", "jira", "comment", "ABC-1", "--body", "**ok**", "--markdown"],
-            &["seevon", "jira", "transition", "ABC-1", "31", "--comment", "done", "--markdown"],
+            &[
+                "seevon",
+                "jira",
+                "create",
+                "--fields-json",
+                "{}",
+                "--markdown",
+            ],
+            &[
+                "seevon",
+                "jira",
+                "update",
+                "ABC-1",
+                "--fields-json",
+                "{}",
+                "--markdown",
+            ],
+            &[
+                "seevon",
+                "jira",
+                "edit",
+                "ABC-1",
+                "--fields-json",
+                "{}",
+                "--markdown",
+            ],
+            &[
+                "seevon",
+                "jira",
+                "comment",
+                "ABC-1",
+                "--body",
+                "**ok**",
+                "--markdown",
+            ],
+            &[
+                "seevon",
+                "jira",
+                "transition",
+                "ABC-1",
+                "31",
+                "--comment",
+                "done",
+                "--markdown",
+            ],
             &["seevon", "jira", "create-projects"],
             &["seevon", "jira", "create-fields", "ABC", "10001"],
             &["seevon", "jira", "edit-fields", "ABC-1"],
@@ -330,16 +395,86 @@ mod tests {
             &["seevon", "wiki", "upload", "12345", "arch.png"],
             &["seevon", "auth", "use-local-store"],
             &["seevon", "wiki", "comments", "12345"],
-            &["seevon", "gitlab", "pipelines", "group/repo", "--ref", "main"],
+            &[
+                "seevon",
+                "gitlab",
+                "pipelines",
+                "group/repo",
+                "--ref",
+                "main",
+            ],
             &["seevon", "gitlab", "jobs", "group/repo", "8899"],
-            &["seevon", "gitlab", "mr", "list", "--scope", "authored", "--page", "2", "--per-page", "20"],
-            &["seevon", "gitlab", "mr", "update", "group/repo", "4", "--clear-reviewers", "--state", "reopen"],
-            &["seevon", "gitlab", "read", "job-trace", "--project", "group/repo", "--job-id", "42"],
-            &["seevon", "gitlab", "write", "issue-update", "--project", "group/repo", "--iid", "4", "--assignee-ids", "9", "--assignee-ids", "10"],
+            &[
+                "seevon",
+                "gitlab",
+                "mr",
+                "list",
+                "--scope",
+                "authored",
+                "--page",
+                "2",
+                "--per-page",
+                "20",
+            ],
+            &[
+                "seevon",
+                "gitlab",
+                "mr",
+                "update",
+                "group/repo",
+                "4",
+                "--clear-reviewers",
+                "--state",
+                "reopen",
+            ],
+            &[
+                "seevon",
+                "gitlab",
+                "read",
+                "job-trace",
+                "--project",
+                "group/repo",
+                "--job-id",
+                "42",
+            ],
+            &[
+                "seevon",
+                "gitlab",
+                "write",
+                "issue-update",
+                "--project",
+                "group/repo",
+                "--iid",
+                "4",
+                "--assignee-ids",
+                "9",
+                "--assignee-ids",
+                "10",
+            ],
             &["seevon", "webhook"],
             &["seevon", "webhook", "list"],
-            &["seevon", "webhook", "add", "--name", "OpenClaw", "--url", "http://127.0.0.1:18789/hook", "--format", "json", "--events", "jira.issue.assigned,gitlab.mr.review_requested", "--auto-todo"],
-            &["seevon", "webhook", "test", "ep-1", "--event", "gitlab.mr.review_requested"],
+            &[
+                "seevon",
+                "webhook",
+                "add",
+                "--name",
+                "OpenClaw",
+                "--url",
+                "http://127.0.0.1:18789/hook",
+                "--format",
+                "json",
+                "--events",
+                "jira.issue.assigned,gitlab.mr.review_requested",
+                "--auto-todo",
+            ],
+            &[
+                "seevon",
+                "webhook",
+                "test",
+                "ep-1",
+                "--event",
+                "gitlab.mr.review_requested",
+            ],
             &["seevon", "webhook", "poll"],
             &["seevon", "webhook", "deliveries", "--limit", "10"],
             &["seevon", "webhook", "retry", "deliv-1"],
@@ -353,7 +488,10 @@ mod tests {
         {
             assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());
             assert!(Cli::try_parse_from(["seevon", "task", "steer", "t1", "fix test"]).is_ok());
-            assert!(Cli::try_parse_from(["seevon", "task", "events", "--task-id", "t1", "--follow"]).is_ok());
+            assert!(
+                Cli::try_parse_from(["seevon", "task", "events", "--task-id", "t1", "--follow"])
+                    .is_ok()
+            );
             assert!(Cli::try_parse_from(["seevon", "daemon", "serve"]).is_ok());
             assert!(Cli::try_parse_from(["seevon", "daemon", "status"]).is_ok());
             assert!(Cli::try_parse_from(["seevon", "daemon", "stop"]).is_ok());

@@ -79,11 +79,19 @@ fn network_message(error: &reqwest::Error) -> String {
     let chain = error_chain(error).to_ascii_lowercase();
     let reason = if error.is_timeout() || chain.contains("timed out") {
         "响应超时，请稍后重试"
-    } else if chain.contains("dns") || chain.contains("failed to lookup") || chain.contains("nodename nor servname") {
+    } else if chain.contains("dns")
+        || chain.contains("failed to lookup")
+        || chain.contains("nodename nor servname")
+    {
         "找不到服务器地址，请检查网络或 VPN"
     } else if chain.contains("proxy") {
         "代理连接失败，请检查设置中的代理地址"
-    } else if error.is_connect() || chain.contains("tls") || chain.contains("certificate") || chain.contains("refused") || chain.contains("reset") {
+    } else if error.is_connect()
+        || chain.contains("tls")
+        || chain.contains("certificate")
+        || chain.contains("refused")
+        || chain.contains("reset")
+    {
         "请检查网络、VPN 或代理"
     } else if error.is_body() || error.is_decode() {
         "连接中断，请重试"
@@ -126,17 +134,38 @@ mod tests {
     #[test]
     fn gateway_errors_hide_body() {
         assert_eq!(
-            Error::Http { status: 502, body: String::new() }.to_string(),
+            Error::Http {
+                status: 502,
+                body: String::new()
+            }
+            .to_string(),
             "服务器暂时不可用（HTTP 502），请稍后重试"
         );
-        assert_eq!(Error::Http { status: 404, body: "页面不存在".into() }.to_string(), "请求失败（HTTP 404）：页面不存在");
-        assert_eq!(Error::Http { status: 400, body: String::new() }.to_string(), "请求失败（HTTP 400）");
+        assert_eq!(
+            Error::Http {
+                status: 404,
+                body: "页面不存在".into()
+            }
+            .to_string(),
+            "请求失败（HTTP 404）：页面不存在"
+        );
+        assert_eq!(
+            Error::Http {
+                status: 400,
+                body: String::new()
+            }
+            .to_string(),
+            "请求失败（HTTP 400）"
+        );
     }
 
     #[tokio::test]
     async fn connection_failures_are_short_and_hide_url() {
         // 本机未监听的端口：连接被拒绝
-        let err: Error = reqwest::Client::new()
+        let err: Error = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
             .get("http://127.0.0.1:9/rest/api/content/1?expand=body.view")
             .send()
             .await

@@ -8,7 +8,8 @@ use crate::guard::{DEFAULT_MAX_CHARS, format_json_result, truncate_output, wrap_
 
 pub fn list_resources() -> Value {
     #[cfg(feature = "intelligence")]
-    let attention_desc = "实时聚合的待介入自主任务、逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
+    let attention_desc =
+        "实时聚合的待介入自主任务、逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
     #[cfg(not(feature = "intelligence"))]
     let attention_desc = "实时聚合的逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
 
@@ -124,8 +125,14 @@ fn sanitize_system_status(v: &Value) -> Value {
         .map(|arr| {
             arr.iter()
                 .map(|svc| {
-                    let configured = svc.get("configured").and_then(Value::as_bool).unwrap_or(false);
-                    let has_token = svc.get("hasToken").and_then(Value::as_bool).unwrap_or(false);
+                    let configured = svc
+                        .get("configured")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let has_token = svc
+                        .get("hasToken")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
                     json!({
                         "service": svc.get("service").cloned().unwrap_or(Value::Null),
                         "label": svc.get("label").cloned().unwrap_or(Value::Null),
@@ -171,7 +178,11 @@ fn todos_contain_external(items: &[Value]) -> bool {
     })
 }
 
-pub async fn read_resource(backend: &HybridBackend, caller: &CallerInfo, uri: &str) -> Result<Value> {
+pub async fn read_resource(
+    backend: &HybridBackend,
+    caller: &CallerInfo,
+    uri: &str,
+) -> Result<Value> {
     let rest = uri
         .strip_prefix("seevon://")
         .ok_or_else(|| Error::InvalidUrl(format!("不支持的 Resource URI：{uri}")))?;
@@ -200,9 +211,14 @@ pub async fn read_resource(backend: &HybridBackend, caller: &CallerInfo, uri: &s
             )
         }
         "system/status" => {
-            let v = backend.call(caller, "doctor", json!({ "probeNetwork": false })).await?;
+            let v = backend
+                .call(caller, "doctor", json!({ "probeNetwork": false }))
+                .await?;
             let sanitized = sanitize_system_status(&v);
-            ("application/json", format_json_result(&sanitized, None, DEFAULT_MAX_CHARS))
+            (
+                "application/json",
+                format_json_result(&sanitized, None, DEFAULT_MAX_CHARS),
+            )
         }
         _ if rest.starts_with("workspace/doc/") => {
             let id = &rest["workspace/doc/".len()..];
@@ -213,7 +229,8 @@ pub async fn read_resource(backend: &HybridBackend, caller: &CallerInfo, uri: &s
             let title = doc.get("title").and_then(Value::as_str).unwrap_or("");
             let content = doc.get("content").and_then(Value::as_str).unwrap_or("");
             let body = truncate_output(format!("# {title}\n\n{content}"), DEFAULT_MAX_CHARS);
-            let is_clipped = has_non_empty_str(&doc, "sourceSystem") || has_non_empty_str(&doc, "sourceUrl");
+            let is_clipped =
+                has_non_empty_str(&doc, "sourceSystem") || has_non_empty_str(&doc, "sourceUrl");
             let out_text = if is_clipped {
                 wrap_untrusted("external_mixed", &body)
             } else {
@@ -223,45 +240,74 @@ pub async fn read_resource(backend: &HybridBackend, caller: &CallerInfo, uri: &s
         }
         _ if rest.starts_with("jira/issue/") => {
             let key = &rest["jira/issue/".len()..];
-            let v = backend.call(caller, "jira_issue_context", json!({ "key": key })).await?;
-            ("application/json", format_json_result(&v, Some(&format!("jira:{key}")), DEFAULT_MAX_CHARS))
+            let v = backend
+                .call(caller, "jira_issue_context", json!({ "key": key }))
+                .await?;
+            (
+                "application/json",
+                format_json_result(&v, Some(&format!("jira:{key}")), DEFAULT_MAX_CHARS),
+            )
         }
         _ if rest.starts_with("wiki/page/") => {
             let page = &rest["wiki/page/".len()..];
             let v = backend
-                .call(caller, "wiki_page", json!({ "page": page, "format": "markdown" }))
+                .call(
+                    caller,
+                    "wiki_page",
+                    json!({ "page": page, "format": "markdown" }),
+                )
                 .await?;
             let title = v.get("title").and_then(Value::as_str).unwrap_or("");
             let ver = v.get("version").and_then(Value::as_u64).unwrap_or(0);
             let md = v.get("markdown").and_then(Value::as_str).unwrap_or("");
             let body = truncate_output(format!("# {title} (v{ver})\n\n{md}"), DEFAULT_MAX_CHARS);
-            ("text/markdown", wrap_untrusted(&format!("wiki:{page}"), &body))
+            (
+                "text/markdown",
+                wrap_untrusted(&format!("wiki:{page}"), &body),
+            )
         }
         _ if rest.starts_with("gitlab/mr/") => {
             let tail = &rest["gitlab/mr/".len()..];
-            let (project_raw, iid_str) = tail
-                .rsplit_once('/')
-                .ok_or_else(|| Error::InvalidUrl(format!("MR URI 格式应为 seevon://gitlab/mr/<project>/<iid>：{uri}")))?;
+            let (project_raw, iid_str) = tail.rsplit_once('/').ok_or_else(|| {
+                Error::InvalidUrl(format!(
+                    "MR URI 格式应为 seevon://gitlab/mr/<project>/<iid>：{uri}"
+                ))
+            })?;
             let project = percent_decode(project_raw);
             if project.trim().is_empty() {
-                return Err(Error::InvalidUrl(format!("MR URI 缺少有效的项目标识：{uri}")));
+                return Err(Error::InvalidUrl(format!(
+                    "MR URI 缺少有效的项目标识：{uri}"
+                )));
             }
             let iid: u64 = iid_str
                 .parse()
                 .map_err(|_| Error::InvalidUrl(format!("非法的 MR iid：{iid_str}")))?;
             let v = backend
-                .call(caller, "gl_mr_context", json!({ "project": project, "iid": iid }))
+                .call(
+                    caller,
+                    "gl_mr_context",
+                    json!({ "project": project, "iid": iid }),
+                )
                 .await?;
             (
                 "application/json",
-                format_json_result(&v, Some(&format!("gitlab:{project}!{iid}")), DEFAULT_MAX_CHARS),
+                format_json_result(
+                    &v,
+                    Some(&format!("gitlab:{project}!{iid}")),
+                    DEFAULT_MAX_CHARS,
+                ),
             )
         }
         #[cfg(feature = "intelligence")]
         _ if rest.starts_with("tasks/") => {
             let id = &rest["tasks/".len()..];
-            let v = backend.call(caller, "task_get", json!({ "id": id })).await?;
-            ("application/json", format_json_result(&v, None, DEFAULT_MAX_CHARS))
+            let v = backend
+                .call(caller, "task_get", json!({ "id": id }))
+                .await?;
+            (
+                "application/json",
+                format_json_result(&v, None, DEFAULT_MAX_CHARS),
+            )
         }
         _ => return Err(Error::InvalidUrl(format!("未知的 Resource 路径：{uri}"))),
     };
@@ -305,7 +351,11 @@ mod tests {
             .filter_map(|t| t["uriTemplate"].as_str())
             .collect();
         assert!(!uris.iter().any(|u| u.contains("daily")));
-        assert!(read_resource(&backend, &caller, "seevon://workspace/daily/2026-12-01").await.is_err());
+        assert!(
+            read_resource(&backend, &caller, "seevon://workspace/daily/2026-12-01")
+                .await
+                .is_err()
+        );
 
         let res_list = list_resources();
         let today_desc = res_list["resources"]
@@ -325,14 +375,20 @@ mod tests {
         {
             assert!(!uris.iter().any(|u| u.contains("tasks")));
             assert!(!today_desc.contains("自主任务"));
-            assert!(read_resource(&backend, &caller, "seevon://tasks/task-1").await.is_err());
+            assert!(
+                read_resource(&backend, &caller, "seevon://tasks/task-1")
+                    .await
+                    .is_err()
+            );
         }
 
         let att = read_resource(&backend, &caller, "seevon://today/attention")
             .await
             .unwrap();
         let att_text = att["contents"][0]["text"].as_str().unwrap();
-        assert!(att_text.starts_with("<untrusted_external_content source=\"external:today-attention\""));
+        assert!(
+            att_text.starts_with("<untrusted_external_content source=\"external:today-attention\"")
+        );
 
         let status = read_resource(&backend, &caller, "seevon://system/status")
             .await

@@ -42,7 +42,7 @@ import { CreateIssueDialog } from "../jira/CreateIssueDialog";
 import { DelegateTaskGate, TaskStatusPillGate } from "../../components/DelegateTaskGate";
 import { Picker } from "../jira/fieldForm";
 import { Backlinks } from "./Backlinks";
-import { NoteEditor } from "./editor/NoteEditor";
+import { NoteEditor } from "./editor/LazyNoteEditor";
 import { fromJiraSync, gitlabRefTarget, PRIORITIES, todoInput, todoMenu } from "./todoMenu";
 import { uploadWorkspaceFiles, WorkspaceAttachments } from "./WorkspaceAttachments";
 

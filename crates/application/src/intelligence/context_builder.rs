@@ -42,13 +42,13 @@ pub async fn build_context_snapshot(
                 TaskSourceKind::Gitlab => format!("gitlab:{trimmed}"),
                 TaskSourceKind::Manual | TaskSourceKind::ApiWebhook => String::new(),
             };
-            if !canonical_ref.is_empty() && seen.insert(canonical_ref.clone()) {
-                if let Some((item, rendered)) =
+            if !canonical_ref.is_empty()
+                && seen.insert(canonical_ref.clone())
+                && let Some((item, rendered)) =
                     resolve_single_ref(ctx, &canonical_ref, workspace_root).await
-                {
-                    items.push(item);
-                    sections.push(rendered);
-                }
+            {
+                items.push(item);
+                sections.push(rendered);
             }
         }
     }
@@ -196,9 +196,13 @@ async fn resolve_single_ref(
     }
 
     // 工作区内部相对文件引用（严格校验不越出 workspace_root）
-    let rel = normalized.strip_prefix("file:").unwrap_or(&normalized).trim();
+    let rel = normalized
+        .strip_prefix("file:")
+        .unwrap_or(&normalized)
+        .trim();
     if !rel.is_empty()
-        && let Ok(safe_path) = seevon_agent_gateway::resolve_jailed_workspace_path(workspace_root, rel, false)
+        && let Ok(safe_path) =
+            seevon_agent_gateway::resolve_jailed_workspace_path(workspace_root, rel, false)
         && safe_path.is_file()
         && let Ok(content) = tokio::fs::read_to_string(&safe_path).await
     {
@@ -282,7 +286,9 @@ async fn resolve_jira_context(
             )
         })
         .await
-        && let Some(hit) = hits.into_iter().find(|h| h.issue.key.eq_ignore_ascii_case(key))
+        && let Some(hit) = hits
+            .into_iter()
+            .find(|h| h.issue.key.eq_ignore_ascii_case(key))
     {
         let raw_body = format!(
             "Key: {}\nSummary: {}\nStatus: {}\nSnippet:\n{}",

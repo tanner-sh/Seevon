@@ -8,6 +8,15 @@ export default defineConfig({
   define: {
     __SEEVON_INTELLIGENCE__: JSON.stringify(intelligenceEnabled),
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [{ name: "prosemirror", test: /node_modules[\\/]prosemirror-/ }],
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 1420,

@@ -43,7 +43,11 @@ impl AppPaths {
             let cache_dir = dirs::cache_dir()
                 .ok_or_else(|| Error::Other("无法解析系统缓存目录".into()))?
                 .join(APP_IDENTIFIER);
-            Self { config_dir, data_dir, cache_dir }
+            Self {
+                config_dir,
+                data_dir,
+                cache_dir,
+            }
         };
 
         let env_profile = std::env::var("SEEVON_PROFILE").ok();
@@ -179,10 +183,22 @@ mod tests {
 
     #[test]
     fn resolves_from_home_and_profile() {
-        let paths = AppPaths::from_home("/tmp/seevon-test").with_profile("work").unwrap();
-        assert_eq!(paths.config_file(), PathBuf::from("/tmp/seevon-test/profiles/work/config.json"));
-        assert_eq!(paths.workspace_db(), PathBuf::from("/tmp/seevon-test/profiles/work/workspace.db"));
-        assert!(AppPaths::from_home("/tmp/x").with_profile("../bad").is_err());
+        let paths = AppPaths::from_home("/tmp/seevon-test")
+            .with_profile("work")
+            .unwrap();
+        assert_eq!(
+            paths.config_file(),
+            PathBuf::from("/tmp/seevon-test/profiles/work/config.json")
+        );
+        assert_eq!(
+            paths.workspace_db(),
+            PathBuf::from("/tmp/seevon-test/profiles/work/workspace.db")
+        );
+        assert!(
+            AppPaths::from_home("/tmp/x")
+                .with_profile("../bad")
+                .is_err()
+        );
     }
 
     #[test]

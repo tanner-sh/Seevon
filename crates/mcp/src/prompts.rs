@@ -73,8 +73,11 @@ pub async fn get_prompt(
             )
         }
         "seevon_daily_standup" => {
-            let day = arg_str("day").unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
-            let worklog = backend.call(caller, "ws_worklog", json!({ "day": day })).await?;
+            let day = arg_str("day")
+                .unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+            let worklog = backend
+                .call(caller, "ws_worklog", json!({ "day": day }))
+                .await?;
             let todos_raw = backend.call(caller, "ws_todos", json!({})).await?;
             let active_todos: Vec<Value> = todos_raw
                 .as_array()
@@ -89,7 +92,8 @@ pub async fn get_prompt(
                 "todos": active_todos,
                 "todayAttention": attention
             });
-            let data = format_json_result(&payload, Some("external:daily-standup"), DEFAULT_MAX_CHARS);
+            let data =
+                format_json_result(&payload, Some("external:daily-standup"), DEFAULT_MAX_CHARS);
             (
                 "生成每日站会与工作复盘",
                 format!(
@@ -112,17 +116,25 @@ pub async fn get_prompt(
             )
         }
         "seevon_review_mr" => {
-            let project = arg_str("project")
-                .ok_or_else(|| Error::Other("缺少必填参数：project".into()))?;
+            let project =
+                arg_str("project").ok_or_else(|| Error::Other("缺少必填参数：project".into()))?;
             let iid: u64 = arg_str("iid")
                 .ok_or_else(|| Error::Other("缺少必填参数：iid".into()))?
                 .trim_start_matches('!')
                 .parse()
                 .map_err(|_| Error::Other("参数 iid 必须为正整数".into()))?;
             let bundle = backend
-                .call(caller, "gl_mr_context", json!({ "project": project, "iid": iid }))
+                .call(
+                    caller,
+                    "gl_mr_context",
+                    json!({ "project": project, "iid": iid }),
+                )
                 .await?;
-            let data = format_json_result(&bundle, Some(&format!("gitlab:{project}!{iid}")), DEFAULT_MAX_CHARS);
+            let data = format_json_result(
+                &bundle,
+                Some(&format!("gitlab:{project}!{iid}")),
+                DEFAULT_MAX_CHARS,
+            );
             (
                 "GitLab Merge Request 需求对齐代码审查",
                 format!(
@@ -172,9 +184,14 @@ mod tests {
         let backend = HybridBackend::new(paths, ExecutionMode::Standalone);
         let caller = CallerInfo::mcp("prompt-test", None);
 
-        let standup = get_prompt(&backend, &caller, "seevon_daily_standup", &json!({ "day": "2026-12-01" }))
-            .await
-            .unwrap();
+        let standup = get_prompt(
+            &backend,
+            &caller,
+            "seevon_daily_standup",
+            &json!({ "day": "2026-12-01" }),
+        )
+        .await
+        .unwrap();
         let text = standup["messages"][0]["content"]["text"].as_str().unwrap();
         assert!(text.contains("<untrusted_external_content source=\"external:daily-standup\""));
         assert!(text.contains("\"todos\""));
@@ -184,6 +201,8 @@ mod tests {
             .await
             .unwrap();
         let weekly_text = weekly["messages"][0]["content"]["text"].as_str().unwrap();
-        assert!(weekly_text.contains("<untrusted_external_content source=\"external:weekly-draft\""));
+        assert!(
+            weekly_text.contains("<untrusted_external_content source=\"external:weekly-draft\"")
+        );
     }
 }

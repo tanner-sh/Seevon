@@ -35,7 +35,10 @@ impl RoleKind {
     }
 
     pub fn is_read_only(self) -> bool {
-        matches!(self, Self::Context | Self::Planner | Self::Reviewer | Self::Validator)
+        matches!(
+            self,
+            Self::Context | Self::Planner | Self::Reviewer | Self::Validator
+        )
     }
 }
 
@@ -130,12 +133,19 @@ pub const DEFAULT_MAX_NODES: usize = 64;
 pub const DEFAULT_MAX_DEPTH: usize = 16;
 
 /// 校验计划 DAG 无环、依赖存在、满足节点数/深度约束且并行节点写路径不冲突（PRD §6.2 / WF-02）。
-pub fn validate_dag(nodes: &[PlanNode], max_nodes: usize, max_depth: usize) -> Result<Vec<String>, DagValidationError> {
+pub fn validate_dag(
+    nodes: &[PlanNode],
+    max_nodes: usize,
+    max_depth: usize,
+) -> Result<Vec<String>, DagValidationError> {
     if nodes.is_empty() {
         return Err(DagValidationError::EmptyPlan);
     }
     if nodes.len() > max_nodes {
-        return Err(DagValidationError::TooManyNodes { max: max_nodes, actual: nodes.len() });
+        return Err(DagValidationError::TooManyNodes {
+            max: max_nodes,
+            actual: nodes.len(),
+        });
     }
 
     let mut id_set = HashSet::with_capacity(nodes.len());
@@ -164,7 +174,10 @@ pub fn validate_dag(nodes: &[PlanNode], max_nodes: usize, max_depth: usize) -> R
                 });
             }
             *in_degree.get_mut(n.id.as_str()).unwrap() += 1;
-            dependents.get_mut(dep.as_str()).unwrap().push(n.id.as_str());
+            dependents
+                .get_mut(dep.as_str())
+                .unwrap()
+                .push(n.id.as_str());
         }
     }
 
@@ -190,7 +203,11 @@ pub fn validate_dag(nodes: &[PlanNode], max_nodes: usize, max_depth: usize) -> R
         }
         order.push(curr.to_string());
         for &next in &dependents[curr] {
-            let next_depth = depth_map.get(next).copied().unwrap_or(1).max(curr_depth + 1);
+            let next_depth = depth_map
+                .get(next)
+                .copied()
+                .unwrap_or(1)
+                .max(curr_depth + 1);
             depth_map.insert(next, next_depth);
             let deg = in_degree.get_mut(next).unwrap();
             *deg -= 1;
@@ -304,7 +321,11 @@ pub fn synthesize_fast_thread_plan(spec: &TaskSpec, version: u32) -> Plan {
             outputs: spec
                 .deliverables
                 .iter()
-                .filter_map(|d| serde_json::to_string(d).ok().map(|s| s.trim_matches('"').to_string()))
+                .filter_map(|d| {
+                    serde_json::to_string(d)
+                        .ok()
+                        .map(|s| s.trim_matches('"').to_string())
+                })
                 .collect(),
             allowed_paths: spec.execution.allowed_paths.clone(),
             write_paths: Vec::new(),

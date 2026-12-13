@@ -90,13 +90,23 @@ pub async fn wiki_page(ctx: &AppContext, page: &str) -> Result<PageDetail> {
         }
         // 网络不可用时退回到请求发起时同一身份分区的离线缓存
         Err(e) if e.is_network() => match scope.get::<PageDetail>(&ctx.cache, &cache_key) {
-            Some(cached) => PageDetail { offline: true, can_edit: false, ..cached },
+            Some(cached) => PageDetail {
+                offline: true,
+                can_edit: false,
+                ..cached
+            },
             None => return Err(e),
         },
         Err(e) => return Err(e),
     };
-    let (id, title, space) = (detail.id.clone(), detail.title.clone(), detail.space_name.clone());
-    let _ = ctx.run_wiki_index(move |i| i.mark_viewed(&id, &title, &space)).await;
+    let (id, title, space) = (
+        detail.id.clone(),
+        detail.title.clone(),
+        detail.space_name.clone(),
+    );
+    let _ = ctx
+        .run_wiki_index(move |i| i.mark_viewed(&id, &title, &space))
+        .await;
     Ok(detail)
 }
 
@@ -161,7 +171,12 @@ pub struct PageVersion {
 
 pub async fn wiki_page_version(ctx: &AppContext, page: &str) -> Result<PageVersion> {
     let (title, version, by, when) = ctx.confluence()?.page_version(page).await?;
-    Ok(PageVersion { title, version, by, when })
+    Ok(PageVersion {
+        title,
+        version,
+        by,
+        when,
+    })
 }
 
 pub async fn wiki_add_comment(
@@ -174,18 +189,22 @@ pub async fn wiki_add_comment(
         return Err(Error::Other("评论内容为空".into()));
     }
     let c = ctx.confluence()?;
-    c.add_comment(page, parent, &edit::plain_to_storage(text)).await?;
+    c.add_comment(page, parent, &edit::plain_to_storage(text))
+        .await?;
     c.comments(page).await
 }
 
 pub async fn wiki_set_task(ctx: &AppContext, page: &str, task: &str, done: bool) -> Result<()> {
     ctx.confluence()?.set_task_status(page, task, done).await?;
     let (p, t) = (page.to_string(), task.to_string());
-    ctx.run_wiki_index(move |i| i.set_task_done(&p, &t, done)).await?;
+    ctx.run_wiki_index(move |i| i.set_task_done(&p, &t, done))
+        .await?;
     let id = seevon_workspace::wiki_todo_id(page, task);
     let changed = ctx
         .run_ws(move |ws| match ws.todo(&id)? {
-            Some(todo) if todo.done != done && !todo.deleted => ws.set_todo_done(&id, done).map(|_| true),
+            Some(todo) if todo.done != done && !todo.deleted => {
+                ws.set_todo_done(&id, done).map(|_| true)
+            }
             _ => Ok(false),
         })
         .await?;
@@ -238,7 +257,11 @@ pub async fn wiki_search(
             hits,
         });
     }
-    let me = ctx.wiki_me().await.map(|(_, name)| name).unwrap_or_default();
+    let me = ctx
+        .wiki_me()
+        .await
+        .map(|(_, name)| name)
+        .unwrap_or_default();
     let cql = CqlQuery {
         text: query.text,
         space: query.space,
@@ -263,10 +286,12 @@ pub async fn wiki_issue_pages(ctx: &AppContext, key: &str) -> Result<Vec<WikiHit
         Ok(jira) => jira.wiki_page_links(key).await.unwrap_or_default(),
         Err(_) => Vec::new(),
     };
-    let use_index = ctx.config().wiki_tools.index_enabled && !ctx.run_wiki_index(|i| i.is_empty()).await?;
+    let use_index =
+        ctx.config().wiki_tools.index_enabled && !ctx.run_wiki_index(|i| i.is_empty()).await?;
     let k = key.to_string();
     let mut pages: Vec<WikiHit> = if use_index {
-        ctx.run_wiki_index(move |i| i.pages_with_issue(&k, 30)).await?
+        ctx.run_wiki_index(move |i| i.pages_with_issue(&k, 30))
+            .await?
     } else {
         let q = CqlQuery {
             text: key.to_string(),
@@ -284,7 +309,10 @@ pub async fn wiki_issue_pages(ctx: &AppContext, key: &str) -> Result<Vec<WikiHit
         .filter(|id| !pages.iter().any(|p| &p.id == id))
         .collect();
     let ids = missing.clone();
-    let known = ctx.run_wiki_index(move |i| i.titles(&ids)).await.unwrap_or_default();
+    let known = ctx
+        .run_wiki_index(move |i| i.titles(&ids))
+        .await
+        .unwrap_or_default();
     for id in missing {
         let found = known.iter().find(|(k, _, _)| *k == id);
         let (title, space) = match found {
@@ -341,7 +369,9 @@ pub async fn wiki_new_page(
     storage: Option<String>,
 ) -> Result<EditSession> {
     let body = match (template, storage) {
-        (Some(id), _) => edit::strip_template_variables(&ctx.confluence()?.template_storage(&id).await?),
+        (Some(id), _) => {
+            edit::strip_template_variables(&ctx.confluence()?.template_storage(&id).await?)
+        }
         (None, Some(s)) => s,
         (None, None) => "<p></p>".into(),
     };
@@ -379,9 +409,17 @@ pub async fn wiki_preview_save(
     let current = ctx.confluence()?.page(page).await?;
     let diff = diff::unified(&current.storage, &storage);
     let changed = normalize_entities(&current.storage) != normalize_entities(&storage);
-    Ok(SavePreview { changed, diff, storage })
+    Ok(SavePreview {
+        changed,
+        diff,
+        storage,
+    })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "维持现有 Wiki 保存接口的命名参数兼容性"
+)]
 pub async fn wiki_save(
     ctx: &AppContext,
     page: &str,
@@ -404,7 +442,14 @@ pub async fn wiki_save(
     }
     let version = ctx
         .confluence()?
-        .save_page(page, title, &storage, base_version, minor_edit, message.trim())
+        .save_page(
+            page,
+            title,
+            &storage,
+            base_version,
+            minor_edit,
+            message.trim(),
+        )
         .await?;
     ctx.emit(WIKI_PAGE_CHANGED_EVENT, &page);
     wake_wiki_index(ctx);
@@ -424,7 +469,10 @@ pub async fn wiki_create(
         return Err(Error::Other("页面标题不能为空".into()));
     }
     let storage = edit::from_editable(xhtml, fragments)?;
-    let id = ctx.confluence()?.create_in(space, parent, title, &storage).await?;
+    let id = ctx
+        .confluence()?
+        .create_in(space, parent, title, &storage)
+        .await?;
     wake_wiki_index(ctx);
     Ok(id)
 }
@@ -492,7 +540,10 @@ fn build_wiki_conflict_error(
     let diff_part = if summary.is_empty() {
         "（正文内容与远端最新版本一致）".to_string()
     } else {
-        format!("\n冲突差异摘要（远端 v{} vs 本地草稿）：\n{}", remote.version, summary)
+        format!(
+            "\n冲突差异摘要（远端 v{} vs 本地草稿）：\n{}",
+            remote.version, summary
+        )
     };
     Error::Conflict(format!(
         "远端页面版本冲突：远端最新版本为 v{}（由 {} 更新），本地编辑基准为 v{}。请刷新或重新准备编辑会话后再提交。{}",
@@ -509,10 +560,17 @@ fn wiki_edit_sessions_dir(ctx: &AppContext) -> PathBuf {
 fn valid_edit_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 64
-        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-fn store_wiki_edit_session(ctx: &AppContext, token: &str, session: &CachedWikiEdit, now_ms: i64) -> Result<()> {
+fn store_wiki_edit_session(
+    ctx: &AppContext,
+    token: &str,
+    session: &CachedWikiEdit,
+    now_ms: i64,
+) -> Result<()> {
     let dir = wiki_edit_sessions_dir(ctx);
     std::fs::create_dir_all(&dir)?;
     // 顺手清理超过 2 小时的过期会话文件
@@ -571,7 +629,9 @@ fn load_wiki_edit_session(ctx: &AppContext, token: &str) -> Result<CachedWikiEdi
             .get(token)
             .cloned()
             .ok_or_else(|| {
-                Error::Other("编辑会话（editToken）不存在或已过期，请重新执行 wiki_edit_prepare".into())
+                Error::Other(
+                    "编辑会话（editToken）不存在或已过期，请重新执行 wiki_edit_prepare".into(),
+                )
             })?,
     };
     if now_ms - session.created_at_ms >= WIKI_EDIT_TTL_MS {
@@ -719,7 +779,11 @@ pub async fn wiki_agent_commit_edit(
         });
     }
     if current.version != cached.base_version {
-        return Err(build_wiki_conflict_error(cached.base_version, &current, &storage));
+        return Err(build_wiki_conflict_error(
+            cached.base_version,
+            &current,
+            &storage,
+        ));
     }
     let final_title = title
         .map(str::trim)
@@ -742,7 +806,11 @@ pub async fn wiki_agent_commit_edit(
         Ok(ver) => ver,
         Err(Error::Conflict(raw_msg)) => {
             if let Ok(latest) = confluence.page(&cached.page_id).await {
-                return Err(build_wiki_conflict_error(cached.base_version, &latest, &storage));
+                return Err(build_wiki_conflict_error(
+                    cached.base_version,
+                    &latest,
+                    &storage,
+                ));
             }
             return Err(Error::Conflict(raw_msg));
         }
@@ -763,7 +831,11 @@ pub async fn wiki_agent_commit_edit(
 // ---------- 草稿附件管理 ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AttachmentSource {
     File { path: String },
     Clipboard { data: String, mime_type: String },
@@ -780,7 +852,10 @@ pub struct StagedAttachment {
 
 fn draft_file_dir(ctx: &AppContext, id: &str) -> Result<PathBuf> {
     let id = Uuid::parse_str(id).map_err(|_| Error::Other("无法识别草稿附件".into()))?;
-    Ok(ctx.paths.wiki_draft_files_dir().join(id.simple().to_string()))
+    Ok(ctx
+        .paths
+        .wiki_draft_files_dir()
+        .join(id.simple().to_string()))
 }
 
 fn file_name(path: &Path) -> Result<String> {
@@ -811,7 +886,11 @@ fn staged_filename(name: &str, id: &str) -> String {
         .filter(|(stem, ext)| !stem.is_empty() && ext.len() <= 16)
         .unwrap_or((name, ""));
     let suffix = format!("-{}", &id[..12]);
-    let ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
+    let ext = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
     let stem = stem
         .chars()
         .scan(255 - suffix.len() - ext.len(), |remaining, ch| {
@@ -831,10 +910,12 @@ async fn write_staged(dir: &Path, file: &StagedAttachment, source: AttachmentSou
             fs::copy(path, dir.join("content")).await?;
         }
         AttachmentSource::Clipboard { data, .. } => {
-            let bytes = tokio::task::spawn_blocking(move || base64::engine::general_purpose::STANDARD.decode(data))
-                .await
-                .map_err(|e| Error::Other(e.to_string()))?
-                .map_err(|_| Error::Other("剪贴板中的图片无法读取".into()))?;
+            let bytes = tokio::task::spawn_blocking(move || {
+                base64::engine::general_purpose::STANDARD.decode(data)
+            })
+            .await
+            .map_err(|e| Error::Other(e.to_string()))?
+            .map_err(|_| Error::Other("剪贴板中的图片无法读取".into()))?;
             fs::write(dir.join("content"), bytes).await?;
         }
     }
@@ -842,13 +923,18 @@ async fn write_staged(dir: &Path, file: &StagedAttachment, source: AttachmentSou
     Ok(())
 }
 
-pub async fn stage_attachment(ctx: &AppContext, source: AttachmentSource) -> Result<StagedAttachment> {
+pub async fn stage_attachment(
+    ctx: &AppContext,
+    source: AttachmentSource,
+) -> Result<StagedAttachment> {
     let (original_name, mime_type) = match &source {
         AttachmentSource::File { path } => {
             let path = Path::new(path);
             (
                 file_name(path)?,
-                mime_guess::from_path(path).first_or_octet_stream().to_string(),
+                mime_guess::from_path(path)
+                    .first_or_octet_stream()
+                    .to_string(),
             )
         }
         AttachmentSource::Clipboard { mime_type, .. } => {
@@ -925,7 +1011,9 @@ pub async fn upload_staged(
             client
                 .attach_file(page, &file.filename, &file.mime_type, &path)
                 .await
-                .map_err(|error| Error::Other(format!("上传「{}」失败：{error}", file.original_name)))?;
+                .map_err(|error| {
+                    Error::Other(format!("上传「{}」失败：{error}", file.original_name))
+                })?;
         }
     }
     Ok(())
@@ -977,7 +1065,11 @@ pub async fn save_wiki_tools_settings(
     let mut config = ctx.config();
     let clean = |list: Vec<String>| -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for s in list.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        for s in list
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
             if !out.contains(&s) {
                 out.push(s);
             }
@@ -1068,14 +1160,19 @@ pub async fn clean_or_upload_kb_storage(
     if !assets.is_empty() {
         let resolved_id = resolve_page_id(ctx, raw_page_id).await?;
         let confluence = ctx.confluence_transfer()?;
-        let mut existing: HashSet<String> =
-            confluence.attachment_names(&resolved_id).await?.into_iter().collect();
+        let mut existing: HashSet<String> = confluence
+            .attachment_names(&resolved_id)
+            .await?
+            .into_iter()
+            .collect();
         for id in assets {
             let lookup = id.clone();
             if let Some((mime, data)) = ctx.run_ws(move |ws| ws.asset(&lookup)).await? {
                 let filename = asset_filename(&id, &mime);
                 if existing.insert(filename.clone()) {
-                    confluence.attach(&resolved_id, &filename, &mime, data).await?;
+                    confluence
+                        .attach(&resolved_id, &filename, &mime, data)
+                        .await?;
                 }
                 storage = storage.replace(&format!("ws-asset:{id}"), &filename);
             }
@@ -1108,9 +1205,17 @@ pub struct Published {
     pub doc: Option<Doc>,
 }
 
-fn published_url(confluence: &ConfluenceClient, page_id: &str, version: u64, pending_attachments: bool) -> String {
+fn published_url(
+    confluence: &ConfluenceClient,
+    page_id: &str,
+    version: u64,
+    pending_attachments: bool,
+) -> String {
     if pending_attachments {
-        format!("{}&pageVersion={version}&pendingAttachments=1", confluence.page_url(page_id))
+        format!(
+            "{}&pageVersion={version}&pendingAttachments=1",
+            confluence.page_url(page_id)
+        )
     } else {
         format!("{}&pageVersion={version}", confluence.page_url(page_id))
     }
@@ -1139,11 +1244,17 @@ fn matches_confluence_instance(published_url: &str, base_url: &str) -> bool {
     !cur_root.is_empty() && pub_root == cur_root
 }
 
-async fn persist_doc_published(ctx: &AppContext, doc_id: &Option<String>, url: String) -> Result<Option<Doc>> {
+async fn persist_doc_published(
+    ctx: &AppContext,
+    doc_id: &Option<String>,
+    url: String,
+) -> Result<Option<Doc>> {
     match doc_id {
         Some(id) => {
             let doc_id_owned = id.clone();
-            let updated_doc = ctx.run_ws(move |ws| ws.set_published(&doc_id_owned, &url)).await?;
+            let updated_doc = ctx
+                .run_ws(move |ws| ws.set_published(&doc_id_owned, &url))
+                .await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             Ok(Some(updated_doc))
         }
@@ -1194,8 +1305,11 @@ pub async fn ws_publish_to_wiki(
             });
 
     let (page_id, version, updated) = if mode == "create" && !resume_incomplete_create {
-        let parent_id = parse_page_id(&parent).ok_or_else(|| Error::Other("无法识别的上级页面地址".into()))?;
-        let id = confluence.create_page(&parent_id, trimmed_title, &storage).await?;
+        let parent_id =
+            parse_page_id(&parent).ok_or_else(|| Error::Other("无法识别的上级页面地址".into()))?;
+        let id = confluence
+            .create_page(&parent_id, trimmed_title, &storage)
+            .await?;
         (id, 1, false)
     } else {
         let doc = existing_doc.ok_or_else(|| {
@@ -1259,7 +1373,10 @@ pub async fn ws_publish_to_wiki(
         } else {
             Vec::new()
         };
-        for (filename, mime, data) in files.into_iter().filter(|(name, ..)| !existing.contains(name)) {
+        for (filename, mime, data) in files
+            .into_iter()
+            .filter(|(name, ..)| !existing.contains(name))
+        {
             confluence.attach(&page_id, &filename, &mime, data).await?;
         }
     }
@@ -1309,10 +1426,9 @@ pub async fn clip_jira_to_kb(
 ) -> Result<Doc> {
     let jira = ctx.jira()?;
     let jira_base = ctx.config().base_url(Service::Jira)?.to_string();
-    let (issue, editable) = tokio::join!(
-        jira_ops::load_issue(ctx, &jira, key),
-        async { jira.edit_fields(key).await.unwrap_or_default() },
-    );
+    let (issue, editable) = tokio::join!(jira_ops::load_issue(ctx, &jira, key), async {
+        jira.edit_fields(key).await.unwrap_or_default()
+    },);
     let issue = issue?;
     let textareas: HashSet<String> = editable
         .into_iter()
@@ -1339,7 +1455,11 @@ pub async fn clip_jira_to_kb(
         parts.push("## 问题描述".into());
         parts.push(html_to_markdown(desc_html, &jira_base));
     }
-    for field in issue.fields.iter().filter(|f| f.html.is_some() || textareas.contains(&f.id)) {
+    for field in issue
+        .fields
+        .iter()
+        .filter(|f| f.html.is_some() || textareas.contains(&f.id))
+    {
         parts.push(format!("## {}", field.name));
         match &field.html {
             Some(html) => parts.push(html_to_markdown(html, &jira_base)),
@@ -1465,7 +1585,9 @@ mod tests {
                     let mut header_end = None;
                     let mut tmp = [0u8; 4096];
                     loop {
-                        let Ok(n) = stream.read(&mut tmp).await else { return };
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
                         if n == 0 {
                             break;
                         }
@@ -1521,7 +1643,10 @@ mod tests {
                             guard.attach_calls += 1;
                             if guard.fail_second_attach_once && guard.attach_calls == 2 {
                                 guard.fail_second_attach_once = false;
-                                ("500 Internal Server Error", json!({ "message": "simulated upload failure" }))
+                                (
+                                    "500 Internal Server Error",
+                                    json!({ "message": "simulated upload failure" }),
+                                )
                             } else {
                                 let raw_body = String::from_utf8_lossy(body_bytes);
                                 if let Some(fname) = raw_body
@@ -1649,10 +1774,20 @@ mod tests {
 
         // 进程 2（Profile alpha 新实例）：跨进程预览并提交段落修改，原宏与容器逐字节保留
         let ctx2 = open_ctx_with_wiki(p_alpha, &base_url);
-        let edited_xhtml = prepared.editable_xhtml.replacen("<p>旧段落</p>", "<p>新段落</p>", 1);
-        let preview = wiki_agent_commit_edit(&ctx2, &prepared.edit_token, None, &edited_xhtml, true, "", true)
-            .await
-            .unwrap();
+        let edited_xhtml = prepared
+            .editable_xhtml
+            .replacen("<p>旧段落</p>", "<p>新段落</p>", 1);
+        let preview = wiki_agent_commit_edit(
+            &ctx2,
+            &prepared.edit_token,
+            None,
+            &edited_xhtml,
+            true,
+            "",
+            true,
+        )
+        .await
+        .unwrap();
         assert!(preview.dry_run);
         assert!(preview.changed);
 
@@ -1678,7 +1813,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publish_to_wiki_resumes_failed_attachment_without_version_bump_and_blocks_cross_instance() {
+    async fn publish_to_wiki_resumes_failed_attachment_without_version_bump_and_blocks_cross_instance()
+     {
         let state_a = Arc::new(Mutex::new(MockWikiState {
             fail_second_attach_once: true,
             ..Default::default()
@@ -1691,11 +1827,10 @@ mod tests {
         let base_a = spawn_mock_confluence(state_a.clone()).await;
 
         let state_b = Arc::new(Mutex::new(MockWikiState::default()));
-        state_b
-            .lock()
-            .unwrap()
-            .pages
-            .insert("100".into(), ("另一实例同ID页面".into(), 1, "<p>instance-b</p>".into()));
+        state_b.lock().unwrap().pages.insert(
+            "100".into(),
+            ("另一实例同ID页面".into(), 1, "<p>instance-b</p>".into()),
+        );
         let base_b = spawn_mock_confluence(state_b.clone()).await;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1749,14 +1884,19 @@ mod tests {
             let guard = state_a.lock().unwrap();
             assert_eq!(guard.created_count, 1, "重试后仍只有一个页面");
             assert_eq!(guard.pages.get("100").unwrap().1, 1, "正文版本不得重复增长");
-            assert_eq!(guard.attachments.get("100").unwrap().len(), 2, "两个附件均已齐全");
+            assert_eq!(
+                guard.attachments.get("100").unwrap().len(),
+                2,
+                "两个附件均已齐全"
+            );
         }
 
         // 切换至具有相同页面 ID=100 的实例 B 后，更新与覆盖均不得修改实例 B 的页面
         let mut cfg = ctx.config();
         cfg.confluence.base_url = base_b;
         ctx.update_config(cfg).unwrap();
-        ctx.set_secret(Service::Confluence, Secret::Token, "pat-b").unwrap();
+        ctx.set_secret(Service::Confluence, Secret::Token, "pat-b")
+            .unwrap();
 
         for mode in ["update", "overwrite"] {
             let blocked = ws_publish_to_wiki(
@@ -1794,11 +1934,14 @@ mod tests {
     #[tokio::test]
     async fn preview_edit_conflict_diff_and_kb_asset_storage_helpers_work() {
         let state = Arc::new(Mutex::new(MockWikiState::default()));
-        state
-            .lock()
-            .unwrap()
-            .pages
-            .insert("77".into(), ("服务手册".into(), 2, "<p>原始段落</p><p>保持不变</p>".into()));
+        state.lock().unwrap().pages.insert(
+            "77".into(),
+            (
+                "服务手册".into(),
+                2,
+                "<p>原始段落</p><p>保持不变</p>".into(),
+            ),
+        );
         let base = spawn_mock_confluence(state.clone()).await;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1807,9 +1950,13 @@ mod tests {
 
         // 1. agent_preview_edit：纯只读预览，不写入远端也不消耗 edit_token
         let prepared = wiki_agent_prepare_edit(&ctx, "77").await.unwrap();
-        let preview = agent_preview_edit(&ctx, &prepared.edit_token, "# 服务手册\n\n更新段落\n\n保持不变")
-            .await
-            .unwrap();
+        let preview = agent_preview_edit(
+            &ctx,
+            &prepared.edit_token,
+            "# 服务手册\n\n更新段落\n\n保持不变",
+        )
+        .await
+        .unwrap();
         assert!(preview.dry_run);
         assert!(preview.changed);
         assert!(preview.diff.contains("-原始段落"));
@@ -1817,11 +1964,14 @@ mod tests {
         assert_eq!(state.lock().unwrap().pages.get("77").unwrap().1, 2);
 
         // 2. 模拟远端被他人并发更新到 v5：wiki_conflict_diff 与 wiki_agent_commit_edit 错误均包含最新版本号与差异摘要
-        state
-            .lock()
-            .unwrap()
-            .pages
-            .insert("77".into(), ("服务手册".into(), 5, "<p>远端新段落</p><p>保持不变</p>".into()));
+        state.lock().unwrap().pages.insert(
+            "77".into(),
+            (
+                "服务手册".into(),
+                5,
+                "<p>远端新段落</p><p>保持不变</p>".into(),
+            ),
+        );
 
         let cdiff = wiki_conflict_diff(&ctx, "77", "<p>我的本地草稿</p><p>保持不变</p>", &[])
             .await
@@ -1831,7 +1981,9 @@ mod tests {
         assert!(cdiff.diff.contains("-远端新段落"));
         assert!(cdiff.diff.contains("+我的本地草稿"));
 
-        let edited_xhtml = prepared.editable_xhtml.replacen("原始段落", "Agent草稿段落", 1);
+        let edited_xhtml = prepared
+            .editable_xhtml
+            .replacen("原始段落", "Agent草稿段落", 1);
         let conflict_err = wiki_agent_commit_edit(
             &ctx,
             &prepared.edit_token,
@@ -1845,19 +1997,29 @@ mod tests {
         .unwrap_err();
         let err_msg = conflict_err.to_string();
         assert!(matches!(conflict_err, Error::Conflict(_)));
-        assert!(err_msg.contains("v5"), "错误信息应包含远端版本号：{err_msg}");
-        assert!(err_msg.contains("Agent草稿段落"), "错误信息应包含冲突差异摘要：{err_msg}");
+        assert!(
+            err_msg.contains("v5"),
+            "错误信息应包含远端版本号：{err_msg}"
+        );
+        assert!(
+            err_msg.contains("Agent草稿段落"),
+            "错误信息应包含冲突差异摘要：{err_msg}"
+        );
 
         // 3. clean_or_upload_kb_storage：page_id=None 时剥离未上传占位；有 page_id 时上传本地资产并替换为真实文件名
         let asset = ctx.workspace.save_asset("image/png", b"img-bytes").unwrap();
         let kb_md = format!("说明文字\n\n![架构图](ws://asset/{})\n\n尾部", asset.id);
 
-        let (prefill_storage, stripped) = clean_or_upload_kb_storage(&ctx, &kb_md, None).await.unwrap();
+        let (prefill_storage, stripped) = clean_or_upload_kb_storage(&ctx, &kb_md, None)
+            .await
+            .unwrap();
         assert_eq!(stripped, 1);
         assert!(!prefill_storage.contains("ws-asset:"));
 
         let (uploaded_storage, stripped_with_page) =
-            clean_or_upload_kb_storage(&ctx, &kb_md, Some("77")).await.unwrap();
+            clean_or_upload_kb_storage(&ctx, &kb_md, Some("77"))
+                .await
+                .unwrap();
         assert_eq!(stripped_with_page, 0);
         let expected_file = format!("{}.png", asset.id);
         assert!(uploaded_storage.contains(&expected_file));

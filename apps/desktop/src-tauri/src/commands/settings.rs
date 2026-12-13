@@ -44,7 +44,10 @@ pub async fn clear_token(
 }
 
 #[tauri::command]
-pub async fn test_connection(state: State<'_, AppState>, service: Service) -> Result<ConnectionInfo> {
+pub async fn test_connection(
+    state: State<'_, AppState>,
+    service: Service,
+) -> Result<ConnectionInfo> {
     settings_ops::test_connection(&state.ctx, service).await
 }
 
@@ -63,7 +66,10 @@ pub fn mcp_save_settings(
 }
 
 #[tauri::command]
-pub async fn audit_logs(state: State<'_, AppState>, limit: Option<usize>) -> Result<Vec<AuditLogEntry>> {
+pub async fn audit_logs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<AuditLogEntry>> {
     let n = limit.unwrap_or(50);
     state.ctx.run_ws(move |ws| ws.list_audit_logs(n)).await
 }
@@ -85,7 +91,11 @@ pub struct CliMcpStatus {
 }
 
 fn bin_name() -> &'static str {
-    if cfg!(windows) { "seevon.exe" } else { "seevon" }
+    if cfg!(windows) {
+        "seevon.exe"
+    } else {
+        "seevon"
+    }
 }
 
 fn is_usable_binary(path: &Path) -> bool {
@@ -104,7 +114,10 @@ fn find_seevon_binary(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
     if let Some(app) = app
         && let Ok(res_dir) = tauri::Manager::path(app).resource_dir()
     {
-        for candidate in [res_dir.join(bin_name()), res_dir.join("binaries").join(bin_name())] {
+        for candidate in [
+            res_dir.join(bin_name()),
+            res_dir.join("binaries").join(bin_name()),
+        ] {
             if is_usable_binary(&candidate) {
                 return Some(candidate);
             }
@@ -196,9 +209,13 @@ pub async fn cli_mcp_status(
     let binary = find_seevon_binary(Some(&app));
     let symlink = user_local_bin_target()?;
     let installed_in_local_bin = symlink.exists();
-    let local_bin_dir = symlink.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let local_bin_in_path = std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|p| paths_match(&p, &local_bin_dir)));
+    let local_bin_dir = symlink
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let local_bin_in_path = std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|p| paths_match(&p, &local_bin_dir))
+    });
     let path_hint = format_path_hint(&local_bin_dir);
     let cmd_display = if installed_in_local_bin && local_bin_in_path {
         "seevon".to_string()

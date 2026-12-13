@@ -35,10 +35,14 @@ pub async fn set_todo_done_with_loaded(
     {
         ctx.confluence()?.set_task_status(page, &task, done).await?;
         let (p, t) = (page.to_string(), task.clone());
-        let _ = ctx.run_wiki_index(move |idx| idx.set_task_done(&p, &t, done)).await;
+        let _ = ctx
+            .run_wiki_index(move |idx| idx.set_task_done(&p, &t, done))
+            .await;
     }
     let id_owned = id.to_string();
-    let updated = ctx.run_ws(move |ws| ws.set_todo_done(&id_owned, done)).await?;
+    let updated = ctx
+        .run_ws(move |ws| ws.set_todo_done(&id_owned, done))
+        .await?;
     ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
     ctx.emit_empty(ATTENTION_EVENT);
     Ok(updated)
@@ -57,7 +61,11 @@ pub async fn refresh_jira_todos(ctx: &AppContext) -> Result<Option<JiraTodoSync>
     }
     let result = ctx
         .jira()?
-        .search("assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC", 0, 500)
+        .search(
+            "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC",
+            0,
+            500,
+        )
         .await?;
     if result.issues.len() < result.total as usize {
         return Err(Error::Other(format!(
@@ -179,6 +187,10 @@ pub async fn sync_now(ctx: &AppContext) -> Result<Option<SyncReport>> {
             .map(Clone::clone)
             .map_err(ToString::to_string),
     );
+    // 一个设备失败时，其他设备或坏行之前的记录仍可能已经提交。
+    if result.is_err() {
+        ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
+    }
     let report = result?;
     if report.imported > 0 || report.conflicts > 0 {
         ctx.emit(WORKSPACE_SYNCED_EVENT, &report);

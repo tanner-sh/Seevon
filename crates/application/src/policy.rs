@@ -127,7 +127,14 @@ pub fn enforce_privileged_read(
     detail: &str,
 ) -> Result<()> {
     if caller.channel == Channel::Mcp {
-        enforce_and_audit(ctx, caller, action, resource, RiskLevel::PrivilegedAdmin, detail)
+        enforce_and_audit(
+            ctx,
+            caller,
+            action,
+            resource,
+            RiskLevel::PrivilegedAdmin,
+            detail,
+        )
     } else {
         enforce_and_audit(ctx, caller, action, resource, RiskLevel::ReadOnly, "")
     }
@@ -165,7 +172,9 @@ pub fn record_denied_audit(
 
 pub fn check_policy(ctx: &AppContext, caller: &CallerInfo, risk: RiskLevel) -> Result<()> {
     if caller.force_read_only && risk != RiskLevel::ReadOnly {
-        return Err(Error::PolicyDenied("当前以 --read-only 只读模式运行，禁止执行写操作".into()));
+        return Err(Error::PolicyDenied(
+            "当前以 --read-only 只读模式运行，禁止执行写操作".into(),
+        ));
     }
     match caller.channel {
         Channel::Desktop | Channel::Cli => Ok(()),
@@ -216,9 +225,9 @@ fn truncate_detail(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::NoopEventSink;
     use seevon_core::AppPaths;
     use seevon_core::secrets::Store;
-    use crate::context::NoopEventSink;
     use std::sync::Arc;
 
     #[test]
@@ -235,12 +244,44 @@ mod tests {
 
         let mcp_default = CallerInfo::mcp("claude-code", None);
         // L0 & L1 默认放行
-        assert!(enforce_and_audit(&ctx, &mcp_default, "ws_todos", "", RiskLevel::ReadOnly, "").is_ok());
-        assert!(enforce_and_audit(&ctx, &mcp_default, "ws_save_todo", "todo:1", RiskLevel::WorkspaceWrite, "创建待办").is_ok());
+        assert!(
+            enforce_and_audit(&ctx, &mcp_default, "ws_todos", "", RiskLevel::ReadOnly, "").is_ok()
+        );
+        assert!(
+            enforce_and_audit(
+                &ctx,
+                &mcp_default,
+                "ws_save_todo",
+                "todo:1",
+                RiskLevel::WorkspaceWrite,
+                "创建待办"
+            )
+            .is_ok()
+        );
         // L2 默认拦截
-        assert!(enforce_and_audit(&ctx, &mcp_default, "jira_transition", "ABC-1", RiskLevel::ExternalWrite(Service::Jira), "流转").is_err());
+        assert!(
+            enforce_and_audit(
+                &ctx,
+                &mcp_default,
+                "jira_transition",
+                "ABC-1",
+                RiskLevel::ExternalWrite(Service::Jira),
+                "流转"
+            )
+            .is_err()
+        );
         // L3 始终拦截
-        assert!(enforce_and_audit(&ctx, &mcp_default, "gl_mr_merge", "!12", RiskLevel::PrivilegedAdmin, "合并").is_err());
+        assert!(
+            enforce_and_audit(
+                &ctx,
+                &mcp_default,
+                "gl_mr_merge",
+                "!12",
+                RiskLevel::PrivilegedAdmin,
+                "合并"
+            )
+            .is_err()
+        );
 
         // 显式授权 Jira 写入后放行
         let mcp_jira_write = CallerInfo::mcp(
@@ -251,12 +292,32 @@ mod tests {
                 enabled_toolsets: None,
             }),
         );
-        assert!(enforce_and_audit(&ctx, &mcp_jira_write, "jira_transition", "ABC-1", RiskLevel::ExternalWrite(Service::Jira), "流转").is_ok());
-        assert!(enforce_and_audit(&ctx, &mcp_jira_write, "wiki_save", "100", RiskLevel::ExternalWrite(Service::Confluence), "保存").is_err());
+        assert!(
+            enforce_and_audit(
+                &ctx,
+                &mcp_jira_write,
+                "jira_transition",
+                "ABC-1",
+                RiskLevel::ExternalWrite(Service::Jira),
+                "流转"
+            )
+            .is_ok()
+        );
+        assert!(
+            enforce_and_audit(
+                &ctx,
+                &mcp_jira_write,
+                "wiki_save",
+                "100",
+                RiskLevel::ExternalWrite(Service::Confluence),
+                "保存"
+            )
+            .is_err()
+        );
 
         let logs = ctx.workspace.list_audit_logs(20).unwrap();
         assert_eq!(logs.len(), 5);
         assert!(!logs[0].allowed); // 最后一条 wiki_save 被拒
-        assert!(logs[1].allowed);  // 倒数第二条 jira_transition 允许
+        assert!(logs[1].allowed); // 倒数第二条 jira_transition 允许
     }
 }

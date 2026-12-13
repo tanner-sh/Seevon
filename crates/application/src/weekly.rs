@@ -68,7 +68,9 @@ pub async fn weekly_create_week(ctx: &AppContext) -> Result<WeeklyView> {
     let name = person_name(ctx).await?;
     let confluence = ctx.confluence()?;
     let title = confluence.weekly_create_week(&page_id, today()).await?;
-    confluence.weekly_load(&page_id, &name, Some(&title), today()).await
+    confluence
+        .weekly_load(&page_id, &name, Some(&title), today())
+        .await
 }
 
 const HISTORY_WEEKS: usize = 4;
@@ -143,8 +145,14 @@ async fn history(ctx: &AppContext, section: &str) -> Result<History> {
     let contents: Vec<Vec<OutlineItem>> = weeks.iter().map(|w| w.content.clone()).collect();
     Ok(History {
         last_title: weeks.first().map(|w| w.section_title.clone()),
-        last: weeks.first().map(|w| report::past_items(&w.content)).unwrap_or_default(),
-        all: contents.iter().flat_map(|c| report::past_items(c)).collect(),
+        last: weeks
+            .first()
+            .map(|w| report::past_items(&w.content))
+            .unwrap_or_default(),
+        all: contents
+            .iter()
+            .flat_map(|c| report::past_items(c))
+            .collect(),
         groups: report::past_groups(&contents),
         separator: report::past_separator(&contents),
     })
@@ -156,7 +164,8 @@ pub async fn weekly_draft(ctx: &AppContext, section: Option<String>) -> Result<D
         .as_deref()
         .and_then(|s| weekly::parse_range(s, today))
         .unwrap_or_else(|| {
-            let monday = today - Duration::days(chrono::Datelike::weekday(&today).num_days_from_monday() as i64);
+            let monday = today
+                - Duration::days(chrono::Datelike::weekday(&today).num_days_from_monday() as i64);
             (monday, monday + Duration::days(6))
         });
     let mut notes = Vec::new();
@@ -194,10 +203,19 @@ pub async fn weekly_draft(ctx: &AppContext, section: Option<String>) -> Result<D
             push_unique(&mut issue.evidence, event.evidence);
             continue;
         }
-        let Some(text) = event.standalone else { continue };
-        let guess = if event.kind == "push" { guess_issue(&text, &issues) } else { None };
+        let Some(text) = event.standalone else {
+            continue;
+        };
+        let guess = if event.kind == "push" {
+            guess_issue(&text, &issues)
+        } else {
+            None
+        };
         match guess {
-            Some(i) => push_unique(&mut issues[i].evidence, format!("提交（按内容推测）：{text}")),
+            Some(i) => push_unique(
+                &mut issues[i].evidence,
+                format!("提交（按内容推测）：{text}"),
+            ),
             None => code.push((event.project, text)),
         }
     }
@@ -219,8 +237,10 @@ pub async fn weekly_draft(ctx: &AppContext, section: Option<String>) -> Result<D
 
     let mut groups: Vec<DraftGroup> = Vec::new();
     for issue in issues.drain(..) {
-        let group = report::guess_group(&issue.summary, &past.all, &past.groups).unwrap_or_else(|| issue.project.clone());
-        let last_week = report::find_same(&issue.summary, &past.last).and_then(|p| p.progress.clone());
+        let group = report::guess_group(&issue.summary, &past.all, &past.groups)
+            .unwrap_or_else(|| issue.project.clone());
+        let last_week =
+            report::find_same(&issue.summary, &past.last).and_then(|p| p.progress.clone());
         let item = DraftItem {
             text: format!("{}{}{}", issue.summary, past.separator, issue.progress),
             key: Some(issue.key),
@@ -229,7 +249,12 @@ pub async fn weekly_draft(ctx: &AppContext, section: Option<String>) -> Result<D
         };
         add_item(&mut groups, &group, "jira", item);
     }
-    groups.sort_by_key(|g| past.groups.iter().position(|t| *t == g.title).unwrap_or(usize::MAX));
+    groups.sort_by_key(|g| {
+        past.groups
+            .iter()
+            .position(|t| *t == g.title)
+            .unwrap_or(usize::MAX)
+    });
 
     match worklogs {
         Ok(g) => groups.extend(g),
@@ -308,7 +333,10 @@ fn push_unique(list: &mut Vec<String>, text: String) {
 }
 
 fn add_item(groups: &mut Vec<DraftGroup>, title: &str, source: &str, item: DraftItem) {
-    match groups.iter_mut().find(|g| g.title == title && g.source == source) {
+    match groups
+        .iter_mut()
+        .find(|g| g.title == title && g.source == source)
+    {
         Some(g) => {
             if !g.items.iter().any(|i| i.text == item.text) {
                 g.items.push(item);
@@ -338,7 +366,9 @@ fn local_start(day: NaiveDate) -> Result<DateTime<FixedOffset>> {
 }
 
 async fn jira_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<Vec<IssueWork>> {
-    let Ok(jira) = ctx.jira() else { return Ok(Vec::new()) };
+    let Ok(jira) = ctx.jira() else {
+        return Ok(Vec::new());
+    };
     let me = ctx.jira_username().await?;
     let end = to + Duration::days(1);
     let jql = format!(
@@ -348,7 +378,13 @@ async fn jira_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<V
     let (from_day, end_day) = (from.to_string(), end.to_string());
     let (found, actions) = tokio::join!(
         jira.search(&jql, 0, 100),
-        jira.my_actions(&me, &from_day, &end_day, local_start(from)?, local_start(end)?),
+        jira.my_actions(
+            &me,
+            &from_day,
+            &end_day,
+            local_start(from)?,
+            local_start(end)?
+        ),
     );
     let mut issues = found?.issues;
     let actions = actions.unwrap_or_default();
@@ -362,7 +398,14 @@ async fn jira_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<V
         .collect();
     if !missing.is_empty()
         && let Ok(more) = jira
-            .search(&format!("key in ({}) ORDER BY project, updated DESC", missing.join(",")), 0, 100)
+            .search(
+                &format!(
+                    "key in ({}) ORDER BY project, updated DESC",
+                    missing.join(",")
+                ),
+                0,
+                100,
+            )
             .await
     {
         issues.extend(more.issues);
@@ -379,7 +422,9 @@ async fn jira_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<V
             let mut chain: Vec<String> = Vec::new();
             for a in mine.iter().filter(|a| a.kind == "transition") {
                 let mut parts = a.detail.split(" → ");
-                let (Some(from), Some(to)) = (parts.next(), parts.next()) else { continue };
+                let (Some(from), Some(to)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
                 if chain.last().map(String::as_str) != Some(from) {
                     if !chain.is_empty() {
                         evidence.push(format!("流转：{}", chain.join(" → ")));
@@ -419,9 +464,14 @@ struct CodeWork {
 }
 
 async fn gitlab_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<Vec<CodeWork>> {
-    let Ok(gitlab) = ctx.gitlab() else { return Ok(Vec::new()) };
+    let Ok(gitlab) = ctx.gitlab() else {
+        return Ok(Vec::new());
+    };
     let events = gitlab
-        .my_events(&(from - Duration::days(2)).to_string(), &(to + Duration::days(2)).to_string())
+        .my_events(
+            &(from - Duration::days(2)).to_string(),
+            &(to + Duration::days(2)).to_string(),
+        )
         .await?;
     let (start, end) = (local_start(from)?, local_start(to + Duration::days(1))?);
     let events: Vec<_> = events
@@ -441,9 +491,15 @@ async fn gitlab_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result
                     format!("推送 {} 个提交到 {}", e.commit_count.max(1), e.title),
                     Some(e.detail.trim().to_string()).filter(|t| !t.is_empty() && !is_merge(t)),
                 ),
-                "mr_open" => (format!("发起合并请求 {mr}"), Some(format!("发起合并请求：{}", e.title))),
+                "mr_open" => (
+                    format!("发起合并请求 {mr}"),
+                    Some(format!("发起合并请求：{}", e.title)),
+                ),
                 "mr_merge" => (format!("合并 {mr}"), Some(format!("合并：{}", e.title))),
-                "mr_approve" => (format!("批准 {mr}"), Some(format!("审核合并请求：{}", e.title))),
+                "mr_approve" => (
+                    format!("批准 {mr}"),
+                    Some(format!("审核合并请求：{}", e.title)),
+                ),
                 "comment" => (format!("在 {mr} 中评论"), None),
                 _ => return None,
             };
@@ -458,10 +514,18 @@ async fn gitlab_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result
         .collect())
 }
 
-async fn worklog_draft(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<Vec<DraftGroup>> {
-    let Ok(jira) = ctx.jira() else { return Ok(Vec::new()) };
+async fn worklog_draft(
+    ctx: &AppContext,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<DraftGroup>> {
+    let Ok(jira) = ctx.jira() else {
+        return Ok(Vec::new());
+    };
     let me = ctx.jira_username().await?;
-    let logs = jira.my_worklogs(&me, &from.to_string(), &to.to_string()).await?;
+    let logs = jira
+        .my_worklogs(&me, &from.to_string(), &to.to_string())
+        .await?;
     if logs.is_empty() {
         return Ok(Vec::new());
     }
@@ -471,7 +535,11 @@ async fn worklog_draft(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Resu
         .map(|(issue, logs)| {
             let seconds: u64 = logs.iter().map(|w| w.time_spent_seconds).sum();
             total += seconds;
-            let mut comments: Vec<&str> = logs.iter().map(|w| w.comment.trim()).filter(|c| !c.is_empty()).collect();
+            let mut comments: Vec<&str> = logs
+                .iter()
+                .map(|w| w.comment.trim())
+                .filter(|c| !c.is_empty())
+                .collect();
             comments.dedup();
             let detail = if comments.is_empty() {
                 String::new()
@@ -480,7 +548,11 @@ async fn worklog_draft(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Resu
             };
             DraftItem {
                 key: Some(issue.key.clone()),
-                ..DraftItem::plain(format!("{}（{}）{detail}", issue.summary, format_duration(seconds)))
+                ..DraftItem::plain(format!(
+                    "{}（{}）{detail}",
+                    issue.summary,
+                    format_duration(seconds)
+                ))
             }
         })
         .collect();
@@ -501,30 +573,46 @@ fn format_duration(seconds: u64) -> String {
 }
 
 async fn wiki_draft(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<Vec<DraftGroup>> {
-    let Ok(confluence) = ctx.confluence() else { return Ok(Vec::new()) };
+    let Ok(confluence) = ctx.confluence() else {
+        return Ok(Vec::new());
+    };
     let weekly_page = ctx.config().weekly.page_id;
     let work = confluence
         .my_work(&from.to_string(), &(to + Duration::days(1)).to_string())
         .await?;
     let mut items: Vec<DraftItem> = Vec::new();
-    for w in work.into_iter().filter(|w| w.kind != "comment" && w.page_id != weekly_page) {
+    for w in work
+        .into_iter()
+        .filter(|w| w.kind != "comment" && w.page_id != weekly_page)
+    {
         let line = if w.kind == "create" {
             format!("新建 Wiki 页面：{}", w.title)
         } else {
             format!("更新 Wiki 页面：{}", w.title)
         };
-        if !items.iter().any(|i| i.text.ends_with(&format!("：{}", w.title))) {
+        if !items
+            .iter()
+            .any(|i| i.text.ends_with(&format!("：{}", w.title)))
+        {
             items.push(DraftItem::plain(line));
         }
     }
     Ok(if items.is_empty() {
         Vec::new()
     } else {
-        vec![DraftGroup { title: "Wiki".into(), source: "wiki".into(), items }]
+        vec![DraftGroup {
+            title: "Wiki".into(),
+            source: "wiki".into(),
+            items,
+        }]
     })
 }
 
-async fn workspace_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Result<Vec<(String, Option<String>)>> {
+async fn workspace_work(
+    ctx: &AppContext,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Result<Vec<(String, Option<String>)>> {
     let start = local_start(from)?.timestamp_millis();
     let end = local_start(to + Duration::days(1))?.timestamp_millis();
     ctx.run_ws(move |ws| {
@@ -534,7 +622,13 @@ async fn workspace_work(ctx: &AppContext, from: NaiveDate, to: NaiveDate) -> Res
             .filter(|t| t.done && !t.auto_done && t.source.as_deref() != Some("jira"))
             .filter(|t| t.completed_at.is_some_and(|at| at >= start && at < end))
             .filter(|t| !t.title.trim().is_empty())
-            .map(|t| (t.title, t.ref_key.filter(|_| t.ref_system.as_deref() == Some("jira"))))
+            .map(|t| {
+                (
+                    t.title,
+                    t.ref_key
+                        .filter(|_| t.ref_system.as_deref() == Some("jira")),
+                )
+            })
             .collect();
         Ok(todos)
     })
@@ -562,8 +656,14 @@ mod tests {
             issue("库存月报需将冻结库存与可用库存合并统计"),
             issue("用户导出报错"),
         ];
-        assert_eq!(guess_issue("新增线上团购订单类型并设置结算方向", &issues), Some(0));
-        assert_eq!(guess_issue("修复库存月报冻结库存解冻后数量计算", &issues), Some(1));
+        assert_eq!(
+            guess_issue("新增线上团购订单类型并设置结算方向", &issues),
+            Some(0)
+        );
+        assert_eq!(
+            guess_issue("修复库存月报冻结库存解冻后数量计算", &issues),
+            Some(1)
+        );
         assert_eq!(guess_issue("忽略编辑器配置目录", &issues), None);
         let twins = vec![issue("定时任务执行器报错"), issue("定时任务执行器并发执行")];
         assert_eq!(guess_issue("定时任务执行器", &twins), None);

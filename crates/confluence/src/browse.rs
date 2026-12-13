@@ -1,9 +1,9 @@
 //! 在应用内浏览 Wiki：空间、页面树、页面内容、附件、历史版本、评论、模板、通知，以及页面地址的解析。
 
 use base64::Engine;
+use reqwest::StatusCode;
 use seevon_core::http::check;
 use seevon_core::{Error, Result};
-use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -167,16 +167,30 @@ pub fn wiki_work_from_page(r: &Value, me_key: &str) -> WikiWork {
     let created_by_me = text(&r["history"]["createdBy"]["userKey"]) == me_key;
     let version = r["version"]["number"].as_u64().unwrap_or(0);
     let mine = text(&r["version"]["by"]["userKey"]) == me_key;
-    let kind = if created_by_me && version <= 1 { "create" } else { "edit" };
+    let kind = if created_by_me && version <= 1 {
+        "create"
+    } else {
+        "edit"
+    };
     let detail = match (kind, mine) {
         ("create", _) => String::new(),
         (_, true) => {
             let message = text(&r["version"]["message"]);
-            if message.is_empty() { format!("第 {version} 版") } else { format!("第 {version} 版：{message}") }
+            if message.is_empty() {
+                format!("第 {version} 版")
+            } else {
+                format!("第 {version} 版：{message}")
+            }
         }
         _ => "参与编辑".into(),
     };
-    WikiWork { at: text(&r["version"]["when"]), kind: kind.into(), page_id: text(&r["id"]), title: text(&r["title"]), detail }
+    WikiWork {
+        at: text(&r["version"]["when"]),
+        kind: kind.into(),
+        page_id: text(&r["id"]),
+        title: text(&r["title"]),
+        detail,
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -277,7 +291,8 @@ impl ConfluenceClient {
     /// 空间的顶层页面。
     pub async fn space_roots(&self, space_key: &str) -> Result<Vec<PageNode>> {
         let path = format!("/rest/api/space/{space_key}/content/page");
-        self.page_nodes(self.get(&path).query(&[("depth", "root")])).await
+        self.page_nodes(self.get(&path).query(&[("depth", "root")]))
+            .await
     }
 
     /// 子页面（按页面树中的顺序）。
@@ -320,7 +335,11 @@ impl ConfluenceClient {
                 "body.view,version,space,ancestors,history,metadata.labels,operations",
             )]))
             .await?;
-        let can_edit = raw["operations"].as_array().into_iter().flatten().any(|o| o["operation"] == "update");
+        let can_edit = raw["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|o| o["operation"] == "update");
         Ok(PageDetail {
             id: text(&raw["id"]),
             kind: text(&raw["type"]),
@@ -334,7 +353,12 @@ impl ConfluenceClient {
             created_by: text(&raw["history"]["createdBy"]["displayName"]),
             created: text(&raw["history"]["createdDate"]),
             ancestors: ancestors(&raw["ancestors"]),
-            labels: raw["metadata"]["labels"]["results"].as_array().into_iter().flatten().map(|l| text(&l["name"])).collect(),
+            labels: raw["metadata"]["labels"]["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|l| text(&l["name"]))
+                .collect(),
             html: text(&raw["body"]["view"]["value"]),
             url: self.page_url(id),
             can_edit,
@@ -344,7 +368,12 @@ impl ConfluenceClient {
 
     /// 页面当前的版本号（用于判断剪藏、发布的页面是否有更新）。
     pub async fn page_version(&self, id: &str) -> Result<(String, u64, String, String)> {
-        let raw = self.get_json(self.get(&format!("/rest/api/content/{id}")).query(&[("expand", "version")])).await?;
+        let raw = self
+            .get_json(
+                self.get(&format!("/rest/api/content/{id}"))
+                    .query(&[("expand", "version")]),
+            )
+            .await?;
         Ok((
             text(&raw["title"]),
             raw["version"]["number"].as_u64().unwrap_or(0),
@@ -358,11 +387,14 @@ impl ConfluenceClient {
         let mut start = 0;
         loop {
             let raw = self
-                .get_json(self.get(&format!("/rest/api/content/{page_id}/child/attachment")).query(&[
-                    ("start", start.to_string().as_str()),
-                    ("limit", "200"),
-                    ("expand", "version"),
-                ]))
+                .get_json(
+                    self.get(&format!("/rest/api/content/{page_id}/child/attachment"))
+                        .query(&[
+                            ("start", start.to_string().as_str()),
+                            ("limit", "200"),
+                            ("expand", "version"),
+                        ]),
+                )
                 .await?;
             let results = raw["results"].as_array().cloned().unwrap_or_default();
             for a in &results {
@@ -393,7 +425,10 @@ impl ConfluenceClient {
         let mut start = 0;
         loop {
             let raw = self
-                .get_json(self.get(&format!("/rest/experimental/content/{page_id}/version")).query(&[("start", start.to_string().as_str()), ("limit", "200")]))
+                .get_json(
+                    self.get(&format!("/rest/experimental/content/{page_id}/version"))
+                        .query(&[("start", start.to_string().as_str()), ("limit", "200")]),
+                )
                 .await?;
             let results = raw["results"].as_array().cloned().unwrap_or_default();
             for v in &results {
@@ -410,7 +445,7 @@ impl ConfluenceClient {
                 break;
             }
         }
-        out.sort_by(|a, b| b.number.cmp(&a.number));
+        out.sort_by_key(|item| std::cmp::Reverse(item.number));
         Ok(out)
     }
 
@@ -443,12 +478,18 @@ impl ConfluenceClient {
         let mut start = 0;
         loop {
             let raw = self
-                .get_json(self.get(&format!("/rest/api/content/{page_id}/child/comment")).query(&[
-                    ("start", start.to_string().as_str()),
-                    ("limit", "100"),
-                    ("depth", "all"),
-                    ("expand", "body.view,version,history,ancestors,extensions.inlineProperties"),
-                ]))
+                .get_json(
+                    self.get(&format!("/rest/api/content/{page_id}/child/comment"))
+                        .query(&[
+                            ("start", start.to_string().as_str()),
+                            ("limit", "100"),
+                            ("depth", "all"),
+                            (
+                                "expand",
+                                "body.view,version,history,ancestors,extensions.inlineProperties",
+                            ),
+                        ]),
+                )
                 .await?;
             let results = raw["results"].as_array().cloned().unwrap_or_default();
             for c in &results {
@@ -458,7 +499,10 @@ impl ConfluenceClient {
                     author: text(&c["history"]["createdBy"]["displayName"]),
                     created: text(&c["history"]["createdDate"]),
                     html: text(&c["body"]["view"]["value"]),
-                    parent_id: c["ancestors"].as_array().and_then(|a| a.last()).map(|a| text(&a["id"])),
+                    parent_id: c["ancestors"]
+                        .as_array()
+                        .and_then(|a| a.last())
+                        .map(|a| text(&a["id"])),
                     inline_text: inline
                         .then(|| text(&c["extensions"]["inlineProperties"]["originalSelection"]))
                         .filter(|t| !t.is_empty()),
@@ -475,7 +519,12 @@ impl ConfluenceClient {
     }
 
     /// 发表评论；`parent_id` 不为空时是回复。
-    pub async fn add_comment(&self, page_id: &str, parent_id: Option<&str>, storage: &str) -> Result<String> {
+    pub async fn add_comment(
+        &self,
+        page_id: &str,
+        parent_id: Option<&str>,
+        storage: &str,
+    ) -> Result<String> {
         let mut body = json!({
             "type": "comment",
             "container": { "id": page_id, "type": "page" },
@@ -484,15 +533,33 @@ impl ConfluenceClient {
         if let Some(parent) = parent_id {
             body["ancestors"] = json!([{ "id": parent }]);
         }
-        let created: Value = check(self.http.post(format!("{}/rest/api/content", self.base_url)).bearer_auth(&self.token).json(&body).send().await?)
-            .await?
-            .json()
-            .await?;
-        created["id"].as_str().map(str::to_string).ok_or_else(|| Error::Other("发表评论失败：响应中没有评论 id".into()))
+        let created: Value = check(
+            self.http
+                .post(format!("{}/rest/api/content", self.base_url))
+                .bearer_auth(&self.token)
+                .json(&body)
+                .send()
+                .await?,
+        )
+        .await?
+        .json()
+        .await?;
+        created["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Other("发表评论失败：响应中没有评论 id".into()))
     }
 
     /// 保存页面的新内容。`base_version` 是开始编辑时的版本：页面在此之后被别人改过时返回 [`Error::Conflict`]，不覆盖。
-    pub async fn save_page(&self, id: &str, title: &str, storage: &str, base_version: u64, minor_edit: bool, message: &str) -> Result<u64> {
+    pub async fn save_page(
+        &self,
+        id: &str,
+        title: &str,
+        storage: &str,
+        base_version: u64,
+        minor_edit: bool,
+        message: &str,
+    ) -> Result<u64> {
         let current = self.page_at_version(id, base_version).await?;
         let version = base_version + 1;
         let body = json!({
@@ -503,9 +570,17 @@ impl ConfluenceClient {
             "version": { "number": version, "minorEdit": minor_edit, "message": message },
             "body": { "storage": { "value": storage, "representation": "storage" } },
         });
-        let response = self.http.put(format!("{}/rest/api/content/{id}", self.base_url)).bearer_auth(&self.token).json(&body).send().await?;
+        let response = self
+            .http
+            .put(format!("{}/rest/api/content/{id}", self.base_url))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await?;
         if response.status() == StatusCode::CONFLICT {
-            return Err(Error::Conflict("页面刚刚被他人更新，请刷新后重新编辑".into()));
+            return Err(Error::Conflict(
+                "页面刚刚被他人更新，请刷新后重新编辑".into(),
+            ));
         }
         check(response).await?;
         Ok(version)
@@ -524,15 +599,24 @@ impl ConfluenceClient {
 
     /// 页面的附件文件名（发布时跳过已存在的图片）。
     pub async fn attachment_names(&self, page_id: &str) -> Result<Vec<String>> {
-        Ok(self.attachments(page_id).await?.into_iter().map(|a| a.filename).collect())
+        Ok(self
+            .attachments(page_id)
+            .await?
+            .into_iter()
+            .map(|a| a.filename)
+            .collect())
     }
 
     /// 勾选或取消页面中的任务。
     pub async fn set_task_status(&self, page_id: &str, task_id: &str, done: bool) -> Result<()> {
-        let body = json!({ "status": if done { "CHECKED" } else { "UNCHECKED" }, "trigger": "VIEW_PAGE" });
+        let body =
+            json!({ "status": if done { "CHECKED" } else { "UNCHECKED" }, "trigger": "VIEW_PAGE" });
         check(
             self.http
-                .post(format!("{}/rest/inlinetasks/1/task/{page_id}/{task_id}/", self.base_url))
+                .post(format!(
+                    "{}/rest/inlinetasks/1/task/{page_id}/{task_id}/",
+                    self.base_url
+                ))
                 .bearer_auth(&self.token)
                 .header("X-Atlassian-Token", "no-check")
                 .json(&body)
@@ -551,17 +635,24 @@ impl ConfluenceClient {
             scopes.push(Some(space));
         }
         for space in scopes {
-            let mut request = self.get("/rest/experimental/template/page").query(&[("limit", "200")]);
+            let mut request = self
+                .get("/rest/experimental/template/page")
+                .query(&[("limit", "200")]);
             if let Some(space) = space {
                 request = request.query(&[("spaceKey", space)]);
             }
-            let Ok(raw) = self.get_json(request).await else { continue };
+            let Ok(raw) = self.get_json(request).await else {
+                continue;
+            };
             for t in raw["results"].as_array().into_iter().flatten() {
                 out.push(WikiTemplate {
                     id: text(&t["templateId"]),
                     name: text(&t["name"]),
                     description: text(&t["description"]),
-                    space_key: t["space"]["key"].as_str().map(str::to_string).or(space.map(str::to_string)),
+                    space_key: t["space"]["key"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or(space.map(str::to_string)),
                 });
             }
         }
@@ -569,12 +660,23 @@ impl ConfluenceClient {
     }
 
     pub async fn template_storage(&self, id: &str) -> Result<String> {
-        let raw = self.get_json(self.get(&format!("/rest/experimental/template/{id}")).query(&[("expand", "body.storage")])).await?;
+        let raw = self
+            .get_json(
+                self.get(&format!("/rest/experimental/template/{id}"))
+                    .query(&[("expand", "body.storage")]),
+            )
+            .await?;
         Ok(text(&raw["body"]["storage"]["value"]))
     }
 
     /// 在空间顶层或 `parent_id` 下新建页面，返回页面 id。
-    pub async fn create_in(&self, space_key: &str, parent_id: Option<&str>, title: &str, storage: &str) -> Result<String> {
+    pub async fn create_in(
+        &self,
+        space_key: &str,
+        parent_id: Option<&str>,
+        title: &str,
+        storage: &str,
+    ) -> Result<String> {
         let mut body = json!({
             "type": "page",
             "title": title,
@@ -584,16 +686,30 @@ impl ConfluenceClient {
         if let Some(parent) = parent_id {
             body["ancestors"] = json!([{ "id": parent }]);
         }
-        let created: Value = check(self.http.post(format!("{}/rest/api/content", self.base_url)).bearer_auth(&self.token).json(&body).send().await?)
-            .await?
-            .json()
-            .await?;
-        created["id"].as_str().map(str::to_string).ok_or_else(|| Error::Other("创建页面失败：响应中没有页面 id".into()))
+        let created: Value = check(
+            self.http
+                .post(format!("{}/rest/api/content", self.base_url))
+                .bearer_auth(&self.token)
+                .json(&body)
+                .send()
+                .await?,
+        )
+        .await?
+        .json()
+        .await?;
+        created["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Other("创建页面失败：响应中没有页面 id".into()))
     }
 
     /// 服务器端 CQL 搜索：（总数，结果）。
     pub async fn cql_search(&self, q: &CqlQuery, me: &str) -> Result<(u32, Vec<CqlHit>)> {
-        let mut parts = vec![if q.kind.is_empty() { "type in (page, blogpost)".to_string() } else { format!("type = {}", cql_escape(&q.kind)) }];
+        let mut parts = vec![if q.kind.is_empty() {
+            "type in (page, blogpost)".to_string()
+        } else {
+            format!("type = {}", cql_escape(&q.kind))
+        }];
         if !q.text.trim().is_empty() {
             parts.push(format!("siteSearch ~ \"{}\"", cql_escape(q.text.trim())));
         }
@@ -655,7 +771,10 @@ impl ConfluenceClient {
     pub async fn user_names(&self, keys: &[String]) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
         for key in keys.iter().take(50) {
-            if let Ok(raw) = self.get_json(self.get("/rest/api/user").query(&[("key", key.as_str())])).await {
+            if let Ok(raw) = self
+                .get_json(self.get("/rest/api/user").query(&[("key", key.as_str())]))
+                .await
+            {
                 out.push((key.clone(), text(&raw["displayName"])));
             }
         }
@@ -664,7 +783,11 @@ impl ConfluenceClient {
 
     /// 在网页上最近查看的页面（Confluence 的“最近查看”）。接口不存在时返回空。
     pub async fn recently_viewed(&self, limit: u32) -> Result<Vec<(String, String, String, i64)>> {
-        let response = self.get("/rest/recentlyviewed/1.0/recent").query(&[("limit", limit.to_string())]).send().await?;
+        let response = self
+            .get("/rest/recentlyviewed/1.0/recent")
+            .query(&[("limit", limit.to_string())])
+            .send()
+            .await?;
         if !response.status().is_success() {
             return Ok(Vec::new());
         }
@@ -675,14 +798,26 @@ impl ConfluenceClient {
             .flatten()
             .filter(|r| r["type"] == "page" || r["type"] == "blogpost")
             .filter_map(|r| {
-                Some((r["id"].as_u64().map(|n| n.to_string()).or_else(|| r["id"].as_str().map(str::to_string))?, text(&r["title"]), text(&r["space"]), r["lastSeen"].as_i64().unwrap_or(0)))
+                Some((
+                    r["id"]
+                        .as_u64()
+                        .map(|n| n.to_string())
+                        .or_else(|| r["id"].as_str().map(str::to_string))?,
+                    text(&r["title"]),
+                    text(&r["space"]),
+                    r["lastSeen"].as_i64().unwrap_or(0),
+                ))
             })
             .collect())
     }
 
     /// Confluence 工作箱中的通知（评论、提到、分享、任务等）。接口不存在时返回空。
     pub async fn notifications(&self) -> Result<Vec<WikiNotification>> {
-        let response = self.get("/rest/mywork/latest/notification/nested").query(&[("limit", "100")]).send().await?;
+        let response = self
+            .get("/rest/mywork/latest/notification/nested")
+            .query(&[("limit", "100")])
+            .send()
+            .await?;
         if !response.status().is_success() {
             return Ok(Vec::new());
         }
@@ -691,30 +826,53 @@ impl ConfluenceClient {
         for group in raw.as_array().into_iter().flatten() {
             let item = &group["item"];
             // 应用链接授权之类的系统提示不是动态
-            if item["entity"] == "authentication" || item["application"] == "com.atlassian.mywork.host.provider" {
+            if item["entity"] == "authentication"
+                || item["application"] == "com.atlassian.mywork.host.provider"
+            {
                 continue;
             }
             for n in group["notifications"].as_array().into_iter().flatten() {
                 let url = text(&n["url"]).if_empty(text(&item["url"]));
                 let action = text(&n["action"]).if_empty(text(&item["action"]));
                 let meta = &n["metadata"];
-                let actor = [&meta["user"], &meta["userDisplayName"], &meta["username"], &meta["fullName"]]
-                    .into_iter()
-                    .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
-                    .unwrap_or_default()
-                    .to_string();
+                let actor = [
+                    &meta["user"],
+                    &meta["userDisplayName"],
+                    &meta["username"],
+                    &meta["fullName"],
+                ]
+                .into_iter()
+                .find_map(|v| v.as_str().filter(|s| !s.is_empty()))
+                .unwrap_or_default()
+                .to_string();
                 out.push(WikiNotification {
-                    id: n["id"].as_i64().map(|i| i.to_string()).unwrap_or_else(|| text(&n["globalId"])),
+                    id: n["id"]
+                        .as_i64()
+                        .map(|i| i.to_string())
+                        .unwrap_or_else(|| text(&n["globalId"])),
                     action: normalize_action(&action, &text(&n["title"])),
                     title: strip_html(&text(&n["title"])),
-                    text: strip_html(&text(&n["description"])).chars().take(200).collect(),
+                    text: strip_html(&text(&n["description"]))
+                        .chars()
+                        .take(200)
+                        .collect(),
                     actor,
-                    page_id: seevon_core::config::parse_page_id(&format!("{}{}", self.base_url, url))
-                        .or_else(|| meta["pageId"].as_str().map(str::to_string))
-                        .or_else(|| meta["contentId"].as_i64().map(|i| i.to_string())),
+                    page_id: seevon_core::config::parse_page_id(&format!(
+                        "{}{}",
+                        self.base_url, url
+                    ))
+                    .or_else(|| meta["pageId"].as_str().map(str::to_string))
+                    .or_else(|| meta["contentId"].as_i64().map(|i| i.to_string())),
                     page_title: strip_html(&text(&item["title"])),
-                    url: if url.starts_with('/') { format!("{}{url}", self.base_url) } else { url },
-                    updated: n["updated"].as_i64().or_else(|| n["created"].as_i64()).unwrap_or(0),
+                    url: if url.starts_with('/') {
+                        format!("{}{url}", self.base_url)
+                    } else {
+                        url
+                    },
+                    updated: n["updated"]
+                        .as_i64()
+                        .or_else(|| n["created"].as_i64())
+                        .unwrap_or(0),
                 });
             }
         }
@@ -724,20 +882,40 @@ impl ConfluenceClient {
     /// 日期 `[from, to)`（`YYYY-MM-DD`）内我创建、修改过的页面和发表的评论，按时间先后排列。
     pub async fn my_work(&self, from: &str, to: &str) -> Result<Vec<WikiWork>> {
         let (me_key, _) = self.me().await?;
-        let pages_cql = format!("type in (page, blogpost) AND contributor = currentUser() AND lastmodified >= \"{from}\" AND lastmodified < \"{to}\" ORDER BY lastmodified");
-        let comments_cql = format!("type = comment AND creator = currentUser() AND created >= \"{from}\" AND created < \"{to}\" ORDER BY created");
+        let pages_cql = format!(
+            "type in (page, blogpost) AND contributor = currentUser() AND lastmodified >= \"{from}\" AND lastmodified < \"{to}\" ORDER BY lastmodified"
+        );
+        let comments_cql = format!(
+            "type = comment AND creator = currentUser() AND created >= \"{from}\" AND created < \"{to}\" ORDER BY created"
+        );
         let search = |cql: String, expand: &'static str| async move {
-            self.get_json(self.get("/rest/api/content/search").query(&[("cql", cql.as_str()), ("limit", "100"), ("expand", expand)])).await
+            self.get_json(self.get("/rest/api/content/search").query(&[
+                ("cql", cql.as_str()),
+                ("limit", "100"),
+                ("expand", expand),
+            ]))
+            .await
         };
-        let (pages, comments) = tokio::join!(search(pages_cql, "version,history"), search(comments_cql, "container,history,body.view"));
-        let mut out: Vec<WikiWork> = pages?["results"].as_array().into_iter().flatten().map(|r| wiki_work_from_page(r, &me_key)).collect();
+        let (pages, comments) = tokio::join!(
+            search(pages_cql, "version,history"),
+            search(comments_cql, "container,history,body.view")
+        );
+        let mut out: Vec<WikiWork> = pages?["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| wiki_work_from_page(r, &me_key))
+            .collect();
         for c in comments?["results"].as_array().into_iter().flatten() {
             out.push(WikiWork {
                 at: text(&c["history"]["createdDate"]),
                 kind: "comment".into(),
                 page_id: text(&c["container"]["id"]),
                 title: text(&c["container"]["title"]),
-                detail: strip_html(&text(&c["body"]["view"]["value"])).chars().take(120).collect(),
+                detail: strip_html(&text(&c["body"]["view"]["value"]))
+                    .chars()
+                    .take(120)
+                    .collect(),
             });
         }
         out.sort_by(|a, b| a.at.cmp(&b.at));
@@ -750,7 +928,11 @@ impl ConfluenceClient {
             "type in (page, blogpost) AND (watcher = currentUser() OR creator = currentUser()) AND lastmodified >= now(\"-{minutes}m\") ORDER BY lastmodified DESC"
         );
         let raw = self
-            .get_json(self.get("/rest/api/content/search").query(&[("cql", cql.as_str()), ("limit", "50"), ("expand", "version")]))
+            .get_json(self.get("/rest/api/content/search").query(&[
+                ("cql", cql.as_str()),
+                ("limit", "50"),
+                ("expand", "version"),
+            ]))
             .await?;
         Ok(raw["results"]
             .as_array()
@@ -775,25 +957,44 @@ impl ConfluenceClient {
         if let Some(id) = seevon_core::config::parse_page_id(input) {
             return Ok(Some(id));
         }
-        let Ok(url) = url::Url::parse(input) else { return Ok(None) };
-        let base_path = url::Url::parse(&self.base_url).map(|b| b.path().trim_end_matches('/').to_string()).unwrap_or_default();
-        let path = url.path().strip_prefix(&base_path).unwrap_or(url.path()).to_string();
+        let Ok(url) = url::Url::parse(input) else {
+            return Ok(None);
+        };
+        let base_path = url::Url::parse(&self.base_url)
+            .map(|b| b.path().trim_end_matches('/').to_string())
+            .unwrap_or_default();
+        let path = url
+            .path()
+            .strip_prefix(&base_path)
+            .unwrap_or(url.path())
+            .to_string();
         let segments: Vec<String> = path
             .split('/')
             .filter(|s| !s.is_empty())
             .map(percent_decode)
             .collect();
-        let query = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
-        match segments.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        let query = |name: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.into_owned())
+        };
+        match segments
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
             ["x", code, ..] => Ok(decode_tiny(code)),
             ["display", space] => self.space_home(space).await,
             ["display", space, title, ..] if !space.starts_with('~') || !title.is_empty() => {
                 self.find_by_title(space, &title.replace('+', " ")).await
             }
-            ["pages", "viewpage.action"] | ["pages", "editpage.action"] => match (query("spaceKey"), query("title")) {
-                (Some(space), Some(title)) => self.find_by_title(&space, &title).await,
-                _ => Ok(None),
-            },
+            ["pages", "viewpage.action"] | ["pages", "editpage.action"] => {
+                match (query("spaceKey"), query("title")) {
+                    (Some(space), Some(title)) => self.find_by_title(&space, &title).await,
+                    _ => Ok(None),
+                }
+            }
             ["spaces", "viewspace.action"] => match query("key") {
                 Some(space) => self.space_home(&space).await,
                 None => Ok(None),
@@ -803,18 +1004,43 @@ impl ConfluenceClient {
     }
 
     async fn space_home(&self, space: &str) -> Result<Option<String>> {
-        let raw = self.get_json(self.get(&format!("/rest/api/space/{space}")).query(&[("expand", "homepage")])).await?;
+        let raw = self
+            .get_json(
+                self.get(&format!("/rest/api/space/{space}"))
+                    .query(&[("expand", "homepage")]),
+            )
+            .await?;
         Ok(raw["homepage"]["id"].as_str().map(str::to_string))
     }
 
     async fn find_by_title(&self, space: &str, title: &str) -> Result<Option<String>> {
-        let raw = self.get_json(self.get("/rest/api/content").query(&[("spaceKey", space), ("title", title), ("type", "page")])).await?;
-        let found = raw["results"].as_array().and_then(|r| r.first()).and_then(|p| p["id"].as_str()).map(str::to_string);
+        let raw = self
+            .get_json(self.get("/rest/api/content").query(&[
+                ("spaceKey", space),
+                ("title", title),
+                ("type", "page"),
+            ]))
+            .await?;
+        let found = raw["results"]
+            .as_array()
+            .and_then(|r| r.first())
+            .and_then(|p| p["id"].as_str())
+            .map(str::to_string);
         if found.is_some() {
             return Ok(found);
         }
-        let raw = self.get_json(self.get("/rest/api/content").query(&[("spaceKey", space), ("title", title), ("type", "blogpost")])).await?;
-        Ok(raw["results"].as_array().and_then(|r| r.first()).and_then(|p| p["id"].as_str()).map(str::to_string))
+        let raw = self
+            .get_json(self.get("/rest/api/content").query(&[
+                ("spaceKey", space),
+                ("title", title),
+                ("type", "blogpost"),
+            ]))
+            .await?;
+        Ok(raw["results"]
+            .as_array()
+            .and_then(|r| r.first())
+            .and_then(|p| p["id"].as_str())
+            .map(str::to_string))
     }
 }
 
@@ -833,7 +1059,10 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
         match (bytes[i], hex) {
             (b'%', Some(b)) => {
                 out.push(b);
@@ -882,7 +1111,10 @@ mod tests {
         let w = wiki_work_from_page(&page("me", 1, "me", ""), "me");
         assert_eq!((w.kind.as_str(), w.detail.as_str()), ("create", ""));
         let w = wiki_work_from_page(&page("bob", 5, "me", "补充接口"), "me");
-        assert_eq!((w.kind.as_str(), w.detail.as_str()), ("edit", "第 5 版：补充接口"));
+        assert_eq!(
+            (w.kind.as_str(), w.detail.as_str()),
+            ("edit", "第 5 版：补充接口")
+        );
         let w = wiki_work_from_page(&page("me", 3, "bob", ""), "me");
         assert_eq!((w.kind.as_str(), w.detail.as_str()), ("edit", "参与编辑"));
     }

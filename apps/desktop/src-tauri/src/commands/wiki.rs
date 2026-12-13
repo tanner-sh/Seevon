@@ -7,7 +7,9 @@ use seevon_application::wiki_ops::{
     self, EditSession, PageVersion, RecentPage, SavePreview, SpaceOut, WikiIndexStatus,
     WikiSearchResult,
 };
-use seevon_confluence::browse::{PageDetail, PageNode, VersionInfo, WikiAttachment, WikiComment, WikiTemplate};
+use seevon_confluence::browse::{
+    PageDetail, PageNode, VersionInfo, WikiAttachment, WikiComment, WikiTemplate,
+};
 use seevon_confluence::index::{WikiHit, WikiQuery};
 use seevon_core::Result;
 use seevon_core::config::WikiToolsConfig;
@@ -49,12 +51,18 @@ pub async fn wiki_resolve(state: State<'_, AppState>, input: String) -> Result<O
 }
 
 #[tauri::command]
-pub async fn wiki_attachments(state: State<'_, AppState>, page: String) -> Result<Vec<WikiAttachment>> {
+pub async fn wiki_attachments(
+    state: State<'_, AppState>,
+    page: String,
+) -> Result<Vec<WikiAttachment>> {
     state.confluence()?.attachments(&page).await
 }
 
 #[tauri::command]
-pub async fn wiki_recent(state: State<'_, AppState>, limit: Option<u32>) -> Result<Vec<RecentPage>> {
+pub async fn wiki_recent(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<RecentPage>> {
     wiki_ops::wiki_recent(&state.ctx, limit.unwrap_or(30)).await
 }
 
@@ -171,6 +179,10 @@ pub async fn wiki_preview_save(
 }
 
 #[tauri::command]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "维持现有 Wiki 保存接口的命名参数兼容性"
+)]
 pub async fn wiki_save(
     state: State<'_, AppState>,
     page: String,
@@ -205,7 +217,15 @@ pub async fn wiki_create(
     xhtml: String,
     fragments: Vec<String>,
 ) -> Result<String> {
-    wiki_ops::wiki_create(&state.ctx, &space, parent.as_deref(), &title, &xhtml, &fragments).await
+    wiki_ops::wiki_create(
+        &state.ctx,
+        &space,
+        parent.as_deref(),
+        &title,
+        &xhtml,
+        &fragments,
+    )
+    .await
 }
 
 #[tauri::command]

@@ -37,7 +37,9 @@ pub struct AttentionView {
     pub notes: Vec<String>,
 }
 
-const ACTIONABLE_ACTIVITY: &[&str] = &["mention", "assigned", "comment", "status", "created", "share", "task"];
+const ACTIONABLE_ACTIVITY: &[&str] = &[
+    "mention", "assigned", "comment", "status", "created", "share", "task",
+];
 
 fn extract_mr_project_path(base_url: &str, reference: &str, web_url: &str) -> Option<String> {
     if let Some((prefix, _)) = reference.trim().rsplit_once('!') {
@@ -157,7 +159,8 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
         });
     }
 
-    let mut grouped_activity: BTreeMap<(String, String), (String, String, i64, Vec<String>)> = Default::default();
+    type ActivityGroup = (String, String, i64, Vec<String>);
+    let mut grouped_activity: BTreeMap<(String, String), ActivityGroup> = Default::default();
     for ev in activity::stored_events(ctx) {
         if ev.read || !ACTIONABLE_ACTIVITY.contains(&ev.kind.as_str()) {
             continue;
@@ -192,7 +195,9 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
         match jira_ops::jira_reminders(ctx, None).await {
             Ok(rem) => {
                 for r in rem.items {
-                    if !matches!(r.kind.as_str(), "overdue" | "today") || active_jira_keys.contains(&r.issue.key) {
+                    if !matches!(r.kind.as_str(), "overdue" | "today")
+                        || active_jira_keys.contains(&r.issue.key)
+                    {
                         continue;
                     }
                     let reason = if r.kind == "overdue" {
@@ -227,10 +232,14 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
             ..Default::default()
         };
         let gl_base = gl.base_url().to_string();
-        match gl.merge_requests(seevon_gitlab::MrScope::Reviewer, &query).await {
+        match gl
+            .merge_requests(seevon_gitlab::MrScope::Reviewer, &query)
+            .await
+        {
             Ok(mrs) => {
                 for mr in mrs {
-                    let project_path = extract_mr_project_path(&gl_base, &mr.reference, &mr.web_url);
+                    let project_path =
+                        extract_mr_project_path(&gl_base, &mr.reference, &mr.web_url);
                     let short_ref = format!("!{}", mr.iid);
                     let mr_id_ref = format!("mr:{}:{}", mr.project_id, mr.iid);
                     let full_key = match &project_path {
@@ -300,18 +309,36 @@ mod tests {
     #[test]
     fn extracts_mr_project_path_from_reference_or_web_url() {
         assert_eq!(
-            extract_mr_project_path("https://gl.example.com", "group/sub/repo!42", "https://gl.example.com/group/sub/repo/-/merge_requests/42").as_deref(),
+            extract_mr_project_path(
+                "https://gl.example.com",
+                "group/sub/repo!42",
+                "https://gl.example.com/group/sub/repo/-/merge_requests/42"
+            )
+            .as_deref(),
             Some("group/sub/repo")
         );
         assert_eq!(
-            extract_mr_project_path("https://gl.example.com", "!42", "https://gl.example.com/group/sub/repo/-/merge_requests/42").as_deref(),
+            extract_mr_project_path(
+                "https://gl.example.com",
+                "!42",
+                "https://gl.example.com/group/sub/repo/-/merge_requests/42"
+            )
+            .as_deref(),
             Some("group/sub/repo")
         );
         assert_eq!(
-            extract_mr_project_path("https://other.host", "", "https://gl.example.com/platform/gateway/-/merge_requests/7").as_deref(),
+            extract_mr_project_path(
+                "https://other.host",
+                "",
+                "https://gl.example.com/platform/gateway/-/merge_requests/7"
+            )
+            .as_deref(),
             Some("platform/gateway")
         );
-        assert_eq!(extract_mr_project_path("https://gl.example.com", "!42", "not-a-url"), None);
+        assert_eq!(
+            extract_mr_project_path("https://gl.example.com", "!42", "not-a-url"),
+            None
+        );
     }
 
     #[tokio::test]
@@ -326,7 +353,8 @@ mod tests {
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
                 let body = if first_line.starts_with("GET /api/v4/user") {
-                    serde_json::to_string(&json!({ "id": 7, "username": "me", "name": "Me" })).unwrap()
+                    serde_json::to_string(&json!({ "id": 7, "username": "me", "name": "Me" }))
+                        .unwrap()
                 } else {
                     serde_json::to_string(&json!([
                         {
@@ -377,7 +405,8 @@ mod tests {
         let mut cfg = ctx.config();
         cfg.gitlab.base_url = base;
         ctx.update_config(cfg).unwrap();
-        ctx.set_secret(Service::Gitlab, Secret::Token, "glpat-test").unwrap();
+        ctx.set_secret(Service::Gitlab, Secret::Token, "glpat-test")
+            .unwrap();
 
         // MR 42（完整引用）与 MR 44（mr:103:44）已有未完成待办，应被去重跳过；已完成待办不应阻断提醒
         ctx.workspace

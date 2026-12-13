@@ -33,6 +33,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Test desktop state and paging
+        run: npm run test:ui
+
       - name: Build & verify Stable edition (Intelligence physically stripped)
         shell: bash
         env:
@@ -51,10 +54,18 @@ jobs:
 
       - name: Run Rust workspace tests (Beta / full features)
         env:
+          NO_PROXY: "127.0.0.1,localhost,::1"
           RUSTFLAGS: "-D warnings"
         run: cargo test --workspace --locked
 
       - name: Run Rust gated crates tests (Stable / --no-default-features)
         env:
+          NO_PROXY: "127.0.0.1,localhost,::1"
           RUSTFLAGS: "-D warnings"
         run: cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features --locked
+
+      - name: Workspace performance and sync regression
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo run --locked -p seevon-workspace --example workspace_probe -- "$RUNNER_TEMP/workspace-probe" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

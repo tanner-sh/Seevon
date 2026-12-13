@@ -11,10 +11,14 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-static ISSUE_KEY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^A-Za-z0-9_\-])([A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,6})(?:$|[^A-Za-z0-9_])").unwrap());
-static DOC_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ws://doc/([A-Za-z0-9_\-]+)").unwrap());
-static TASK_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ws://task/([A-Za-z0-9_\-]+)").unwrap());
+static ISSUE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^A-Za-z0-9_\-])([A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,6})(?:$|[^A-Za-z0-9_])")
+        .unwrap()
+});
+static DOC_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"ws://doc/([A-Za-z0-9_\-]+)").unwrap());
+static TASK_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"ws://task/([A-Za-z0-9_\-]+)").unwrap());
 static WIKI_PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"pageId=([0-9]+)").unwrap());
 static GITLAB_MR_URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -29,12 +33,23 @@ static GITLAB_MR_REF: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-const RESERVED_GL_PREFIXES: &[&str] = &["groups", "dashboard", "explore", "users", "admin", "api", "help", "-"];
+const RESERVED_GL_PREFIXES: &[&str] = &[
+    "groups",
+    "dashboard",
+    "explore",
+    "users",
+    "admin",
+    "api",
+    "help",
+    "-",
+];
 
 static MD_IMAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\([^)]*\)").unwrap());
 static MD_LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]*)\]\([^)]*\)").unwrap());
-static MD_MARKS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\s{0,3}(#{1,6}\s|>\s?|[-*+]\s(\[[ xX]\]\s)?|\d+\.\s)|[*_~`|]|^-{3,}$").unwrap());
+static MD_MARKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s{0,3}(#{1,6}\s|>\s?|[-*+]\s(\[[ xX]\]\s)?|\d+\.\s)|[*_~`|]|^-{3,}$")
+        .unwrap()
+});
 
 /// 提取正文引用的 `(target_type, target_id)` 列表并保持去重后的出现顺序。
 pub fn extract_references(text: &str) -> Vec<(String, String)> {
@@ -95,7 +110,11 @@ pub fn plain_text(markdown: &str) -> String {
     let text = MD_IMAGE.replace_all(markdown, "");
     let text = MD_LINK.replace_all(&text, "$1");
     let text = MD_MARKS.replace_all(&text, "");
-    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 将纯文本备注按空行分段转为安全的 Markdown 文本（用于待办纯文本备注平滑升级为富文本）。
@@ -105,7 +124,12 @@ pub fn plain_to_markdown(plain: &str) -> String {
         .split("\n\n")
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .map(|p| p.lines().map(str::trim_end).collect::<Vec<_>>().join("  \n"))
+        .map(|p| {
+            p.lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("  \n")
+        })
         .collect::<Vec<_>>()
         .join("\n\n")
 }
@@ -149,7 +173,8 @@ mod tests {
 
     #[test]
     fn strips_markdown() {
-        let md = "# 标题\n\n- [x] **完成** 的 `代码`\n> 引用\n\n![图](ws://asset/1) [链接](https://x)";
+        let md =
+            "# 标题\n\n- [x] **完成** 的 `代码`\n> 引用\n\n![图](ws://asset/1) [链接](https://x)";
         assert_eq!(plain_text(md), "标题\n完成 的 代码\n引用\n链接");
     }
 }

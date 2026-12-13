@@ -608,7 +608,10 @@ pub fn decide(
                         subject_type: "plan".into(),
                         subject_id: Some(format!("proposed-v{}", proposed.version)),
                         subject_version: proposed.version.max(1),
-                        requested_action: format!("批准方案提案 v{} 并进入执行", proposed.version.max(1)),
+                        requested_action: format!(
+                            "批准方案提案 v{} 并进入执行",
+                            proposed.version.max(1)
+                        ),
                         status: ApprovalStatus::Pending,
                         actor: None,
                         decision_note: None,
@@ -661,7 +664,11 @@ pub fn decide(
                         subject_type: "plan".into(),
                         subject_id: Some(format!("plan-v{}", saved_plan.version)),
                         subject_version: saved_plan.version,
-                        requested_action: format!("批准计划 v{}（共 {} 个节点）", saved_plan.version, saved_plan.nodes.len()),
+                        requested_action: format!(
+                            "批准计划 v{}（共 {} 个节点）",
+                            saved_plan.version,
+                            saved_plan.nodes.len()
+                        ),
                         status: ApprovalStatus::Pending,
                         actor: None,
                         decision_note: None,
@@ -1330,7 +1337,10 @@ pub fn apply(state: &mut TaskAggregate, event: &TaskDomainEvent, timestamp: i64)
             }
             if resume_target.is_some() {
                 state.resume_target_status = *resume_target;
-            } else if *to != TaskStatus::NeedsInput && *to != TaskStatus::AwaitingApproval && *to != TaskStatus::Paused {
+            } else if *to != TaskStatus::NeedsInput
+                && *to != TaskStatus::AwaitingApproval
+                && *to != TaskStatus::Paused
+            {
                 state.resume_target_status = None;
             }
         }
@@ -1423,7 +1433,11 @@ pub fn apply(state: &mut TaskAggregate, event: &TaskDomainEvent, timestamp: i64)
             line_annotations,
             status,
         } => {
-            if let Some(f) = state.queued_followups.iter_mut().find(|x| x.id == *followup_id) {
+            if let Some(f) = state
+                .queued_followups
+                .iter_mut()
+                .find(|x| x.id == *followup_id)
+            {
                 f.message = message.clone();
                 f.line_annotations = line_annotations.clone();
                 f.status = *status;
@@ -1449,7 +1463,9 @@ pub fn apply(state: &mut TaskAggregate, event: &TaskDomainEvent, timestamp: i64)
         }
         TaskDomainEvent::CheckpointCaptured { checkpoint } => {
             state.candidate_hash = Some(checkpoint.tree_hash.clone());
-            state.checkpoints.retain(|c| c.turn_seq != checkpoint.turn_seq);
+            state
+                .checkpoints
+                .retain(|c| c.turn_seq != checkpoint.turn_seq);
             state.checkpoints.push(checkpoint.clone());
             state.checkpoints.sort_by_key(|c| c.turn_seq);
         }
@@ -1534,7 +1550,9 @@ fn ensure_transition(from: TaskStatus, to: TaskStatus) -> Result<(), DeciderErro
 
 fn verify_candidate_gate(state: &TaskAggregate, requested_hash: &str) -> Result<(), DeciderError> {
     if requested_hash.trim().is_empty() {
-        return Err(DeciderError::UnverifiedCandidate("交付候选哈希不能为空".into()));
+        return Err(DeciderError::UnverifiedCandidate(
+            "交付候选哈希不能为空".into(),
+        ));
     }
     if let Some(ref active_hash) = state.candidate_hash
         && active_hash != requested_hash
@@ -1575,7 +1593,11 @@ mod tests {
     use super::*;
     use crate::{ArtifactKind, ValidationCheckResult, synthesize_fast_thread_plan};
 
-    fn run_cmd(state: &mut TaskAggregate, cmd: TaskCommand, ts: i64) -> Result<Vec<TaskDomainEvent>, DeciderError> {
+    fn run_cmd(
+        state: &mut TaskAggregate,
+        cmd: TaskCommand,
+        ts: i64,
+    ) -> Result<Vec<TaskDomainEvent>, DeciderError> {
         let events = decide(state, &cmd, ts)?;
         for ev in &events {
             apply(state, ev, ts);

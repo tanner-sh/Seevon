@@ -55,9 +55,11 @@ pub async fn global_search(
         _ => (true, true),
     };
 
-    let jira_local = ctx.jira().is_ok() && ctx.config().jira_tools.index_enabled && !index_empty(ctx).await;
-    let wiki_local =
-        ctx.confluence().is_ok() && ctx.config().wiki_tools.index_enabled && !wiki_index_empty(ctx).await;
+    let jira_local =
+        ctx.jira().is_ok() && ctx.config().jira_tools.index_enabled && !index_empty(ctx).await;
+    let wiki_local = ctx.confluence().is_ok()
+        && ctx.config().wiki_tools.index_enabled
+        && !wiki_index_empty(ctx).await;
 
     if local {
         let (workspace, tasks, issues, pages) = tokio::join!(
@@ -85,11 +87,15 @@ pub async fn global_search(
                     limit: limit as u32,
                     ..Default::default()
                 };
-                ctx.run_issue_index(move |idx| idx.search(&q, "")).await.ok()
+                ctx.run_issue_index(move |idx| idx.search(&q, ""))
+                    .await
+                    .ok()
             },
             async {
                 if wiki_local {
-                    search_wiki_local(ctx, &query, limit).await.and_then(|r| r.ok())
+                    search_wiki_local(ctx, &query, limit)
+                        .await
+                        .and_then(|r| r.ok())
                 } else {
                     None
                 }
@@ -174,7 +180,11 @@ async fn wiki_index_empty(ctx: &AppContext) -> bool {
     ctx.run_wiki_index(|i| i.is_empty()).await.unwrap_or(true)
 }
 
-async fn search_wiki_local(ctx: &AppContext, query: &str, limit: usize) -> Option<Result<Vec<SearchHit>>> {
+async fn search_wiki_local(
+    ctx: &AppContext,
+    query: &str,
+    limit: usize,
+) -> Option<Result<Vec<SearchHit>>> {
     let confluence = ctx.confluence().ok()?;
     let q = WikiQuery {
         text: query.to_string(),
@@ -195,7 +205,11 @@ async fn search_wiki_local(ctx: &AppContext, query: &str, limit: usize) -> Optio
     }))
 }
 
-async fn search_wiki_remote(ctx: &AppContext, query: &str, limit: usize) -> Option<Result<Vec<SearchHit>>> {
+async fn search_wiki_remote(
+    ctx: &AppContext,
+    query: &str,
+    limit: usize,
+) -> Option<Result<Vec<SearchHit>>> {
     let confluence = ctx.confluence().ok()?;
     Some(confluence.search(query, limit as u32).await)
 }

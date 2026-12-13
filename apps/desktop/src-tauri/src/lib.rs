@@ -1,14 +1,14 @@
 mod appearance;
 mod asset;
 mod capture;
-mod context_menu;
 mod commands;
-mod devbridge;
+mod context_menu;
 mod detail_window;
-mod viewer_window;
+mod devbridge;
 mod shortcuts;
 mod state;
 mod tray;
+mod viewer_window;
 
 #[cfg(feature = "intelligence")]
 use commands::tasks;
@@ -196,6 +196,7 @@ macro_rules! app_invoke_handler {
             workspace::ws_doc,
             workspace::ws_full_docs,
             workspace::ws_save_doc,
+            workspace::ws_patch_doc_with_summary,
             workspace::ws_move_doc,
             workspace::ws_delete_doc,
             workspace::ws_deleted_docs,

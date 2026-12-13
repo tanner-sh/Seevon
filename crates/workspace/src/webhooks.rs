@@ -373,7 +373,9 @@ impl Workspace {
                 .as_deref()
                 .is_none_or(|t| t.trim().is_empty())
         {
-            return Err(Error::Other("选择自定义模板格式时，模板内容不能为空".into()));
+            return Err(Error::Other(
+                "选择自定义模板格式时，模板内容不能为空".into(),
+            ));
         }
 
         let events = clean_list(input.events);
@@ -398,7 +400,10 @@ impl Workspace {
             None => None,
         };
         let now = now_ms();
-        let id = match (&existing, input.id.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+        let id = match (
+            &existing,
+            input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        ) {
             (Some(old), _) => old.id.clone(),
             (None, Some(custom_id)) => {
                 if !super::sync::safe_id(custom_id) {
@@ -469,8 +474,8 @@ impl Workspace {
             ],
         )
         .db()?;
-        let saved = load_endpoint(&tx, &id)?
-            .ok_or_else(|| Error::Other("保存 Webhook 端点失败".into()))?;
+        let saved =
+            load_endpoint(&tx, &id)?.ok_or_else(|| Error::Other("保存 Webhook 端点失败".into()))?;
         tx.commit().db()?;
         Ok(saved)
     }
@@ -489,6 +494,52 @@ impl Workspace {
         input: EnqueueWebhookDeliveryInput,
     ) -> Result<Option<WebhookDeliveryRecord>> {
         let conn = self.conn.lock().unwrap();
+        Self::insert_delivery(&conn, input)
+    }
+
+    /// 仅首次订阅时从当前尾部开始，已有游标在重启和恢复后继续使用。
+    pub fn webhook_task_cursor(&self) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let current = || {
+            conn.query_row(
+                "SELECT CAST(value AS INTEGER) FROM meta WHERE key='webhook_task_seq'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .db()
+        };
+        if let Some(seq) = current()? {
+            return Ok(seq.max(0) as u64);
+        }
+        conn.execute("INSERT OR IGNORE INTO meta(key,value) SELECT 'webhook_task_seq',coalesce(max(seq),0) FROM task_events",[]).db()?;
+        Ok(current()?.unwrap_or(0).max(0) as u64)
+    }
+
+    /// 任务事件与所有端点入队原子提交。重复消费由端点去重键和单调游标保护。
+    pub fn enqueue_task_deliveries(
+        &self,
+        seq: u64,
+        inputs: Vec<EnqueueWebhookDeliveryInput>,
+    ) -> Result<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().db()?;
+        let updated=tx.execute("INSERT INTO meta(key,value) VALUES('webhook_task_seq',?1)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(meta.value AS INTEGER) < CAST(excluded.value AS INTEGER)",[seq.to_string()]).db()?;
+        let mut count = 0;
+        if updated > 0 {
+            for input in inputs {
+                count += usize::from(Self::insert_delivery(&tx, input)?.is_some());
+            }
+        }
+        tx.commit().db()?;
+        Ok(count)
+    }
+
+    fn insert_delivery(
+        conn: &Connection,
+        input: EnqueueWebhookDeliveryInput,
+    ) -> Result<Option<WebhookDeliveryRecord>> {
         let id = input
             .id
             .map(|v| v.trim().to_string())
@@ -519,10 +570,10 @@ impl Workspace {
         if inserted == 0 {
             return Ok(None);
         }
-        load_delivery(&conn, &id)
+        load_delivery(conn, &id)
     }
 
-    /// 查询所有已到调度时间的待投递或待重试记录（排除已禁用的端点，除非为手动重试）。
+    /// 每个端点只返回最早入队且未完成的记录。队首退避时后续记录等待。
     pub fn list_due_webhook_deliveries(
         &self,
         now: i64,
@@ -532,9 +583,12 @@ impl Workspace {
         let mut stmt = conn
             .prepare(&format!(
                 "{DELIVERY_JOIN_SELECT}
-                 WHERE d.status IN ('pending', 'retrying')
-                   AND d.next_retry_at <= ?1
-                   AND COALESCE(e.enabled, 0) = 1
+                 WHERE d.rowid IN (
+                    SELECT (SELECT q.rowid FROM webhook_deliveries q
+                            WHERE q.endpoint_id=ep.id AND q.status IN ('pending', 'retrying')
+                            ORDER BY q.rowid LIMIT 1)
+                    FROM webhook_endpoints ep WHERE ep.enabled=1
+                 ) AND d.next_retry_at <= ?1
                  ORDER BY d.next_retry_at ASC, d.created_at ASC
                  LIMIT ?2"
             ))
@@ -657,7 +711,11 @@ impl Workspace {
             )
             .optional()
             .db()?;
-        let next_status = if retry_at.is_some() { "retrying" } else { "failed" };
+        let next_status = if retry_at.is_some() {
+            "retrying"
+        } else {
+            "failed"
+        };
         let next_due = retry_at.unwrap_or(now);
         let clean_err = truncate_chars(error.trim(), 500);
         let clean_resp = response_excerpt.map(|s| truncate_chars(s.trim(), 500));
@@ -702,6 +760,15 @@ impl Workspace {
     /// 手动重置某条投递记录以供立即重放（`seevon webhook retry` 或界面点击「重试」）。
     pub fn reset_webhook_delivery_for_retry(&self, id: &str) -> Result<WebhookDeliveryRecord> {
         let conn = self.conn.lock().unwrap();
+        let blocked: bool = conn.query_row("SELECT EXISTS(
+            SELECT 1 FROM webhook_deliveries d JOIN webhook_deliveries q ON q.endpoint_id=d.endpoint_id
+            WHERE d.id=?1 AND q.rowid<d.rowid AND q.status IN ('pending','retrying'))",
+            [id], |row| row.get(0)).db()?;
+        if blocked {
+            return Err(Error::Conflict(
+                "该端点有更早的投递尚未完成，请先处理队首记录".into(),
+            ));
+        }
         let now = now_ms();
         let updated = conn
             .execute(
@@ -718,8 +785,7 @@ impl Workspace {
         if updated == 0 {
             return Err(Error::Other(format!("投递记录不存在：{id}")));
         }
-        load_delivery(&conn, id)?
-            .ok_or_else(|| Error::Other(format!("投递记录不存在：{id}")))
+        load_delivery(&conn, id)?.ok_or_else(|| Error::Other(format!("投递记录不存在：{id}")))
     }
 
     /// 定期回收过期或超量的已完成/失败投递记录，防止本地 SQLite 无界增长。

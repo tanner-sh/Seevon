@@ -110,7 +110,9 @@ mod tests {
         let keys: Vec<&str> = ObjectKind::ALL.iter().map(|k| k.as_str()).collect();
         assert_eq!(
             keys,
-            vec!["todo", "doc", "jira", "wiki", "gitlab", "repo", "task", "artifact"]
+            vec![
+                "todo", "doc", "jira", "wiki", "gitlab", "repo", "task", "artifact"
+            ]
         );
         for kind in ObjectKind::ALL {
             assert_eq!(ObjectKind::parse(kind.as_str()), Some(kind));

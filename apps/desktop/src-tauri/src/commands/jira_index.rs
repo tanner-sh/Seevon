@@ -2,9 +2,7 @@
 
 use std::time::Duration;
 
-use seevon_application::jira_ops::{
-    self, JiraIndexStatus, SimilarIssues, Viewed,
-};
+use seevon_application::jira_ops::{self, JiraIndexStatus, SimilarIssues, Viewed};
 use seevon_core::Result;
 use seevon_jira::index::{IndexQuery, IssueHit};
 use tauri::{AppHandle, Manager, State};
@@ -30,7 +28,10 @@ pub async fn jira_index_rebuild(state: State<'_, AppState>) -> Result<JiraIndexS
 }
 
 #[tauri::command]
-pub async fn jira_index_search(state: State<'_, AppState>, query: IndexQuery) -> Result<Vec<IssueHit>> {
+pub async fn jira_index_search(
+    state: State<'_, AppState>,
+    query: IndexQuery,
+) -> Result<Vec<IssueHit>> {
     jira_ops::jira_index_search(&state.ctx, query).await
 }
 

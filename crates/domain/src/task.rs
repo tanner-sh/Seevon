@@ -66,7 +66,10 @@ impl TaskStatus {
 
     /// 是否需要用户立即关注（Today 页“需要关注”派生口径，PRD §4.2）。
     pub fn needs_attention(self) -> bool {
-        matches!(self, Self::AwaitingApproval | Self::NeedsInput | Self::Verifying | Self::Failed)
+        matches!(
+            self,
+            Self::AwaitingApproval | Self::NeedsInput | Self::Verifying | Self::Failed
+        )
     }
 
     /// 是否处于终态。
@@ -83,13 +86,27 @@ impl TaskStatus {
             (Draft, Queued | Cancelled) => true,
             (Queued, Contextualizing | Cancelling | Cancelled | Failed) => true,
             (Contextualizing, NeedsInput | Planning | Paused | Cancelling | Failed) => true,
-            (NeedsInput, Contextualizing | Planning | Running | Cancelling | Cancelled | Failed) => true,
-            (Planning, Running | AwaitingApproval | NeedsInput | Paused | Cancelling | Failed) => true,
-            (AwaitingApproval, Running | Planning | Verifying | Delivering | Cancelling | Cancelled | Failed) => true,
-            (Running, Verifying | NeedsInput | AwaitingApproval | Paused | Cancelling | Failed) => true,
-            (Verifying, Delivering | AwaitingApproval | Running | Paused | Failed | Cancelling) => true,
+            (
+                NeedsInput,
+                Contextualizing | Planning | Running | Cancelling | Cancelled | Failed,
+            ) => true,
+            (Planning, Running | AwaitingApproval | NeedsInput | Paused | Cancelling | Failed) => {
+                true
+            }
+            (
+                AwaitingApproval,
+                Running | Planning | Verifying | Delivering | Cancelling | Cancelled | Failed,
+            ) => true,
+            (Running, Verifying | NeedsInput | AwaitingApproval | Paused | Cancelling | Failed) => {
+                true
+            }
+            (Verifying, Delivering | AwaitingApproval | Running | Paused | Failed | Cancelling) => {
+                true
+            }
             (Delivering, Delivered | Verifying | Failed | Cancelling) => true,
-            (Paused, Contextualizing | Planning | Running | Verifying | Cancelling | Cancelled) => true,
+            (Paused, Contextualizing | Planning | Running | Verifying | Cancelling | Cancelled) => {
+                true
+            }
             (Cancelling, Cancelled | Failed) => true,
             // 终态只能通过显式重试回到 Queued
             (Failed | Cancelled, Queued) => true,
@@ -754,7 +771,10 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(!optional_only.is_passed(), "缺少必选检查项时严禁视为验收通过");
+        assert!(
+            !optional_only.is_passed(),
+            "缺少必选检查项时严禁视为验收通过"
+        );
 
         let passing = ValidationResult {
             contract_version: 1,
@@ -779,7 +799,10 @@ mod tests {
         };
         assert!(passing.is_passed());
         assert!(passing.is_fresh_for("abc"));
-        assert!(!passing.is_fresh_for("def"), "候选哈希变更后旧验收结果必须立即失效");
+        assert!(
+            !passing.is_fresh_for("def"),
+            "候选哈希变更后旧验收结果必须立即失效"
+        );
     }
 
     #[test]
@@ -795,6 +818,9 @@ mod tests {
         assert_eq!(spec.interaction_mode, InteractionMode::Build);
         assert_eq!(spec.permission_mode, PermissionMode::AutoEdit);
         assert_eq!(spec.checkout_mode, CheckoutMode::IsolatedWorktree);
-        assert_eq!(spec.effective_checkout_mode(), CheckoutMode::ScratchWorkspace);
+        assert_eq!(
+            spec.effective_checkout_mode(),
+            CheckoutMode::ScratchWorkspace
+        );
     }
 }

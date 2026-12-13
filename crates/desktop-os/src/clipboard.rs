@@ -10,7 +10,9 @@ use std::sync::Mutex;
 static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
 
 #[cfg(not(target_os = "macos"))]
-fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, String>) -> Result<T, String> {
+fn with_clipboard<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, String>,
+) -> Result<T, String> {
     let mut guard = CLIPBOARD
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

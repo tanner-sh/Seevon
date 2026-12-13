@@ -36,10 +36,19 @@ pub async fn create_adapter_for_profile(
     checkpoint: ComplianceCheckpoint,
     policies: &[ProviderCompliancePolicy],
     has_byok_key: bool,
-) -> GatewayResult<(Box<dyn AgentAdapter>, AgentCapabilities, ComplianceCheckReport)> {
+) -> GatewayResult<(
+    Box<dyn AgentAdapter>,
+    AgentCapabilities,
+    ComplianceCheckReport,
+)> {
     let (bin_path, caps, report) =
         enforce_compliance_checkpoint(profile, checkpoint, policies, has_byok_key).await?;
-    let adapter = instantiate_adapter(profile.provider_type, bin_path, profile.custom_args.clone(), &caps);
+    let adapter = instantiate_adapter(
+        profile.provider_type,
+        bin_path,
+        profile.custom_args.clone(),
+        &caps,
+    );
     Ok((adapter, caps, report))
 }
 
@@ -57,7 +66,9 @@ pub fn instantiate_adapter(
                 Box::new(CodexExecAdapter::new(binary_path, custom_args))
             }
         }
-        ProviderType::ClaudeCode => Box::new(ClaudeStreamJsonAdapter::new(binary_path, custom_args)),
+        ProviderType::ClaudeCode => {
+            Box::new(ClaudeStreamJsonAdapter::new(binary_path, custom_args))
+        }
         ProviderType::Antigravity
         | ProviderType::GeminiCli
         | ProviderType::OpenCode
@@ -193,7 +204,10 @@ while True:
             })
             .await
             .unwrap();
-        assert_eq!(session.external_session_id().as_deref(), Some("th-codex-001"));
+        assert_eq!(
+            session.external_session_id().as_deref(),
+            Some("th-codex-001")
+        );
 
         let mut events = session.take_events().unwrap();
         let tid = session
@@ -223,8 +237,15 @@ while True:
         let mut final_summary = String::new();
         while let Some(ev) = events.recv().await {
             match ev {
-                SessionEvent::PermissionRequested { request_id, summary, .. } => {
-                    assert!(!summary.contains("1234567890abcdef"), "事件流中的密钥必须被脱敏");
+                SessionEvent::PermissionRequested {
+                    request_id,
+                    summary,
+                    ..
+                } => {
+                    assert!(
+                        !summary.contains("1234567890abcdef"),
+                        "事件流中的密钥必须被脱敏"
+                    );
                     session
                         .respond_permission(PermissionDecision {
                             request_id,
@@ -235,12 +256,18 @@ while True:
                         .await
                         .unwrap();
                 }
-                SessionEvent::InputRequested { request_id, questions } => {
+                SessionEvent::InputRequested {
+                    request_id,
+                    questions,
+                } => {
                     assert_eq!(questions[0].id, "rate_scope");
                     let mut answers = HashMap::new();
                     answers.insert("rate_scope".into(), vec!["按租户".into()]);
                     session
-                        .respond_input(UserInputResponse { request_id, answers })
+                        .respond_input(UserInputResponse {
+                            request_id,
+                            answers,
+                        })
                         .await
                         .unwrap();
                 }
@@ -255,7 +282,10 @@ while True:
         assert!(final_summary.contains("已按[按租户]"));
         assert!(final_summary.contains("窗口改为60秒"));
         assert!(final_summary.contains("src/limiter.rs:18"));
-        assert!(!final_summary.contains("secret9876543210abcd"), "输出中的 token 必须被自动脱敏");
+        assert!(
+            !final_summary.contains("secret9876543210abcd"),
+            "输出中的 token 必须被自动脱敏"
+        );
         session.close().await.unwrap();
     }
 
@@ -373,11 +403,16 @@ while True:
                     let mut answers = HashMap::new();
                     answers.insert("db".into(), vec!["SQLite WAL".into()]);
                     claude_sess
-                        .respond_input(UserInputResponse { request_id, answers })
+                        .respond_input(UserInputResponse {
+                            request_id,
+                            answers,
+                        })
                         .await
                         .unwrap();
                 }
-                SessionEvent::UsageUpdated { cost_usd_micros, .. } => {
+                SessionEvent::UsageUpdated {
+                    cost_usd_micros, ..
+                } => {
                     recorded_cost = cost_usd_micros;
                 }
                 SessionEvent::TurnCompleted { summary, .. } => {
@@ -387,7 +422,10 @@ while True:
                 _ => {}
             }
         }
-        assert_eq!(claude_sess.external_session_id().as_deref(), Some("claude-sess-77"));
+        assert_eq!(
+            claude_sess.external_session_id().as_deref(),
+            Some("claude-sess-77")
+        );
         assert_eq!(recorded_cost, Some(42_000));
         assert!(claude_summary.contains("SQLite WAL"));
         claude_sess.close().await.unwrap();
@@ -459,7 +497,11 @@ while True:
 "#,
         );
 
-        let agy = AcpAdapter::new(ProviderType::Antigravity, mock_agy, vec!["acp".into(), "--stdio".into()]);
+        let agy = AcpAdapter::new(
+            ProviderType::Antigravity,
+            mock_agy,
+            vec!["acp".into(), "--stdio".into()],
+        );
         let mut agy_sess = agy
             .open_session(SessionOpenRequest {
                 task_id: "t-agy".into(),
@@ -477,7 +519,10 @@ while True:
             })
             .await
             .unwrap();
-        assert_eq!(agy_sess.external_session_id().as_deref(), Some("agy-acp-99"));
+        assert_eq!(
+            agy_sess.external_session_id().as_deref(),
+            Some("agy-acp-99")
+        );
 
         let mut agy_ev = agy_sess.take_events().unwrap();
         agy_sess
@@ -510,7 +555,10 @@ while True:
             }
         }
         assert_eq!(agy_done, "ACP 全双工改造完成");
-        assert_eq!(std::fs::read_to_string(ws.join("hello.txt")).unwrap(), "updated:opt-allow");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("hello.txt")).unwrap(),
+            "updated:opt-allow"
+        );
         agy_sess.close().await.unwrap();
     }
 
@@ -583,7 +631,11 @@ elif "--version" in sys.argv:
 
         let discovered = discover_local_providers(&[]).await;
         assert_eq!(discovered.len(), 6);
-        assert!(discovered.iter().any(|p| p.provider_type == ProviderType::DeepseekHarness));
+        assert!(
+            discovered
+                .iter()
+                .any(|p| p.provider_type == ProviderType::DeepseekHarness)
+        );
 
         let after_codex = home
             .as_ref()
@@ -593,7 +645,13 @@ elif "--version" in sys.argv:
             .as_ref()
             .and_then(|h| std::fs::metadata(h.join(".claude/settings.json")).ok())
             .and_then(|m| m.modified().ok());
-        assert_eq!(before_codex, after_codex, "严禁修改用户 ~/.codex/config.toml");
-        assert_eq!(before_claude, after_claude, "严禁修改用户 ~/.claude/settings.json");
+        assert_eq!(
+            before_codex, after_codex,
+            "严禁修改用户 ~/.codex/config.toml"
+        );
+        assert_eq!(
+            before_claude, after_claude,
+            "严禁修改用户 ~/.claude/settings.json"
+        );
     }
 }

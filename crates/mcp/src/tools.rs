@@ -1,7 +1,7 @@
 //! MCP Tools 定义、动态权限过滤与执行路由。
 
-use seevon_application::{CallerInfo, HybridBackend, RiskLevel};
 use seevon_application::gitlab_ops::{Operation, READ_OPERATIONS, WRITE_OPERATIONS};
+use seevon_application::{CallerInfo, HybridBackend, RiskLevel};
 use seevon_core::{Error, McpAccessConfig, Result, Service};
 #[cfg(feature = "intelligence")]
 use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
@@ -10,7 +10,15 @@ use serde_json::{Value, json};
 use crate::guard::{DEFAULT_MAX_CHARS, format_gitlab_page, format_json_result};
 
 #[cfg(feature = "intelligence")]
-pub const ALL_TOOLSETS: &[&str] = &["core", "workspace", "weekly", "jira", "wiki", "gitlab", "tasks"];
+pub const ALL_TOOLSETS: &[&str] = &[
+    "core",
+    "workspace",
+    "weekly",
+    "jira",
+    "wiki",
+    "gitlab",
+    "tasks",
+];
 #[cfg(not(feature = "intelligence"))]
 pub const ALL_TOOLSETS: &[&str] = &["core", "workspace", "weekly", "jira", "wiki", "gitlab"];
 
@@ -35,7 +43,9 @@ impl ToolDef {
         match self.risk {
             RiskLevel::ReadOnly => true,
             RiskLevel::WorkspaceWrite => !policy.read_only,
-            RiskLevel::ExternalWrite(svc) => !policy.read_only && policy.allow_write_services.contains(&svc),
+            RiskLevel::ExternalWrite(svc) => {
+                !policy.read_only && policy.allow_write_services.contains(&svc)
+            }
             RiskLevel::PrivilegedAdmin => false,
         }
     }
@@ -121,7 +131,6 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
-
         // ==================== 2. workspace (7) ====================
         ToolDef {
             name: "ws_todo_list",
@@ -233,7 +242,6 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
-
         // ==================== 3. weekly (2) ====================
         ToolDef {
             name: "weekly_generate_draft",
@@ -262,7 +270,6 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
-
         // ==================== 4. jira (7) ====================
         ToolDef {
             name: "jira_issue_context",
@@ -385,7 +392,6 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
-
         // ==================== 5. wiki (7) ====================
         ToolDef {
             name: "wiki_search_and_browse",
@@ -510,7 +516,6 @@ pub fn catalog() -> Vec<ToolDef> {
                 }
             }),
         },
-
         // ==================== 6. GitLab ====================
         ToolDef {
             name: "gitlab_read",
@@ -730,10 +735,15 @@ pub fn execute_tool<'a>(
 }
 
 fn gitlab_operation_schema(operations: &[Operation], paginated: bool) -> Value {
-    let variants: Vec<Value> = operations.iter().map(|op| json!({
-        "properties": {"action":{"const":op.name}, "arguments":op.parameters()},
-        "description":op.description,
-    })).collect();
+    let variants: Vec<Value> = operations
+        .iter()
+        .map(|op| {
+            json!({
+                "properties": {"action":{"const":op.name}, "arguments":op.parameters()},
+                "description":op.description,
+            })
+        })
+        .collect();
     let mut schema = json!({
         "type":"object",
         "required":["action","arguments"],
@@ -768,7 +778,13 @@ async fn gitlab_page(
             fields.insert(key.into(), value.clone());
         }
     }
-    backend.call(caller, "gl_read", json!({"action":action,"arguments":fields})).await
+    backend
+        .call(
+            caller,
+            "gl_read",
+            json!({"action":action,"arguments":fields}),
+        )
+        .await
 }
 
 async fn resolve_gitlab_pid(
@@ -785,7 +801,9 @@ async fn resolve_gitlab_pid(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let p = backend.call(caller, "gl_project", json!({ "path": path })).await?;
+        let p = backend
+            .call(caller, "gl_project", json!({ "path": path }))
+            .await?;
         return p
             .get("id")
             .and_then(Value::as_u64)
@@ -796,9 +814,11 @@ async fn resolve_gitlab_pid(
 
 fn todo_has_external_data(v: &Value) -> bool {
     let has_ext = |item: &Value| {
-        ["source", "sourceTitle", "refTitle"]
-            .iter()
-            .any(|k| item.get(*k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty()))
+        ["source", "sourceTitle", "refTitle"].iter().any(|k| {
+            item.get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        })
     };
     match v {
         Value::Array(arr) => arr.iter().any(has_ext),
@@ -814,19 +834,24 @@ async fn execute_tool_inner(
     args: Value,
 ) -> Result<String> {
     let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
-    let req_str = |k: &str| {
-        str_arg(k).ok_or_else(|| Error::Other(format!("缺少必填参数：{k}")))
-    };
+    let req_str = |k: &str| str_arg(k).ok_or_else(|| Error::Other(format!("缺少必填参数：{k}")));
     let max_chars = args
         .get("max_chars")
         .and_then(Value::as_u64)
         .map(|n| n as usize)
         .unwrap_or(DEFAULT_MAX_CHARS);
-    let item_offset = if matches!(name, "gitlab_read" | "gitlab_repo_read" | "gitlab_mr_context") {
-        args.get("page_item_offset").map(|value| {
-            value.as_u64().and_then(|n| usize::try_from(n).ok())
-                .ok_or_else(|| Error::Other("page_item_offset 必须为非负整数".into()))
-        }).transpose()?
+    let item_offset = if matches!(
+        name,
+        "gitlab_read" | "gitlab_repo_read" | "gitlab_mr_context"
+    ) {
+        args.get("page_item_offset")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| Error::Other("page_item_offset 必须为非负整数".into()))
+            })
+            .transpose()?
     } else {
         None
     };
@@ -853,15 +878,22 @@ async fn execute_tool_inner(
         "seevon_worklog" => {
             let day = str_arg("day");
             (
-                backend.call(caller, "ws_worklog", json!({ "day": day })).await?,
+                backend
+                    .call(caller, "ws_worklog", json!({ "day": day }))
+                    .await?,
                 Some("external:worklog".into()),
             )
         }
         "seevon_activity" => {
             let action = str_arg("action").unwrap_or_else(|| "list".into());
-            let unread_only = args.get("unread_only").and_then(Value::as_bool).unwrap_or(false);
+            let unread_only = args
+                .get("unread_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut feed = if action == "poll" {
-                backend.call(caller, "jira_activity_poll", json!({})).await?
+                backend
+                    .call(caller, "jira_activity_poll", json!({}))
+                    .await?
             } else {
                 backend.call(caller, "jira_activity", json!({})).await?
             };
@@ -874,11 +906,15 @@ async fn execute_tool_inner(
         // ---------- workspace ----------
         "ws_todo_list" => {
             let v = if let Some(id) = str_arg("id") {
-                backend.call(caller, "ws_todo_get", json!({ "id": id })).await?
+                backend
+                    .call(caller, "ws_todo_get", json!({ "id": id }))
+                    .await?
             } else {
                 let filter = str_arg("filter").unwrap_or_else(|| "active".into());
                 if filter == "deleted" {
-                    backend.call(caller, "ws_deleted_todos", json!({ "days": 30 })).await?
+                    backend
+                        .call(caller, "ws_deleted_todos", json!({ "days": 30 }))
+                        .await?
                 } else {
                     let all = backend.call(caller, "ws_todos", json!({})).await?;
                     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
@@ -910,7 +946,10 @@ async fn execute_tool_inner(
                 let mut patch = serde_json::Map::new();
                 patch.insert("title".into(), json!(title));
                 if let Some(notes_val) = args.get("notes") {
-                    patch.insert("notes".into(), json!(notes_val.as_str().unwrap_or_default()));
+                    patch.insert(
+                        "notes".into(),
+                        json!(notes_val.as_str().unwrap_or_default()),
+                    );
                     patch.insert("markdownNotes".into(), json!(true));
                 }
                 if let Some(due_val) = args.get("due") {
@@ -932,7 +971,11 @@ async fn execute_tool_inner(
                 }
                 (
                     backend
-                        .call(caller, "ws_patch_todo", json!({ "id": id, "patch": Value::Object(patch) }))
+                        .call(
+                            caller,
+                            "ws_patch_todo",
+                            json!({ "id": id, "patch": Value::Object(patch) }),
+                        )
                         .await?,
                     None,
                 )
@@ -947,21 +990,52 @@ async fn execute_tool_inner(
                     "refSystem": jira_key.as_ref().map(|_| "jira"),
                     "refKey": jira_key,
                 });
-                (backend.call(caller, "ws_save_todo", json!({ "input": input })).await?, None)
+                (
+                    backend
+                        .call(caller, "ws_save_todo", json!({ "input": input }))
+                        .await?,
+                    None,
+                )
             }
         }
         "ws_todo_complete" => {
             let action = req_str("action")?;
             let v = match action.as_str() {
-                "sync_jira" => backend.call(caller, "ws_refresh_jira_todos", json!({})).await?,
-                "done" => backend.call(caller, "ws_set_todo_done", json!({ "id": req_str("id")?, "done": true })).await?,
-                "undone" => backend.call(caller, "ws_set_todo_done", json!({ "id": req_str("id")?, "done": false })).await?,
+                "sync_jira" => {
+                    backend
+                        .call(caller, "ws_refresh_jira_todos", json!({}))
+                        .await?
+                }
+                "done" => {
+                    backend
+                        .call(
+                            caller,
+                            "ws_set_todo_done",
+                            json!({ "id": req_str("id")?, "done": true }),
+                        )
+                        .await?
+                }
+                "undone" => {
+                    backend
+                        .call(
+                            caller,
+                            "ws_set_todo_done",
+                            json!({ "id": req_str("id")?, "done": false }),
+                        )
+                        .await?
+                }
                 "delete" => {
                     let id = req_str("id")?;
-                    backend.call(caller, "ws_delete_todo", json!({ "id": id })).await?;
+                    backend
+                        .call(caller, "ws_delete_todo", json!({ "id": id }))
+                        .await?;
                     json!({ "deleted": id })
                 }
-                "restore" => backend.call(caller, "ws_restore_todo", json!({ "id": req_str("id")? })).await?,
+                "restore" => {
+                    backend
+                        .call(caller, "ws_restore_todo", json!({ "id": req_str("id")? }))
+                        .await?
+                }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
             };
             let src = (action == "sync_jira" || todo_has_external_data(&v))
@@ -970,31 +1044,42 @@ async fn execute_tool_inner(
         }
         "ws_doc_read" => {
             let mode = req_str("mode")?;
-            let v = match mode.as_str() {
-                "list" => {
-                    let kind = str_arg("kind").unwrap_or_else(|| "page".into());
-                    backend.call(caller, "ws_docs", json!({ "kind": kind })).await?
-                }
-                "get" => backend.call(caller, "ws_doc", json!({ "id": req_str("id")? })).await?,
-                "tags" => backend.call(caller, "ws_tags", json!({})).await?,
-                "backlinks" => {
-                    backend
+            let v =
+                match mode.as_str() {
+                    "list" => {
+                        let kind = str_arg("kind").unwrap_or_else(|| "page".into());
+                        backend
+                            .call(caller, "ws_docs", json!({ "kind": kind }))
+                            .await?
+                    }
+                    "get" => {
+                        backend
+                            .call(caller, "ws_doc", json!({ "id": req_str("id")? }))
+                            .await?
+                    }
+                    "tags" => backend.call(caller, "ws_tags", json!({})).await?,
+                    "backlinks" => backend
                         .call(
                             caller,
                             "ws_backlinks",
                             json!({ "system": req_str("ref_system")?, "key": req_str("ref_key")? }),
                         )
-                        .await?
-                }
-                other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
-            };
+                        .await?,
+                    other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
+                };
             (v, Some("external_mixed".into()))
         }
         "ws_doc_search" => {
             let query = req_str("query")?;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20);
             (
-                backend.call(caller, "ws_search", json!({ "query": query, "limit": limit })).await?,
+                backend
+                    .call(
+                        caller,
+                        "ws_search",
+                        json!({ "query": query, "limit": limit }),
+                    )
+                    .await?,
                 Some("external_mixed".into()),
             )
         }
@@ -1062,13 +1147,22 @@ async fn execute_tool_inner(
                 let fname = str_arg("filename").unwrap_or_else(|| asset_id.clone());
                 (
                     backend
-                        .call(caller, "ws_preview_asset", json!({ "id": asset_id, "filename": fname }))
+                        .call(
+                            caller,
+                            "ws_preview_asset",
+                            json!({ "id": asset_id, "filename": fname }),
+                        )
                         .await?,
                     None,
                 )
             } else {
                 let path = req_str("file_path")?;
-                (backend.call(caller, "preview_local_file", json!({ "path": path })).await?, None)
+                (
+                    backend
+                        .call(caller, "preview_local_file", json!({ "path": path }))
+                        .await?,
+                    None,
+                )
             }
         }
 
@@ -1078,12 +1172,16 @@ async fn execute_tool_inner(
             let section = str_arg("section");
             if mode == "load" {
                 (
-                    backend.call(caller, "weekly_load", json!({ "section": section })).await?,
+                    backend
+                        .call(caller, "weekly_load", json!({ "section": section }))
+                        .await?,
                     Some("confluence:weekly".into()),
                 )
             } else {
                 (
-                    backend.call(caller, "weekly_draft", json!({ "section": section })).await?,
+                    backend
+                        .call(caller, "weekly_draft", json!({ "section": section }))
+                        .await?,
                     Some("external:weekly-draft".into()),
                 )
             }
@@ -1091,13 +1189,17 @@ async fn execute_tool_inner(
         "weekly_save_section" => {
             let action = req_str("action")?;
             let v = if action == "create_week" {
-                backend.call(caller, "weekly_create_week", json!({})).await?
+                backend
+                    .call(caller, "weekly_create_week", json!({}))
+                    .await?
             } else {
                 let input = args
                     .get("input")
                     .cloned()
                     .ok_or_else(|| Error::Other("缺少 input 参数".into()))?;
-                backend.call(caller, "weekly_save", json!({ "input": input })).await?
+                backend
+                    .call(caller, "weekly_save", json!({ "input": input }))
+                    .await?
             };
             (v, Some("confluence:weekly".into()))
         }
@@ -1105,7 +1207,9 @@ async fn execute_tool_inner(
         // ---------- jira ----------
         "jira_issue_context" => {
             let key = req_str("key")?;
-            let v = backend.call(caller, "jira_issue_context", json!({ "key": key })).await?;
+            let v = backend
+                .call(caller, "jira_issue_context", json!({ "key": key }))
+                .await?;
             (v, Some(format!("jira:{key}")))
         }
         "jira_search" => {
@@ -1121,22 +1225,20 @@ async fn execute_tool_inner(
                         )
                         .await?
                 }
-                "local_index" => {
-                    backend
-                        .call(
-                            caller,
-                            "jira_index_search",
-                            json!({
-                                "query": {
-                                    "text": str_arg("text").unwrap_or_default(),
-                                    "project": str_arg("project").unwrap_or_default(),
-                                    "mine": args.get("mine").and_then(Value::as_bool).unwrap_or(false),
-                                    "limit": limit
-                                }
-                            }),
-                        )
-                        .await?
-                }
+                "local_index" => backend
+                    .call(
+                        caller,
+                        "jira_index_search",
+                        json!({
+                            "query": {
+                                "text": str_arg("text").unwrap_or_default(),
+                                "project": str_arg("project").unwrap_or_default(),
+                                "mine": args.get("mine").and_then(Value::as_bool).unwrap_or(false),
+                                "limit": limit
+                            }
+                        }),
+                    )
+                    .await?,
                 "similar" => {
                     backend
                         .call(
@@ -1146,9 +1248,25 @@ async fn execute_tool_inner(
                         )
                         .await?
                 }
-                "transitions" => backend.call(caller, "jira_transitions", json!({ "key": req_str("key")? })).await?,
-                "history" => backend.call(caller, "jira_history", json!({ "key": req_str("key")? })).await?,
-                "worklogs" => backend.call(caller, "jira_worklogs", json!({ "key": req_str("key")? })).await?,
+                "transitions" => {
+                    backend
+                        .call(
+                            caller,
+                            "jira_transitions",
+                            json!({ "key": req_str("key")? }),
+                        )
+                        .await?
+                }
+                "history" => {
+                    backend
+                        .call(caller, "jira_history", json!({ "key": req_str("key")? }))
+                        .await?
+                }
+                "worklogs" => {
+                    backend
+                        .call(caller, "jira_worklogs", json!({ "key": req_str("key")? }))
+                        .await?
+                }
                 "index_status" => backend.call(caller, "jira_index_status", json!({})).await?,
                 other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
             };
@@ -1182,7 +1300,10 @@ async fn execute_tool_inner(
         }
         "jira_mutate_issue" => {
             let action = req_str("action")?;
-            let markdown = args.get("markdown").and_then(Value::as_bool).unwrap_or(false);
+            let markdown = args
+                .get("markdown")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let v = match action.as_str() {
                 "create" => {
                     let fields = args.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
@@ -1258,38 +1379,46 @@ async fn execute_tool_inner(
         "jira_comment" => {
             let action = req_str("action")?;
             let key = req_str("key")?;
-            let markdown = args.get("markdown").and_then(Value::as_bool).unwrap_or(false);
-            let v = match action.as_str() {
-                "add" => {
-                    backend
+            let markdown = args
+                .get("markdown")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let v =
+                match action.as_str() {
+                    "add" => backend
                         .call(
                             caller,
                             "jira_add_comment",
                             json!({ "key": key, "body": req_str("body")?, "markdown": markdown }),
                         )
-                        .await?
-                }
-                "update" => {
-                    backend
-                        .call(
-                            caller,
-                            "jira_update_comment",
-                            json!({
-                                "key": key,
-                                "id": req_str("comment_id")?,
-                                "body": req_str("body")?,
-                                "markdown": markdown
-                            }),
-                        )
-                        .await?
-                }
-                "delete" => {
-                    let cid = req_str("comment_id")?;
-                    backend.call(caller, "jira_delete_comment", json!({ "key": key, "id": cid })).await?;
-                    json!({ "deleted": cid })
-                }
-                other => return Err(Error::Other(format!("不支持的 action：{other}"))),
-            };
+                        .await?,
+                    "update" => {
+                        backend
+                            .call(
+                                caller,
+                                "jira_update_comment",
+                                json!({
+                                    "key": key,
+                                    "id": req_str("comment_id")?,
+                                    "body": req_str("body")?,
+                                    "markdown": markdown
+                                }),
+                            )
+                            .await?
+                    }
+                    "delete" => {
+                        let cid = req_str("comment_id")?;
+                        backend
+                            .call(
+                                caller,
+                                "jira_delete_comment",
+                                json!({ "key": key, "id": cid }),
+                            )
+                            .await?;
+                        json!({ "deleted": cid })
+                    }
+                    other => return Err(Error::Other(format!("不支持的 action：{other}"))),
+                };
             (v, Some(format!("jira:{key}:comment")))
         }
         "jira_worklog_mutate" => {
@@ -1315,7 +1444,11 @@ async fn execute_tool_inner(
                 }
                 "delete" => {
                     backend
-                        .call(caller, "jira_delete_worklog", json!({ "key": key, "id": req_str("worklog_id")? }))
+                        .call(
+                            caller,
+                            "jira_delete_worklog",
+                            json!({ "key": key, "id": req_str("worklog_id")? }),
+                        )
                         .await?
                 }
                 other => return Err(Error::Other(format!("不支持的 action：{other}"))),
@@ -1328,32 +1461,58 @@ async fn execute_tool_inner(
             let mode = req_str("mode")?;
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20);
             let v = match mode.as_str() {
-                "search" => {
+                "search" => backend
+                    .call(
+                        caller,
+                        "wiki_search",
+                        json!({
+                            "query": {
+                                "text": req_str("text")?,
+                                "space": str_arg("space").unwrap_or_default(),
+                                "mine": false,
+                                "days": 0,
+                                "kind": "",
+                                "limit": limit
+                            },
+                            "server": args.get("server").and_then(Value::as_bool).unwrap_or(false),
+                            "start": 0
+                        }),
+                    )
+                    .await?,
+                "spaces" => backend.call(caller, "wiki_spaces", json!({})).await?,
+                "roots" => {
                     backend
                         .call(
                             caller,
-                            "wiki_search",
-                            json!({
-                                "query": {
-                                    "text": req_str("text")?,
-                                    "space": str_arg("space").unwrap_or_default(),
-                                    "mine": false,
-                                    "days": 0,
-                                    "kind": "",
-                                    "limit": limit
-                                },
-                                "server": args.get("server").and_then(Value::as_bool).unwrap_or(false),
-                                "start": 0
-                            }),
+                            "wiki_space_roots",
+                            json!({ "space": req_str("space")? }),
                         )
                         .await?
                 }
-                "spaces" => backend.call(caller, "wiki_spaces", json!({})).await?,
-                "roots" => backend.call(caller, "wiki_space_roots", json!({ "space": req_str("space")? })).await?,
-                "children" => backend.call(caller, "wiki_children", json!({ "page": req_str("page")? })).await?,
-                "recent" => backend.call(caller, "wiki_recent", json!({ "limit": limit })).await?,
-                "by_issue" => backend.call(caller, "wiki_issue_pages", json!({ "key": req_str("issue_key")? })).await?,
-                "resolve" => backend.call(caller, "wiki_resolve", json!({ "input": req_str("text")? })).await?,
+                "children" => {
+                    backend
+                        .call(caller, "wiki_children", json!({ "page": req_str("page")? }))
+                        .await?
+                }
+                "recent" => {
+                    backend
+                        .call(caller, "wiki_recent", json!({ "limit": limit }))
+                        .await?
+                }
+                "by_issue" => {
+                    backend
+                        .call(
+                            caller,
+                            "wiki_issue_pages",
+                            json!({ "key": req_str("issue_key")? }),
+                        )
+                        .await?
+                }
+                "resolve" => {
+                    backend
+                        .call(caller, "wiki_resolve", json!({ "input": req_str("text")? }))
+                        .await?
+                }
                 "index_status" => backend.call(caller, "wiki_index_status", json!({})).await?,
                 other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
             };
@@ -1363,25 +1522,63 @@ async fn execute_tool_inner(
             let page = req_str("page")?;
             let include = str_arg("include").unwrap_or_else(|| "markdown".into());
             let v = match include.as_str() {
-                "markdown" => backend.call(caller, "wiki_page", json!({ "page": page, "format": "markdown" })).await?,
-                "detail" => backend.call(caller, "wiki_page", json!({ "page": page })).await?,
-                "versions" => backend.call(caller, "wiki_versions", json!({ "page": page })).await?,
-                "comments" => backend.call(caller, "wiki_comments", json!({ "page": page })).await?,
-                "attachments" => backend.call(caller, "wiki_attachments", json!({ "page": page })).await?,
+                "markdown" => {
+                    backend
+                        .call(
+                            caller,
+                            "wiki_page",
+                            json!({ "page": page, "format": "markdown" }),
+                        )
+                        .await?
+                }
+                "detail" => {
+                    backend
+                        .call(caller, "wiki_page", json!({ "page": page }))
+                        .await?
+                }
+                "versions" => {
+                    backend
+                        .call(caller, "wiki_versions", json!({ "page": page }))
+                        .await?
+                }
+                "comments" => {
+                    backend
+                        .call(caller, "wiki_comments", json!({ "page": page }))
+                        .await?
+                }
+                "attachments" => {
+                    backend
+                        .call(caller, "wiki_attachments", json!({ "page": page }))
+                        .await?
+                }
                 other => return Err(Error::Other(format!("不支持的 include：{other}"))),
             };
             (v, Some(format!("wiki:{page}")))
         }
         "wiki_page_diff" => {
             let page = req_str("page")?;
-            let from = args.get("from_version").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 from_version".into()))?;
-            let to = args.get("to_version").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 to_version".into()))?;
-            let v = backend.call(caller, "wiki_diff", json!({ "page": page, "from": from, "to": to })).await?;
+            let from = args
+                .get("from_version")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Other("缺少 from_version".into()))?;
+            let to = args
+                .get("to_version")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Other("缺少 to_version".into()))?;
+            let v = backend
+                .call(
+                    caller,
+                    "wiki_diff",
+                    json!({ "page": page, "from": from, "to": to }),
+                )
+                .await?;
             (v, Some(format!("wiki:{page}")))
         }
         "wiki_edit_prepare" => {
             let page = req_str("page")?;
-            let mut v = backend.call(caller, "wiki_agent_prepare_edit", json!({ "page": page })).await?;
+            let mut v = backend
+                .call(caller, "wiki_agent_prepare_edit", json!({ "page": page }))
+                .await?;
             if let Some(obj) = v.as_object_mut() {
                 obj.insert(
                     "instructions".into(),
@@ -1518,16 +1715,29 @@ async fn execute_tool_inner(
 
         // ---------- gitlab ----------
         "gitlab_read" | "gitlab_write" => {
-            let method = if name == "gitlab_read" { "gl_read" } else { "gl_write" };
+            let method = if name == "gitlab_read" {
+                "gl_read"
+            } else {
+                "gl_write"
+            };
             let action = req_str("action")?;
-            let value = backend.call(caller, method, json!({"action":action,"arguments":args.get("arguments")})).await?;
+            let value = backend
+                .call(
+                    caller,
+                    method,
+                    json!({"action":action,"arguments":args.get("arguments")}),
+                )
+                .await?;
             (value, Some("gitlab".into()))
         }
         "gitlab_repo_read" => {
             let mode = req_str("mode")?;
             let page_requested = args.get("page").is_some() || item_offset.is_some();
             let page_size_requested = args.get("per_page").is_some();
-            let project = args.get("project_id").filter(|value| !value.is_null()).cloned()
+            let project = args
+                .get("project_id")
+                .filter(|value| !value.is_null())
+                .cloned()
                 .or_else(|| str_arg("project_path").map(Value::String));
             let v = match mode.as_str() {
                 "projects" if page_requested || page_size_requested => {
@@ -1673,38 +1883,95 @@ async fn execute_tool_inner(
                 "state": str_arg("state").unwrap_or_else(|| "opened".into()),
                 "search": str_arg("search")
             });
-            let paged = item_offset.is_some() || ["page", "per_page", "labels", "milestone"].iter().any(|key| args.get(key).is_some());
+            let paged = item_offset.is_some()
+                || ["page", "per_page", "labels", "milestone"]
+                    .iter()
+                    .any(|key| args.get(key).is_some());
             let v = match mode.as_str() {
-                "list" | "project_list" if paged || (mode == "project_list" && str_arg("scope").is_some()) => {
-                    let project = if mode == "project_list" { Some(req_str("project")?) } else { None };
+                "list" | "project_list"
+                    if paged || (mode == "project_list" && str_arg("scope").is_some()) =>
+                {
+                    let project = if mode == "project_list" {
+                        Some(req_str("project")?)
+                    } else {
+                        None
+                    };
                     gitlab_page(backend, caller, "merge_requests", json!({
                         "project":project,"scope":str_arg("scope"),"state":query["state"],"search":query["search"],
                         "labels":str_arg("labels"),"milestone":str_arg("milestone")
                     }), &args).await?
                 }
-                "discussions" if item_offset.is_some() || args.get("page").is_some() || args.get("per_page").is_some() => {
-                    gitlab_page(backend, caller, "mr_discussions", json!({"project":req_str("project")?,"iid":args.get("iid")}), &args).await?
+                "discussions"
+                    if item_offset.is_some()
+                        || args.get("page").is_some()
+                        || args.get("per_page").is_some() =>
+                {
+                    gitlab_page(
+                        backend,
+                        caller,
+                        "mr_discussions",
+                        json!({"project":req_str("project")?,"iid":args.get("iid")}),
+                        &args,
+                    )
+                    .await?
                 }
                 "list" => {
                     let scope = str_arg("scope").unwrap_or_else(|| "reviewer".into());
-                    backend.call(caller, "gl_merge_requests", json!({ "scope": scope, "query": query })).await?
+                    backend
+                        .call(
+                            caller,
+                            "gl_merge_requests",
+                            json!({ "scope": scope, "query": query }),
+                        )
+                        .await?
                 }
                 "project_list" => {
                     backend
-                        .call(caller, "gl_project_merge_requests", json!({ "project": req_str("project")?, "query": query }))
+                        .call(
+                            caller,
+                            "gl_project_merge_requests",
+                            json!({ "project": req_str("project")?, "query": query }),
+                        )
                         .await?
                 }
                 "full_context" => {
-                    let iid = args.get("iid").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 iid".into()))?;
-                    backend.call(caller, "gl_mr_context", json!({ "project": req_str("project")?, "iid": iid })).await?
+                    let iid = args
+                        .get("iid")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| Error::Other("缺少 iid".into()))?;
+                    backend
+                        .call(
+                            caller,
+                            "gl_mr_context",
+                            json!({ "project": req_str("project")?, "iid": iid }),
+                        )
+                        .await?
                 }
                 "changes" => {
-                    let iid = args.get("iid").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 iid".into()))?;
-                    backend.call(caller, "gl_mr_changes", json!({ "project": req_str("project")?, "iid": iid })).await?
+                    let iid = args
+                        .get("iid")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| Error::Other("缺少 iid".into()))?;
+                    backend
+                        .call(
+                            caller,
+                            "gl_mr_changes",
+                            json!({ "project": req_str("project")?, "iid": iid }),
+                        )
+                        .await?
                 }
                 "discussions" => {
-                    let iid = args.get("iid").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 iid".into()))?;
-                    backend.call(caller, "gl_mr_discussions", json!({ "project": req_str("project")?, "iid": iid })).await?
+                    let iid = args
+                        .get("iid")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| Error::Other("缺少 iid".into()))?;
+                    backend
+                        .call(
+                            caller,
+                            "gl_mr_discussions",
+                            json!({ "project": req_str("project")?, "iid": iid }),
+                        )
+                        .await?
                 }
                 other => return Err(Error::Other(format!("不支持的 mode：{other}"))),
             };
@@ -1732,7 +1999,10 @@ async fn execute_tool_inner(
                     )
                     .await?
             } else {
-                let iid = args.get("iid").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 iid".into()))?;
+                let iid = args
+                    .get("iid")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| Error::Other("缺少 iid".into()))?;
                 backend
                     .call(
                         caller,
@@ -1761,7 +2031,10 @@ async fn execute_tool_inner(
         "gitlab_mr_discuss" => {
             let action = req_str("action")?;
             let project = req_str("project")?;
-            let iid = args.get("iid").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 iid".into()))?;
+            let iid = args
+                .get("iid")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Other("缺少 iid".into()))?;
             let v = match action.as_str() {
                 "add_note" => {
                     backend
@@ -1811,11 +2084,18 @@ async fn execute_tool_inner(
         }
         "gitlab_mr_approve" => {
             let project = req_str("project")?;
-            let iid = args.get("iid").and_then(Value::as_u64).ok_or_else(|| Error::Other("缺少 iid".into()))?;
+            let iid = args
+                .get("iid")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Other("缺少 iid".into()))?;
             let approve = args.get("approve").and_then(Value::as_bool).unwrap_or(true);
             (
                 backend
-                    .call(caller, "gl_mr_approve", json!({ "project": project, "iid": iid, "approve": approve }))
+                    .call(
+                        caller,
+                        "gl_mr_approve",
+                        json!({ "project": project, "iid": iid, "approve": approve }),
+                    )
                     .await?,
                 Some(format!("gitlab:{project}!{iid}:approval")),
             )
@@ -1823,9 +2103,15 @@ async fn execute_tool_inner(
 
         // ---------- tasks ----------
         #[cfg(feature = "intelligence")]
-        "task_query" => (Box::pin(exec_mcp_task_query(backend, caller, &args)).await?, None),
+        "task_query" => (
+            Box::pin(exec_mcp_task_query(backend, caller, &args)).await?,
+            None,
+        ),
         #[cfg(feature = "intelligence")]
-        "task_delegate" => (Box::pin(exec_mcp_task_delegate(backend, caller, &args)).await?, None),
+        "task_delegate" => (
+            Box::pin(exec_mcp_task_delegate(backend, caller, &args)).await?,
+            None,
+        ),
         #[cfg(feature = "intelligence")]
         "object_links_query" => (
             backend
@@ -1845,12 +2131,23 @@ async fn execute_tool_inner(
     };
 
     if name.starts_with("gitlab_") && result.get("nextPage").is_some() {
-        return format_gitlab_page(&result, item_offset.unwrap_or(0), untrusted_src.as_deref(), max_chars);
+        return format_gitlab_page(
+            &result,
+            item_offset.unwrap_or(0),
+            untrusted_src.as_deref(),
+            max_chars,
+        );
     }
     if item_offset.is_some() {
-        return Err(Error::Other("page_item_offset 仅用于 GitLab 分页列表".into()));
+        return Err(Error::Other(
+            "page_item_offset 仅用于 GitLab 分页列表".into(),
+        ));
     }
-    Ok(format_json_result(&result, untrusted_src.as_deref(), max_chars))
+    Ok(format_json_result(
+        &result,
+        untrusted_src.as_deref(),
+        max_chars,
+    ))
 }
 
 #[cfg(feature = "intelligence")]
@@ -1864,8 +2161,20 @@ async fn exec_mcp_task_query(
     let mode = req_str("mode")?;
     match mode.as_str() {
         "list" => backend.call(caller, "task_list", json!({})).await,
-        "get" => backend.call(caller, "task_get", json!({ "id": req_str("task_id")? })).await,
-        "workbench" => backend.call(caller, "task_workbench", json!({ "id": req_str("task_id")? })).await,
+        "get" => {
+            backend
+                .call(caller, "task_get", json!({ "id": req_str("task_id")? }))
+                .await
+        }
+        "workbench" => {
+            backend
+                .call(
+                    caller,
+                    "task_workbench",
+                    json!({ "id": req_str("task_id")? }),
+                )
+                .await
+        }
         "events" => {
             backend
                 .call(
@@ -1892,12 +2201,32 @@ async fn exec_mcp_task_query(
                 )
                 .await
         }
-        "providers" => backend.call(caller, "agent_providers_discover", json!({})).await,
+        "providers" => {
+            backend
+                .call(caller, "agent_providers_discover", json!({}))
+                .await
+        }
         "workflows" => backend.call(caller, "workflow_templates", json!({})).await,
         "policies" => backend.call(caller, "provider_policies", json!({})).await,
         "profiles" => backend.call(caller, "agent_profiles", json!({})).await,
-        "approvals" => backend.call(caller, "task_approvals", json!({ "taskId": str_arg("task_id") })).await,
-        "artifacts" => backend.call(caller, "artifact_list", json!({ "taskId": str_arg("task_id") })).await,
+        "approvals" => {
+            backend
+                .call(
+                    caller,
+                    "task_approvals",
+                    json!({ "taskId": str_arg("task_id") }),
+                )
+                .await
+        }
+        "artifacts" => {
+            backend
+                .call(
+                    caller,
+                    "artifact_list",
+                    json!({ "taskId": str_arg("task_id") }),
+                )
+                .await
+        }
         other => Err(Error::Other(format!("不支持的 mode：{other}"))),
     }
 }
@@ -2017,7 +2346,10 @@ async fn exec_mcp_task_delegate(
                 .or_else(|| existing.get("revision").and_then(Value::as_u64))
                 .unwrap_or(1);
             let title = str_arg("title").or_else(|| {
-                existing.get("title").and_then(Value::as_str).map(str::to_string)
+                existing
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
             });
             backend
                 .call(
@@ -2101,10 +2433,7 @@ async fn exec_mcp_task_delegate(
                 .await
         }
         "provide_input" => {
-            let ans = args
-                .get("answers")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let ans = args.get("answers").cloned().unwrap_or_else(|| json!({}));
             backend
                 .call(
                     caller,
@@ -2136,12 +2465,28 @@ async fn exec_mcp_task_delegate(
         }
         "validate" => {
             backend
-                .call(caller, "task_run_validation", json!({ "id": req_str("task_id")? }))
+                .call(
+                    caller,
+                    "task_run_validation",
+                    json!({ "id": req_str("task_id")? }),
+                )
                 .await
         }
-        "pause" => backend.call(caller, "task_pause", json!({ "id": req_str("task_id")? })).await,
-        "resume" => backend.call(caller, "task_resume", json!({ "id": req_str("task_id")? })).await,
-        "retry" => backend.call(caller, "task_retry", json!({ "id": req_str("task_id")? })).await,
+        "pause" => {
+            backend
+                .call(caller, "task_pause", json!({ "id": req_str("task_id")? }))
+                .await
+        }
+        "resume" => {
+            backend
+                .call(caller, "task_resume", json!({ "id": req_str("task_id")? }))
+                .await
+        }
+        "retry" => {
+            backend
+                .call(caller, "task_retry", json!({ "id": req_str("task_id")? }))
+                .await
+        }
         "cancel" => {
             let mut payload = json!({ "id": req_str("task_id")? });
             if let Some(rev) = args.get("expected_revision").and_then(Value::as_u64) {
@@ -2181,7 +2526,10 @@ mod tests {
         assert!(!actions.iter().any(|a| a == "append_daily"));
         assert!(doc_upsert.input_schema["properties"].get("day").is_none());
 
-        let preview = tools.iter().find(|t| t.name == "wiki_edit_preview").unwrap();
+        let preview = tools
+            .iter()
+            .find(|t| t.name == "wiki_edit_preview")
+            .unwrap();
         assert_eq!(preview.risk, RiskLevel::ReadOnly);
         let ro_policy = McpAccessConfig {
             read_only: true,
@@ -2197,22 +2545,46 @@ mod tests {
             .unwrap();
         assert!(gl_modes.iter().any(|m| m == "pipelines"));
         assert!(gl_modes.iter().any(|m| m == "pipeline_jobs"));
-        let read = tools.iter().find(|tool| tool.name == "gitlab_read").unwrap();
-        let write = tools.iter().find(|tool| tool.name == "gitlab_write").unwrap();
+        let read = tools
+            .iter()
+            .find(|tool| tool.name == "gitlab_read")
+            .unwrap();
+        let write = tools
+            .iter()
+            .find(|tool| tool.name == "gitlab_write")
+            .unwrap();
         assert!(read.is_enabled(&ro_policy));
         assert!(!write.is_enabled(&ro_policy));
         for tool in [read, write] {
-            let actions = tool.input_schema["properties"]["action"]["enum"].as_array().unwrap();
+            let actions = tool.input_schema["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
             let variants = tool.input_schema["oneOf"].as_array().unwrap();
             assert_eq!(actions.len(), variants.len());
-            assert!(actions.iter().zip(variants).all(|(action, schema)| *action == schema["properties"]["action"]["const"]));
+            assert!(
+                actions
+                    .iter()
+                    .zip(variants)
+                    .all(|(action, schema)| *action == schema["properties"]["action"]["const"])
+            );
             assert!(!actions.iter().any(|action| action == "mr_merge"));
         }
 
-        let jira_mut = tools.iter().find(|t| t.name == "jira_mutate_issue").unwrap();
-        assert!(jira_mut.input_schema["properties"].get("markdown").is_some());
+        let jira_mut = tools
+            .iter()
+            .find(|t| t.name == "jira_mutate_issue")
+            .unwrap();
+        assert!(
+            jira_mut.input_schema["properties"]
+                .get("markdown")
+                .is_some()
+        );
         let jira_cmt = tools.iter().find(|t| t.name == "jira_comment").unwrap();
-        assert!(jira_cmt.input_schema["properties"].get("markdown").is_some());
+        assert!(
+            jira_cmt.input_schema["properties"]
+                .get("markdown")
+                .is_some()
+        );
 
         #[cfg(feature = "intelligence")]
         {
@@ -2226,7 +2598,10 @@ mod tests {
         {
             assert!(!ALL_TOOLSETS.contains(&"tasks"));
             assert!(!tools.iter().any(|t| t.toolset == "tasks"));
-            let today_tool = tools.iter().find(|t| t.name == "seevon_today_attention").unwrap();
+            let today_tool = tools
+                .iter()
+                .find(|t| t.name == "seevon_today_attention")
+                .unwrap();
             assert!(!today_tool.description.contains("自主任务"));
         }
     }
@@ -2314,7 +2689,11 @@ mod tests {
         #[cfg(not(feature = "intelligence"))]
         {
             for removed in ["task_query", "task_delegate", "object_links_query"] {
-                assert!(execute_tool(&backend, &caller, removed, json!({})).await.is_err());
+                assert!(
+                    execute_tool(&backend, &caller, removed, json!({}))
+                        .await
+                        .is_err()
+                );
             }
         }
     }
@@ -2379,9 +2758,14 @@ mod tests {
             }),
         );
 
-        let prep_out = execute_tool(&backend, &ro_caller, "wiki_edit_prepare", json!({ "page": "100" }))
-            .await
-            .unwrap();
+        let prep_out = execute_tool(
+            &backend,
+            &ro_caller,
+            "wiki_edit_prepare",
+            json!({ "page": "100" }),
+        )
+        .await
+        .unwrap();
         assert!(prep_out.contains("wiki_edit_preview"));
         let prep_body = prep_out
             .split_once('\n')
@@ -2403,7 +2787,9 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(prev_out.starts_with("<untrusted_external_content source=\"confluence:preview\""));
+            assert!(
+                prev_out.starts_with("<untrusted_external_content source=\"confluence:preview\"")
+            );
             assert!(prev_out.contains(md));
             assert!(prev_out.contains("\"dryRun\": true"));
         }

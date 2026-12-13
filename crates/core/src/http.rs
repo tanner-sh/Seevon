@@ -96,7 +96,8 @@ pub fn validate_webhook_url(raw: &str) -> Result<reqwest::Url> {
     if trimmed.is_empty() || trimmed.contains(['\r', '\n', '\0']) {
         return Err(Error::InvalidUrl(raw.to_string()));
     }
-    let parsed = reqwest::Url::parse(trimmed).map_err(|_| Error::InvalidUrl(trimmed.to_string()))?;
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|_| Error::InvalidUrl(trimmed.to_string()))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(Error::InvalidUrl(trimmed.to_string()));
     }
@@ -209,13 +210,18 @@ pub async fn check(response: Response) -> Result<Response> {
         return Ok(response);
     }
     if status == StatusCode::UNAUTHORIZED {
-        return Err(Error::Unauthorized { status: status.as_u16() });
+        return Err(Error::Unauthorized {
+            status: status.as_u16(),
+        });
     }
     let body = error_text(&response.text().await.unwrap_or_default());
     if status == StatusCode::FORBIDDEN {
         return Err(Error::Forbidden { body });
     }
-    Err(Error::Http { status: status.as_u16(), body })
+    Err(Error::Http {
+        status: status.as_u16(),
+        body,
+    })
 }
 
 fn error_text(body: &str) -> String {
@@ -241,7 +247,11 @@ fn error_text(body: &str) -> String {
             other => messages.push(other.to_string()),
         }
     }
-    if messages.is_empty() { truncate(body.trim(), 300) } else { messages.join("；") }
+    if messages.is_empty() {
+        truncate(body.trim(), 300)
+    } else {
+        messages.join("；")
+    }
 }
 
 pub async fn fetch_bytes(request: RequestBuilder) -> Result<(Vec<u8>, Option<String>)> {
@@ -254,7 +264,9 @@ pub async fn fetch_bytes(request: RequestBuilder) -> Result<(Vec<u8>, Option<Str
     Ok((response.bytes().await?.to_vec(), content_type))
 }
 
-const LOGIN_PATH_MARKERS: &[&str] = &["login", "signin", "sign_in", "/sso", "/saml", "/cas/", "/oauth"];
+const LOGIN_PATH_MARKERS: &[&str] = &[
+    "login", "signin", "sign_in", "/sso", "/saml", "/cas/", "/oauth",
+];
 
 pub fn is_login_redirect(url: &reqwest::Url, base: &str) -> bool {
     let other_origin = reqwest::Url::parse(base).is_ok_and(|b| !is_same_origin(&b, url));
@@ -268,7 +280,10 @@ pub fn response_requires_login(response: &Response, base: &str) -> bool {
         return true;
     }
     if response.status().is_redirection()
-        && let Some(loc) = response.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok())
+        && let Some(loc) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
         && let Ok(target) = response.url().join(loc)
         && is_login_redirect(&target, base)
     {
@@ -290,7 +305,8 @@ pub fn merge_set_cookies(header: &str, response: &Response) -> Option<String> {
             continue;
         };
         let mut segments = raw.split(';');
-        let Some((raw_name, raw_val)) = segments.next().and_then(|p| p.trim().split_once('=')) else {
+        let Some((raw_name, raw_val)) = segments.next().and_then(|p| p.trim().split_once('='))
+        else {
             continue;
         };
         let name = raw_name.trim();
@@ -319,7 +335,13 @@ pub fn merge_set_cookies(header: &str, response: &Response) -> Option<String> {
             }
         }
     }
-    changed.then(|| cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
+    changed.then(|| {
+        cookies
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
 }
 
 fn is_cookie_cleared<'a>(value: &str, attrs: impl Iterator<Item = &'a str>) -> bool {
@@ -372,13 +394,34 @@ mod tests {
     fn detects_login_redirects_and_cross_origin() {
         let base = "https://jira.example.com";
         let url = |s: &str| reqwest::Url::parse(s).unwrap();
-        assert!(is_login_redirect(&url("https://jira.example.com/login.jsp?x=1"), base));
-        assert!(is_login_redirect(&url("https://jira.example.com/plugins/servlet/mfa/authlogin"), base));
-        assert!(is_login_redirect(&url("https://sso.example.com/idp/start"), base));
-        assert!(is_login_redirect(&url("https://jira.example.com:8443/secure/attachment/1/a.png"), base));
-        assert!(!is_login_redirect(&url("https://jira.example.com/secure/attachment/1/a.png"), base));
-        assert!(is_same_origin(&url("https://jira.example.com:443/a"), &url("https://jira.example.com/b")));
-        assert!(!is_same_origin(&url("https://jira.example.com/a"), &url("https://evil.example.com/a")));
+        assert!(is_login_redirect(
+            &url("https://jira.example.com/login.jsp?x=1"),
+            base
+        ));
+        assert!(is_login_redirect(
+            &url("https://jira.example.com/plugins/servlet/mfa/authlogin"),
+            base
+        ));
+        assert!(is_login_redirect(
+            &url("https://sso.example.com/idp/start"),
+            base
+        ));
+        assert!(is_login_redirect(
+            &url("https://jira.example.com:8443/secure/attachment/1/a.png"),
+            base
+        ));
+        assert!(!is_login_redirect(
+            &url("https://jira.example.com/secure/attachment/1/a.png"),
+            base
+        ));
+        assert!(is_same_origin(
+            &url("https://jira.example.com:443/a"),
+            &url("https://jira.example.com/b")
+        ));
+        assert!(!is_same_origin(
+            &url("https://jira.example.com/a"),
+            &url("https://evil.example.com/a")
+        ));
     }
 
     #[test]
@@ -417,9 +460,15 @@ mod tests {
     #[test]
     fn merges_rotated_cookies() {
         let header = "JSESSIONID=old; token=a";
-        let merged = merge_set_cookies(header, &response(&["JSESSIONID=new; Path=/; HttpOnly", "extra=1; Path=/"]));
+        let merged = merge_set_cookies(
+            header,
+            &response(&["JSESSIONID=new; Path=/; HttpOnly", "extra=1; Path=/"]),
+        );
         assert_eq!(merged.as_deref(), Some("JSESSIONID=new; token=a; extra=1"));
-        assert_eq!(merge_set_cookies(header, &response(&["token=a; Path=/"])), None);
+        assert_eq!(
+            merge_set_cookies(header, &response(&["token=a; Path=/"])),
+            None
+        );
         assert_eq!(merge_set_cookies(header, &response(&[])), None);
     }
 
@@ -462,7 +511,8 @@ mod tests {
         let localhost = validate_webhook_url("http://localhost:3000/webhook").unwrap();
         assert!(is_loopback_url(&localhost));
 
-        let remote = validate_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc").unwrap();
+        let remote =
+            validate_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc").unwrap();
         assert!(!is_loopback_url(&remote));
 
         assert!(validate_webhook_url("file:///etc/passwd").is_err());

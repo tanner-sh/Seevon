@@ -83,6 +83,53 @@ pub struct CheckpointStore {
     paths: AppPaths,
 }
 
+/// 完成临时文件准备后，调用方可在认领交付前做只读检查。
+pub struct PreparedPatch {
+    repo: PathBuf,
+    path: PathBuf,
+}
+impl Drop for PreparedPatch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+impl PreparedPatch {
+    pub async fn already_applied(&self) -> Result<bool> {
+        let reverse = git_base_command(&self.repo)
+            .args(["apply", "--reverse", "--check"])
+            .arg(&self.path)
+            .output()
+            .await?;
+        if !reverse.status.success() {
+            return Ok(false);
+        }
+        let forward = git_base_command(&self.repo)
+            .args(["apply", "--check"])
+            .arg(&self.path)
+            .output()
+            .await?;
+        Ok(forward.status.code() == Some(1))
+    }
+
+    pub async fn check(self) -> Result<CheckedPatch> {
+        run_git(
+            &self.repo,
+            &["apply", "--check", &self.path.to_string_lossy()],
+        )
+        .await
+        .map_err(|e| Error::Conflict(format!("目标工作区存在冲突，补丁预检未通过：{e}")))?;
+        Ok(CheckedPatch(self))
+    }
+}
+
+pub struct CheckedPatch(PreparedPatch);
+impl CheckedPatch {
+    pub async fn apply(self) -> Result<()> {
+        run_git(&self.0.repo, &["apply", &self.0.path.to_string_lossy()]).await?;
+        Ok(())
+    }
+}
+
 impl CheckpointStore {
     pub fn new(paths: AppPaths) -> Self {
         Self { paths }
@@ -96,15 +143,19 @@ impl CheckpointStore {
     }
 
     /// 计算当前工作区实时树哈希（不写入任何引用，供 D-10 新鲜度对比与候选哈希计算）。
-    pub async fn snapshot_workspace_tree_hash(&self, ws: &PreparedWorkspace) -> Result<(String, Vec<String>)> {
+    pub async fn snapshot_workspace_tree_hash(
+        &self,
+        ws: &PreparedWorkspace,
+    ) -> Result<(String, Vec<String>)> {
         match ws.checkout_mode {
             CheckoutMode::ScratchWorkspace => {
                 let (manifest_hash, skipped) = compute_scratch_manifest_hash(&ws.root_path).await?;
                 Ok((manifest_hash, skipped))
             }
             CheckoutMode::IsolatedWorktree | CheckoutMode::InPlaceLocal => {
-                let (tree_hash, _changed_count, skipped) =
-                    self.write_git_working_tree_via_temp_index(&ws.root_path).await?;
+                let (tree_hash, _changed_count, skipped) = self
+                    .write_git_working_tree_via_temp_index(&ws.root_path)
+                    .await?;
                 Ok((tree_hash, skipped))
             }
         }
@@ -124,7 +175,10 @@ impl CheckpointStore {
             CheckoutMode::ScratchWorkspace => {
                 let (tree_hash, files_changed, skipped) =
                     snapshot_scratch_turn(&ws.root_path, turn_seq).await?;
-                let git_ref = format!("scratch://checkpoints/{}/turn/{turn_seq}", sanitize_segment(task_id));
+                let git_ref = format!(
+                    "scratch://checkpoints/{}/turn/{turn_seq}",
+                    sanitize_segment(task_id)
+                );
                 Ok(CapturedCheckpoint {
                     checkpoint: TaskCheckpoint {
                         task_id: task_id.to_string(),
@@ -140,9 +194,11 @@ impl CheckpointStore {
                 })
             }
             CheckoutMode::IsolatedWorktree | CheckoutMode::InPlaceLocal => {
-                let (tree_hash, files_changed, skipped) =
-                    self.write_git_working_tree_via_temp_index(&ws.root_path).await?;
-                let commit_msg = format!("seevon checkpoint task={task_id} turn={turn_seq}: {summary}");
+                let (tree_hash, files_changed, skipped) = self
+                    .write_git_working_tree_via_temp_index(&ws.root_path)
+                    .await?;
+                let commit_msg =
+                    format!("seevon checkpoint task={task_id} turn={turn_seq}: {summary}");
                 let commit_hash = self
                     .create_rootless_commit(&ws.root_path, &tree_hash, &commit_msg)
                     .await?;
@@ -174,14 +230,15 @@ impl CheckpointStore {
         turn_seq: u32,
     ) -> Result<String> {
         match ws.checkout_mode {
-            CheckoutMode::ScratchWorkspace => {
-                restore_scratch_turn(&ws.root_path, turn_seq).await
-            }
+            CheckoutMode::ScratchWorkspace => restore_scratch_turn(&ws.root_path, turn_seq).await,
             CheckoutMode::IsolatedWorktree | CheckoutMode::InPlaceLocal => {
                 let ref_name = Self::checkpoint_ref_name(task_id, turn_seq);
-                let target_tree = git_stdout(&ws.root_path, &["rev-parse", &format!("{ref_name}^{{tree}}")])
-                    .await
-                    .map_err(|_| Error::Other(format!("未找到检查点引用：{ref_name}")))?;
+                let target_tree = git_stdout(
+                    &ws.root_path,
+                    &["rev-parse", &format!("{ref_name}^{{tree}}")],
+                )
+                .await
+                .map_err(|_| Error::Other(format!("未找到检查点引用：{ref_name}")))?;
 
                 let protected: HashSet<&str> = ws
                     .pre_existing_dirty_files
@@ -190,7 +247,11 @@ impl CheckpointStore {
                     .collect();
 
                 // 收集目标检查点树内的所有文件路径
-                let target_files_out = run_git(&ws.root_path, &["ls-tree", "-r", "-z", "--name-only", &target_tree]).await?;
+                let target_files_out = run_git(
+                    &ws.root_path,
+                    &["ls-tree", "-r", "-z", "--name-only", &target_tree],
+                )
+                .await?;
                 let target_files: HashSet<String> = target_files_out
                     .stdout
                     .split(|&b| b == 0)
@@ -200,10 +261,13 @@ impl CheckpointStore {
 
                 // 收集当前工作区变动与未跟踪文件（自动遵守 .gitignore，因此绝不会误删 target/ 或 node_modules/）
                 let current_dirty = list_porcelain_paths(&ws.root_path).await?;
-                let tracked_head_out = run_git(&ws.root_path, &["ls-tree", "-r", "-z", "--name-only", "HEAD"])
-                    .await
-                    .map(|o| o.stdout)
-                    .unwrap_or_default();
+                let tracked_head_out = run_git(
+                    &ws.root_path,
+                    &["ls-tree", "-r", "-z", "--name-only", "HEAD"],
+                )
+                .await
+                .map(|o| o.stdout)
+                .unwrap_or_default();
                 for tracked in tracked_head_out
                     .split(|&b| b == 0)
                     .filter(|s| !s.is_empty())
@@ -214,7 +278,8 @@ impl CheckpointStore {
                     }
                 }
                 for dirty_rel in current_dirty {
-                    if !target_files.contains(&dirty_rel) && !protected.contains(dirty_rel.as_str()) {
+                    if !target_files.contains(&dirty_rel) && !protected.contains(dirty_rel.as_str())
+                    {
                         let full = ws.root_path.join(&dirty_rel);
                         if full.is_file() || full.is_symlink() {
                             let _ = tokio::fs::remove_file(&full).await;
@@ -273,30 +338,40 @@ impl CheckpointStore {
             None => git_stdout(&ws.root_path, &["rev-parse", "HEAD^{tree}"]).await?,
         };
 
-        let checkpoints = self.list_git_checkpoint_seqs(&ws.root_path, task_id).await?;
+        let checkpoints = self
+            .list_git_checkpoint_seqs(&ws.root_path, task_id)
+            .await?;
         let (from_tree, to_tree, resolved_seq) = match scope {
             DiffScopeKind::Turn => {
                 let target_seq = turn_seq.or_else(|| checkpoints.last().copied());
                 match target_seq {
                     Some(seq) => {
                         let curr_ref = Self::checkpoint_ref_name(task_id, seq);
-                        let curr_tree = git_stdout(&ws.root_path, &["rev-parse", &format!("{curr_ref}^{{tree}}")])
-                            .await
-                            .unwrap_or_else(|_| base_tree.clone());
+                        let curr_tree = git_stdout(
+                            &ws.root_path,
+                            &["rev-parse", &format!("{curr_ref}^{{tree}}")],
+                        )
+                        .await
+                        .unwrap_or_else(|_| base_tree.clone());
                         let prev_seq = checkpoints.iter().copied().filter(|&s| s < seq).max();
                         let prev_tree = match prev_seq {
                             Some(ps) => {
                                 let pref = Self::checkpoint_ref_name(task_id, ps);
-                                git_stdout(&ws.root_path, &["rev-parse", &format!("{pref}^{{tree}}")])
-                                    .await
-                                    .unwrap_or_else(|_| base_tree.clone())
+                                git_stdout(
+                                    &ws.root_path,
+                                    &["rev-parse", &format!("{pref}^{{tree}}")],
+                                )
+                                .await
+                                .unwrap_or_else(|_| base_tree.clone())
                             }
                             None => base_tree.clone(),
                         };
                         (prev_tree, curr_tree, Some(seq))
                     }
                     None => {
-                        let (live_tree, _, _) = self.write_git_working_tree_via_temp_index(&ws.root_path).await?;
+                        let (live_tree, _, _) = self
+                            .write_git_working_tree_via_temp_index(&ws.root_path)
+                            .await?;
                         (base_tree, live_tree, None)
                     }
                 }
@@ -313,18 +388,30 @@ impl CheckpointStore {
                         .await
                         .unwrap_or_else(|_| base_tree.clone()),
                 };
-                let (live_tree, _, _) = self.write_git_working_tree_via_temp_index(&ws.root_path).await?;
+                let (live_tree, _, _) = self
+                    .write_git_working_tree_via_temp_index(&ws.root_path)
+                    .await?;
                 (baseline_tree, live_tree, checkpoints.last().copied())
             }
             DiffScopeKind::Branch => {
-                let (live_tree, _, _) = self.write_git_working_tree_via_temp_index(&ws.root_path).await?;
+                let (live_tree, _, _) = self
+                    .write_git_working_tree_via_temp_index(&ws.root_path)
+                    .await?;
                 (base_tree, live_tree, checkpoints.last().copied())
             }
         };
 
         let raw_out = run_git(
             &ws.root_path,
-            &["diff-tree", "-p", "--no-ext-diff", "-M", "-U3", &from_tree, &to_tree],
+            &[
+                "diff-tree",
+                "-p",
+                "--no-ext-diff",
+                "-M",
+                "-U3",
+                &from_tree,
+                &to_tree,
+            ],
         )
         .await?;
         let raw_patch = String::from_utf8_lossy(&raw_out.stdout).into_owned();
@@ -359,12 +446,22 @@ impl CheckpointStore {
             )));
         }
         let Some(ref base) = ws.base_commit else {
-            return Err(Error::Other("无 Git 基线提交的工作区不支持导出 Git 补丁".into()));
+            return Err(Error::Other(
+                "无 Git 基线提交的工作区不支持导出 Git 补丁".into(),
+            ));
         };
-        let base_tree = git_stdout(&ws.root_path, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
+        let base_tree =
+            git_stdout(&ws.root_path, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
         let out = run_git(
             &ws.root_path,
-            &["diff-tree", "-p", "--binary", "--no-ext-diff", &base_tree, &live_tree],
+            &[
+                "diff-tree",
+                "-p",
+                "--binary",
+                "--no-ext-diff",
+                &base_tree,
+                &live_tree,
+            ],
         )
         .await?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -372,32 +469,40 @@ impl CheckpointStore {
 
     /// 先执行 `git apply --check` 预检再安全将补丁应用至目标仓库（PRD §12 / DL-01）。
     pub async fn apply_patch_to_repo(&self, target_repo: &Path, patch_content: &str) -> Result<()> {
+        self.prepare_patch(target_repo, patch_content)
+            .await?
+            .check()
+            .await?
+            .apply()
+            .await
+    }
+
+    pub async fn prepare_patch(
+        &self,
+        target_repo: &Path,
+        patch_content: &str,
+    ) -> Result<PreparedPatch> {
         if patch_content.trim().is_empty() {
             return Err(Error::Other("补丁内容为空，无需应用".into()));
         }
-        let tmp_patch = self
-            .paths
-            .cache_dir
-            .join(format!("apply-{}.patch", Uuid::new_v4().simple()));
-        if let Some(parent) = tmp_patch.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(&tmp_patch, patch_content.as_bytes()).await?;
-        let p_str = tmp_patch.to_string_lossy().to_string();
-
-        let check_res = run_git(target_repo, &["apply", "--check", &p_str]).await;
-        if let Err(e) = check_res {
-            let _ = tokio::fs::remove_file(&tmp_patch).await;
-            return Err(Error::Conflict(format!("目标工作区存在冲突，补丁预检未通过：{e}")));
-        }
-        let apply_res = run_git(target_repo, &["apply", &p_str]).await;
-        let _ = tokio::fs::remove_file(&tmp_patch).await;
-        apply_res?;
-        Ok(())
+        tokio::fs::create_dir_all(&self.paths.cache_dir).await?;
+        let patch = PreparedPatch {
+            repo: target_repo.to_owned(),
+            path: self
+                .paths
+                .cache_dir
+                .join(format!("apply-{}.patch", Uuid::new_v4().simple())),
+        };
+        tokio::fs::write(&patch.path, patch_content.as_bytes()).await?;
+        Ok(patch)
     }
 
     /// 删除指定任务的全部隐藏检查点引用（确保 `git gc` 立即回收孤立无父快照对象，PRD §11.3 / WF-01）。
-    pub async fn gc_task_checkpoints(&self, repo_or_worktree: &Path, task_id: &str) -> Result<usize> {
+    pub async fn gc_task_checkpoints(
+        &self,
+        repo_or_worktree: &Path,
+        task_id: &str,
+    ) -> Result<usize> {
         let prefix = format!("refs/seevon/checkpoints/{}/", sanitize_segment(task_id));
         let out = run_git(
             repo_or_worktree,
@@ -412,7 +517,10 @@ impl CheckpointStore {
             .collect();
         let mut deleted = 0;
         for r in refs {
-            if run_git(repo_or_worktree, &["update-ref", "-d", &r]).await.is_ok() {
+            if run_git(repo_or_worktree, &["update-ref", "-d", &r])
+                .await
+                .is_ok()
+            {
                 deleted += 1;
             }
         }
@@ -420,7 +528,10 @@ impl CheckpointStore {
     }
 
     async fn list_git_checkpoint_seqs(&self, cwd: &Path, task_id: &str) -> Result<Vec<u32>> {
-        let prefix = format!("refs/seevon/checkpoints/{}/turn/", sanitize_segment(task_id));
+        let prefix = format!(
+            "refs/seevon/checkpoints/{}/turn/",
+            sanitize_segment(task_id)
+        );
         let out = run_git(cwd, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
         let mut seqs: Vec<u32> = String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -443,7 +554,10 @@ impl CheckpointStore {
     ) -> Result<(String, u32, Vec<String>)> {
         let tmp_idx = self.temp_index_path();
         let result = async {
-            if run_git(worktree_root, &["rev-parse", "--verify", "HEAD"]).await.is_ok() {
+            if run_git(worktree_root, &["rev-parse", "--verify", "HEAD"])
+                .await
+                .is_ok()
+            {
                 git_with_index(worktree_root, &tmp_idx, &["read-tree", "HEAD"]).await?;
             }
 
@@ -456,7 +570,10 @@ impl CheckpointStore {
 
             let mut to_stage: Vec<String> = Vec::new();
             let mut skipped_large: Vec<String> = Vec::new();
-            let mut entries = porcelain_out.stdout.split(|&b| b == 0).filter(|s| !s.is_empty());
+            let mut entries = porcelain_out
+                .stdout
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty());
             while let Some(entry) = entries.next() {
                 if entry.len() < 4 {
                     continue;
@@ -465,12 +582,15 @@ impl CheckpointStore {
                 let rel = String::from_utf8_lossy(&entry[3..]).into_owned();
                 let is_untracked = status == b"??";
 
-                if status[0] == b'R' || status[0] == b'C' || status[1] == b'R' || status[1] == b'C' {
-                    if let Some(orig) = entries.next() {
-                        let orig_rel = String::from_utf8_lossy(orig).into_owned();
-                        if !orig_rel.starts_with(".seevon/") && orig_rel != ".seevon" {
-                            to_stage.push(orig_rel);
-                        }
+                if (status[0] == b'R'
+                    || status[0] == b'C'
+                    || status[1] == b'R'
+                    || status[1] == b'C')
+                    && let Some(orig) = entries.next()
+                {
+                    let orig_rel = String::from_utf8_lossy(orig).into_owned();
+                    if !orig_rel.starts_with(".seevon/") && orig_rel != ".seevon" {
+                        to_stage.push(orig_rel);
                     }
                 }
 
@@ -517,7 +637,9 @@ impl CheckpointStore {
             }
 
             let write_out = git_with_index_output(worktree_root, &tmp_idx, &["write-tree"]).await?;
-            let tree_hash = String::from_utf8_lossy(&write_out.stdout).trim().to_string();
+            let tree_hash = String::from_utf8_lossy(&write_out.stdout)
+                .trim()
+                .to_string();
             Ok((tree_hash, changed_count, skipped_large))
         }
         .await;

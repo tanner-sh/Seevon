@@ -242,6 +242,7 @@ fn map_jira_activity_event(
     };
 
     Some(NormalizedWebhookEvent {
+        task_event_seq: None,
         dedup_key: format!("jira:act:{scope_id}:{}", ev.id),
         event_type: event_type.into(),
         occurred_at: if ev.at.is_empty() {
@@ -292,7 +293,10 @@ fn map_wiki_activity_event(
     let summary = match ev.kind.as_str() {
         "mention" => format!("{} 在 Wiki「{}」中提到了你", ev.actor, ev.issue_summary),
         "comment" => format!("{} 评论了 Wiki「{}」", ev.actor, ev.issue_summary),
-        "task" => format!("{} 在 Wiki「{}」中给你分配了任务", ev.actor, ev.issue_summary),
+        "task" => format!(
+            "{} 在 Wiki「{}」中给你分配了任务",
+            ev.actor, ev.issue_summary
+        ),
         "share" => format!("{} 向你分享了 Wiki「{}」", ev.actor, ev.issue_summary),
         "edit" => format!("{} 更新了关注页面「{}」", ev.actor, ev.issue_summary),
         _ => ev.text.clone(),
@@ -306,6 +310,7 @@ fn map_wiki_activity_event(
     };
 
     Some(NormalizedWebhookEvent {
+        task_event_seq: None,
         dedup_key: format!("wiki:act:{scope_id}:{}", ev.id),
         event_type: event_type.into(),
         occurred_at: if ev.at.is_empty() {
@@ -339,7 +344,9 @@ fn map_wiki_activity_event(
 }
 
 /// 采集今天新进入“今天到期”或“已逾期”的 Jira 问题提醒（同一问题同一天仅触发一次）。
-pub async fn collect_jira_due_events(ctx: &AppContext) -> (Vec<NormalizedWebhookEvent>, Vec<String>) {
+pub async fn collect_jira_due_events(
+    ctx: &AppContext,
+) -> (Vec<NormalizedWebhookEvent>, Vec<String>) {
     let jira_scope = ctx.cache_scope(Service::Jira);
     let Some(scope_id) = jira_scope.id().map(str::to_string) else {
         return (Vec::new(), Vec::new());
@@ -408,6 +415,7 @@ pub async fn collect_jira_due_events(ctx: &AppContext) -> (Vec<NormalizedWebhook
             String::new()
         };
         out.push(NormalizedWebhookEvent {
+            task_event_seq: None,
             dedup_key: format!("jira:due:{scope_id}:{today}:{fp}"),
             event_type: "jira.issue.due_alert".into(),
             occurred_at: now_rfc.clone(),
@@ -435,9 +443,7 @@ pub async fn collect_jira_due_events(ctx: &AppContext) -> (Vec<NormalizedWebhook
         });
     }
 
-    if changed
-        && let Ok(encoded) = serde_json::to_string(&state)
-    {
+    if changed && let Ok(encoded) = serde_json::to_string(&state) {
         let _ = ctx
             .run_ws(move |ws| ws.set_webhook_source_state(&state_key, &encoded))
             .await;
@@ -498,7 +504,7 @@ pub async fn collect_gitlab_mr_events(
 
     let base_url = gl.base_url().trim_end_matches('/').to_string();
     let mut current_map: BTreeMap<u64, (MergeRequest, bool, bool)> = BTreeMap::new();
-    for mr in reviewer_mrs.into_iter().chain(assigned_mrs.into_iter()) {
+    for mr in reviewer_mrs.into_iter().chain(assigned_mrs) {
         let entry = current_map
             .entry(mr.id)
             .or_insert_with(|| (mr, false, false));
@@ -539,8 +545,7 @@ pub async fn collect_gitlab_mr_events(
         let mut detail_mr: Option<MergeRequest> = None;
         let need_pipeline_detail = *am_author
             && mr.head_pipeline.is_none()
-            && (!prev_state.initialized
-                || prev.is_none_or(|old| old.updated_at != mr.updated_at));
+            && (!prev_state.initialized || prev.is_none_or(|old| old.updated_at != mr.updated_at));
         if need_pipeline_detail && let Ok(full) = gl.merge_request(&project_api_ref, mr.iid).await {
             detail_mr = Some(full);
         }
@@ -581,7 +586,7 @@ pub async fn collect_gitlab_mr_events(
                             &snap,
                             &full_key,
                             "gitlab.mr.review_requested",
-                            & format!("rev_req:{}", snap.mr_id),
+                            &format!("rev_req:{}", snap.mr_id),
                             &snap.author_username,
                             &snap.author_name,
                             is_self,
@@ -632,7 +637,10 @@ pub async fn collect_gitlab_mr_events(
                             &snap.author_name,
                             is_self,
                             format!("待审合并请求 {} 推送了新提交 ({})", full_key, sha_short),
-                            format!("源分支 `{}` HEAD 已更新至 `{}`。", snap.source_branch, sha_short),
+                            format!(
+                                "源分支 `{}` HEAD 已更新至 `{}`。",
+                                snap.source_branch, sha_short
+                            ),
                         ));
                     }
 
@@ -847,6 +855,7 @@ fn build_mr_event(
         snap.project_path.clone()
     };
     NormalizedWebhookEvent {
+        task_event_seq: None,
         dedup_key: format!("gl:{scope_id}:{sub_key}"),
         event_type: event_type.to_string(),
         occurred_at: if snap.updated_at.is_empty() {
@@ -890,11 +899,11 @@ fn build_mr_event(
 pub async fn map_task_event_envelope(
     ctx: &AppContext,
     env: &seevon_domain::TaskEventEnvelope,
-) -> Option<NormalizedWebhookEvent> {
+) -> Result<Option<NormalizedWebhookEvent>> {
     use seevon_domain::{TaskDomainEvent, TaskStatus};
 
     if env.event_type != "task.state.changed" {
-        return None;
+        return Ok(None);
     }
     let Ok(TaskDomainEvent::TaskStateChanged {
         from,
@@ -904,10 +913,10 @@ pub async fn map_task_event_envelope(
         ..
     }) = serde_json::from_value::<TaskDomainEvent>(env.payload.clone())
     else {
-        return None;
+        return Ok(None);
     };
     if from == to {
-        return None;
+        return Ok(None);
     }
     let webhook_event_type = match to {
         TaskStatus::AwaitingApproval => "task.awaiting_approval",
@@ -915,12 +924,16 @@ pub async fn map_task_event_envelope(
         TaskStatus::Verifying => "task.verifying",
         TaskStatus::Delivered => "task.delivered",
         TaskStatus::Failed => "task.failed",
-        _ => return None,
+        _ => return Ok(None),
     };
 
     let tid = env.task_id.clone();
-    let agg = ctx.run_ws(move |ws| ws.load_task_aggregate(&tid)).await.ok()??;
-    let task = agg.task?;
+    let Some(agg) = ctx.run_ws(move |ws| ws.load_task_aggregate(&tid)).await? else {
+        return Ok(None);
+    };
+    let Some(task) = agg.task else {
+        return Ok(None);
+    };
     let summary = match to {
         TaskStatus::AwaitingApproval => format!("任务「{}」正在等待审批", task.title),
         TaskStatus::NeedsInput => format!("任务「{}」需要补充澄清信息", task.title),
@@ -955,7 +968,8 @@ pub async fn map_task_event_envelope(
         .map(|t| t.with_timezone(&Local).fixed_offset().to_rfc3339())
         .unwrap_or_else(|| Local::now().fixed_offset().to_rfc3339());
 
-    Some(NormalizedWebhookEvent {
+    Ok(Some(NormalizedWebhookEvent {
+        task_event_seq: Some(env.seq),
         dedup_key: format!("task:{}:{}:rev{}", task.id, webhook_event_type, revision),
         event_type: webhook_event_type.into(),
         occurred_at,
@@ -984,5 +998,5 @@ pub async fn map_task_event_envelope(
         cli_context_command: Some(format!("seevon task get {} --json", task.id)),
         mcp_tool: None,
         mcp_arguments: None,
-    })
+    }))
 }

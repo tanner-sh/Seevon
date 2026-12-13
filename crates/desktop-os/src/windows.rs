@@ -1,9 +1,14 @@
 //! Windows 原生剪贴板敏感排除格式检测。
 
-use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+use windows_sys::Win32::System::DataExchange::{
+    IsClipboardFormatAvailable, RegisterClipboardFormatW,
+};
 
 /// 写入方用来标记“不要记录”的格式（Windows 剪贴板历史和主流密码管理器的约定）。
-const CONCEALED_FORMATS: &[&str] = &["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"];
+const CONCEALED_FORMATS: &[&str] = &[
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+];
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()

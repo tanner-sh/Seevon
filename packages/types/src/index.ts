@@ -1401,6 +1401,8 @@ export interface DocSummary {
 
 export const TEMPLATE_KIND = "jira-template";
 
+export type DocPatch = Partial<Pick<Doc, "title" | "content" | "tags" | "pinned" | "attachments">>;
+
 export interface DocInput {
   id?: string | null;
   kind: DocKind | typeof TEMPLATE_KIND;

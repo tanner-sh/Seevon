@@ -149,7 +149,12 @@ pub async fn ui_open_detail_window(
     window.set_focus().map_err(|err| err.to_string())
 }
 
-pub(crate) fn position_window(app: &AppHandle, window: &WebviewWindow, monitor: &Monitor, label_prefix: &str) {
+pub(crate) fn position_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    monitor: &Monitor,
+    label_prefix: &str,
+) {
     let Ok(size) = window.outer_size() else {
         return;
     };

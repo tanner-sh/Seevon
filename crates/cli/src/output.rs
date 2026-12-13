@@ -48,7 +48,10 @@ pub fn print_error(err: &Error, json_mode: bool) {
             error["detail"] = json!(detail);
         }
         let payload = json!({ "ok": false, "error": error });
-        eprintln!("{}", serde_json::to_string_pretty(&payload).unwrap_or_else(|_| err.to_string()));
+        eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| err.to_string())
+        );
     } else {
         eprintln!("错误：{}", err);
         if has_detail && std::env::var_os("SEEVON_DEBUG").is_some() {
@@ -58,7 +61,10 @@ pub fn print_error(err: &Error, json_mode: bool) {
 }
 
 pub fn print_json(val: &Value) {
-    println!("{}", serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string()));
+    println!(
+        "{}",
+        serde_json::to_string_pretty(val).unwrap_or_else(|_| val.to_string())
+    );
 }
 
 pub fn s<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -104,7 +110,13 @@ pub fn print_todos(val: &Value, json_mode: bool) {
             .filter(|k| !k.is_empty())
             .map(|k| format!(" [{k}]"))
             .unwrap_or_default();
-        println!("{check} {pri} {:<36} {}{}{}", s(t, "id"), s(t, "title"), ref_tag, due);
+        println!(
+            "{check} {pri} {:<36} {}{}{}",
+            s(t, "id"),
+            s(t, "title"),
+            ref_tag,
+            due
+        );
     }
 }
 
@@ -133,7 +145,11 @@ pub fn print_attention(val: &Value, json_mode: bool) {
     if json_mode {
         return print_json(val);
     }
-    let items = val.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let items = val
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     if items.is_empty() {
         println!("✓ 当前没有需要紧急处理的事项。");
     } else {
@@ -209,7 +225,9 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
     println!("  缓存目录: {}", s(val, "cacheDir"));
     println!("  设备标识: {}", s(val, "deviceId"));
     match ipc_pid {
-        Some(pid) => println!("  桌面协同: ✓ 在线（PID {pid}，CLI/MCP 自动复用本地 IPC 并实时刷新界面）"),
+        Some(pid) => {
+            println!("  桌面协同: ✓ 在线（PID {pid}，CLI/MCP 自动复用本地 IPC 并实时刷新界面）")
+        }
         None => println!("  桌面协同: ○ 未启动（CLI/MCP 当前以独立 SQLite WAL 直连模式运行）"),
     }
     #[cfg(feature = "intelligence")]
@@ -237,7 +255,11 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
         println!(
             "  MCP 策略: 本地只读={} · 允许外部写入连接器={}",
             ro,
-            if writes.is_empty() { "无（默认安全只读）".into() } else { writes.join(", ") }
+            if writes.is_empty() {
+                "无（默认安全只读）".into()
+            } else {
+                writes.join(", ")
+            }
         );
     }
     println!("\n连接器状态：");
@@ -255,7 +277,9 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
                     label,
                     s(info, "displayName"),
                     s(info, "username"),
-                    info.get("serverVersion").and_then(Value::as_str).unwrap_or("未知")
+                    info.get("serverVersion")
+                        .and_then(Value::as_str)
+                        .unwrap_or("未知")
                 );
             } else if let Some(err) = svc.get("error").and_then(Value::as_str) {
                 println!("  ✗ {:<10} 连接失败：{err}", label);

@@ -38,13 +38,24 @@ pub fn dev_eval_result(app: AppHandle, id: u64, result: String) {
 }
 
 pub fn start(app: &AppHandle) {
-    let Ok(dir) = app.path().app_cache_dir() else { return };
-    let token = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() ^ std::process::id() as u128);
+    let Ok(dir) = app.path().app_cache_dir() else {
+        return;
+    };
+    let token = format!(
+        "{:x}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            ^ std::process::id() as u128
+    );
     let _ = std::fs::create_dir_all(&dir);
     if std::fs::write(dir.join("devbridge.token"), &token).is_err() {
         return;
     }
-    let Ok(listener) = TcpListener::bind(ADDR) else { return };
+    let Ok(listener) = TcpListener::bind(ADDR) else {
+        return;
+    };
     let pending = Arc::new(Pending::default());
     app.manage(pending.clone());
     let app = app.clone();
@@ -59,15 +70,24 @@ pub fn start(app: &AppHandle) {
 
 fn handle(mut stream: TcpStream, app: &AppHandle, pending: &Pending, token: &str, id: u64) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Some((headers, body)) = read_request(&mut stream) else { return };
+    let Some((headers, body)) = read_request(&mut stream) else {
+        return;
+    };
     let authorized = headers.lines().any(|l| {
-        l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("x-token") && v.trim() == token)
+        l.split_once(':')
+            .is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("x-token") && v.trim() == token)
     });
     if !authorized {
         respond(&mut stream, 403, "forbidden");
         return;
     }
-    let header = |name: &str| headers.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+    let header = |name: &str| {
+        headers.lines().find_map(|l| {
+            l.split_once(':')
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.trim().to_string())
+        })
+    };
     if header("x-toggle").as_deref() == Some("capture") {
         run_on_main(app, crate::capture::toggle);
     }
@@ -116,11 +136,12 @@ fn handle(mut stream: TcpStream, app: &AppHandle, pending: &Pending, token: &str
 fn run_on_main(app: &AppHandle, f: fn(&AppHandle)) {
     let (tx, rx) = channel();
     let handle = app.clone();
-    if app.run_on_main_thread(move || {
-        f(&handle);
-        let _ = tx.send(());
-    })
-    .is_ok()
+    if app
+        .run_on_main_thread(move || {
+            f(&handle);
+            let _ = tx.send(());
+        })
+        .is_ok()
     {
         let _ = rx.recv_timeout(Duration::from_secs(5));
     }
@@ -143,7 +164,11 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
     let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
     let length: usize = headers
         .lines()
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse().unwrap_or(0)))
+        .find_map(|l| {
+            l.split_once(':')
+                .filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+                .map(|(_, v)| v.trim().parse().unwrap_or(0))
+        })
         .unwrap_or(0);
     while buf.len() < header_end + length {
         let n = stream.read(&mut chunk).ok()?;

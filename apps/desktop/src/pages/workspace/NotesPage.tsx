@@ -5,7 +5,8 @@ import { api, errorMessage, type DocSummary } from "../../api";
 import { ErrorBox } from "../../components/common";
 import { useContextMenu } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
-import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
+import { createSummaryRefresh } from "../../lib/summaryRefresh";
+import { compareSummaries, replaceSummary, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { DocPane } from "./DocPane";
 import { copyTitleItem, deleteItem, pinItem } from "./docMenu";
@@ -21,22 +22,30 @@ export function NotesPage() {
   const [error, setError] = useState<string | null>(null);
   const contextMenu = useContextMenu();
 
+  const [refresh] = useState(() => createSummaryRefresh<DocSummary>());
   const load = useCallback(async () => {
+    const request = refresh.begin();
     try {
-      const [list, trash] = await Promise.all([api.wsDocs("note"), api.wsDeletedDocs("note", 30)]);
+      const [rows, trash] = await Promise.all([api.wsDocs("note"), api.wsDeletedDocs("note", 30)]);
+      const list = request.finish(rows, compareSummaries);
+      if (!list) return;
       setNotes(list);
       setDeletedNotes(trash);
       setSelected((prev) => (prev && list.some((n) => n.id === prev) ? prev : list[0]?.id ?? null));
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (request.fail()) setError(errorMessage(e));
     }
-  }, []);
+  }, [refresh]);
 
   useEffect(() => {
     void load();
   }, [load]);
-  useWorkspaceRefresh(load);
+  useWorkspaceRefresh(load, (summary) => {
+    if (summary.kind !== "note") return;
+    refresh.remember(summary);
+    setNotes((list) => replaceSummary(list, summary));
+  });
 
   useEffect(() => {
     if (current.page === "notes" && current.docId) {
@@ -162,15 +171,6 @@ export function NotesPage() {
           <DocPane
             key={selected}
             docId={selected}
-            onSaved={(doc) => {
-              if (doc.kind === "note") {
-                setNotes((list) =>
-                  list?.map((n) =>
-                    n.id === doc.id ? { ...n, title: doc.title, updatedAt: doc.updatedAt, pinned: doc.pinned, tags: doc.tags } : n,
-                  ) ?? list,
-                );
-              }
-            }}
             onDeleted={() => {
               setSelected(null);
               void load();

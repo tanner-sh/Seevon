@@ -5,8 +5,8 @@
 //! 前端把 `<img src>` 改写为 `seevon://localhost/<service>/<编码后的路径或完整地址>`，
 //! 这里带上对应系统的凭据去取回内容。只允许访问已配置系统的地址，避免凭据被发往其他主机。
 
-use seevon_core::{Error, Result, Service};
 use percent_encoding::percent_decode_str;
+use seevon_core::{Error, Result, Service};
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{Manager, UriSchemeContext, UriSchemeResponder};
 
@@ -23,12 +23,24 @@ pub fn handle<R: tauri::Runtime>(
         let response = match fetch(&app, &path).await {
             Ok((bytes, content_type)) => Response::builder()
                 .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, content_type.unwrap_or_else(|| "application/octet-stream".into()))
-                .header(header::CACHE_CONTROL, if path.starts_with("/wiki-draft/") { "no-store" } else { "private, max-age=86400" })
+                .header(
+                    header::CONTENT_TYPE,
+                    content_type.unwrap_or_else(|| "application/octet-stream".into()),
+                )
+                .header(
+                    header::CACHE_CONTROL,
+                    if path.starts_with("/wiki-draft/") {
+                        "no-store"
+                    } else {
+                        "private, max-age=86400"
+                    },
+                )
                 .body(bytes),
             Err(e) => Response::builder()
                 .status(match e {
-                    Error::SessionRequired(_) | Error::Unauthorized { .. } => StatusCode::UNAUTHORIZED,
+                    Error::SessionRequired(_) | Error::Unauthorized { .. } => {
+                        StatusCode::UNAUTHORIZED
+                    }
                     _ => StatusCode::BAD_GATEWAY,
                 })
                 .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
@@ -38,7 +50,10 @@ pub fn handle<R: tauri::Runtime>(
     });
 }
 
-async fn fetch<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: &str) -> Result<(Vec<u8>, Option<String>)> {
+async fn fetch<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    path: &str,
+) -> Result<(Vec<u8>, Option<String>)> {
     let state = app.state::<AppState>().inner();
     let (service, target) = path
         .trim_start_matches('/')

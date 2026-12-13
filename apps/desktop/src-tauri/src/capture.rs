@@ -12,17 +12,21 @@ pub const CAPTURE_LABEL: &str = "capture";
 const OPEN_EVENT: &str = "capture-open";
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
-    let builder = WebviewWindowBuilder::new(app, CAPTURE_LABEL, WebviewUrl::App("index.html#capture".into()))
-        .title("快速记录")
-        .inner_size(620.0, 340.0)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .visible_on_all_workspaces(true)
-        .visible(false)
-        .center();
+    let builder = WebviewWindowBuilder::new(
+        app,
+        CAPTURE_LABEL,
+        WebviewUrl::App("index.html#capture".into()),
+    )
+    .title("快速记录")
+    .inner_size(620.0, 340.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible_on_all_workspaces(true)
+    .visible(false)
+    .center();
     // macOS 26 起整窗使用 Liquid Glass；更早的系统由界面画卡片背景
     #[cfg(target_os = "macos")]
     let builder = builder.effects(crate::appearance::floating_effects(None, 22.0));
@@ -40,7 +44,9 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 
 /// 显示或隐藏快速记录窗口。
 pub fn toggle(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(CAPTURE_LABEL) else { return };
+    let Some(window) = app.get_webview_window(CAPTURE_LABEL) else {
+        return;
+    };
     if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false) {
         hide(app);
         return;
@@ -70,7 +76,8 @@ pub fn hide(app: &AppHandle) {
     }
     #[cfg(target_os = "macos")]
     if !app.webview_windows().iter().any(|(label, window)| {
-        (label == "main" || label.starts_with(crate::detail_window::LABEL_PREFIX)) && window.is_visible().unwrap_or(false)
+        (label == "main" || label.starts_with(crate::detail_window::LABEL_PREFIX))
+            && window.is_visible().unwrap_or(false)
     }) {
         let _ = app.hide();
     }
@@ -87,7 +94,11 @@ pub fn capture_clipboard(app: AppHandle) -> Option<String> {
     if seevon_desktop_os::clipboard::is_concealed() {
         return None;
     }
-    app.clipboard().read_text().ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    app.clipboard()
+        .read_text()
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
 }
 
 /// 剪贴板中的原样文字：右键菜单的“粘贴”（WebView 读取剪贴板会弹出系统确认）。

@@ -73,7 +73,11 @@ impl CodeRef {
             kind: kind.into(),
             url,
             project_id: None,
-            project_name: project_path.rsplit('/').next().unwrap_or_default().to_string(),
+            project_name: project_path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
             project_path,
             branch: None,
             sha: None,
@@ -102,10 +106,16 @@ impl CodeRef {
             .map_or_else(|| self.project_path.to_lowercase(), |id| id.to_string());
         match self.kind.as_str() {
             "mr" => format!("mr:{project}!{}", self.iid.unwrap_or_default()),
-            "branch" => format!("branch:{project}:{}", self.branch.as_deref().unwrap_or_default()),
+            "branch" => format!(
+                "branch:{project}:{}",
+                self.branch.as_deref().unwrap_or_default()
+            ),
             "commit" => format!(
                 "commit:{project}@{}",
-                self.sha.as_deref().map(|s| &s[..s.len().min(12)]).unwrap_or_default()
+                self.sha
+                    .as_deref()
+                    .map(|s| &s[..s.len().min(12)])
+                    .unwrap_or_default()
             ),
             _ => format!("url:{}", self.url),
         }
@@ -137,9 +147,20 @@ pub fn texts_from_issue(issue: &IssueDetail) -> Vec<IssueText> {
 }
 
 enum Pending {
-    Link { link: GitlabLink, url: String, sources: Vec<RefSource> },
-    Mr { mr: Box<MergeRequest>, sources: Vec<RefSource> },
-    Commit { project: Box<Project>, commit: Box<Commit>, sources: Vec<RefSource> },
+    Link {
+        link: GitlabLink,
+        url: String,
+        sources: Vec<RefSource>,
+    },
+    Mr {
+        mr: Box<MergeRequest>,
+        sources: Vec<RefSource>,
+    },
+    Commit {
+        project: Box<Project>,
+        commit: Box<Commit>,
+        sources: Vec<RefSource>,
+    },
 }
 
 #[derive(Default)]
@@ -169,7 +190,9 @@ impl Projects {
     }
 
     fn get(&self, path: &str) -> Option<&Project> {
-        self.by_path.get(&path.to_lowercase()).and_then(Option::as_ref)
+        self.by_path
+            .get(&path.to_lowercase())
+            .and_then(Option::as_ref)
     }
 }
 
@@ -181,7 +204,11 @@ fn mr_project_path(base: &str, mr: &MergeRequest) -> Option<String> {
     links::parse_link(base, &mr.web_url).map(|l| l.project_path)
 }
 
-pub async fn issue_code_refs(ctx: &AppContext, key: &str, texts: &[IssueText]) -> Result<Vec<CodeRef>> {
+pub async fn issue_code_refs(
+    ctx: &AppContext,
+    key: &str,
+    texts: &[IssueText],
+) -> Result<Vec<CodeRef>> {
     let gitlab = ctx.gitlab().ok();
     let base = gitlab
         .as_ref()
@@ -203,7 +230,11 @@ pub async fn issue_code_refs(ctx: &AppContext, key: &str, texts: &[IssueText]) -
             comment_id: text.comment_id.clone(),
         };
         for url in links::extract_urls(&text.html) {
-            let parsed = if base.is_empty() { None } else { links::parse_link(&base, &url) };
+            let parsed = if base.is_empty() {
+                None
+            } else {
+                links::parse_link(&base, &url)
+            };
             match parsed {
                 Some(link) => {
                     let id = format!("{}|{:?}", link.project_path.to_lowercase(), link.target);
@@ -213,7 +244,11 @@ pub async fn issue_code_refs(ctx: &AppContext, key: &str, texts: &[IssueText]) -
                         }
                     } else if seen_links.len() < MAX_LINKS {
                         seen_links.insert(id, pending.len());
-                        pending.push(Pending::Link { link, url, sources: vec![source.clone()] });
+                        pending.push(Pending::Link {
+                            link,
+                            url,
+                            sources: vec![source.clone()],
+                        });
                     }
                 }
                 None if links::looks_like_gitlab(&url) => {
@@ -236,18 +271,26 @@ pub async fn issue_code_refs(ctx: &AppContext, key: &str, texts: &[IssueText]) -
         return Ok(externals);
     };
 
-    let mrs: Vec<MergeRequest> = gitlab.search_merge_requests(key, MAX_SEARCH_MRS).await.unwrap_or_default();
-    for mr in mrs
-        .into_iter()
-        .filter(|m| links::mentions_key(&format!("{} {} {}", m.title, m.source_branch, m.description), key))
-    {
+    let mrs: Vec<MergeRequest> = gitlab
+        .search_merge_requests(key, MAX_SEARCH_MRS)
+        .await
+        .unwrap_or_default();
+    for mr in mrs.into_iter().filter(|m| {
+        links::mentions_key(
+            &format!("{} {} {}", m.title, m.source_branch, m.description),
+            key,
+        )
+    }) {
         let source = RefSource {
             kind: "mrSearch".into(),
             author: Some(mr.author.name.clone()),
             at: Some(mr.created_at.clone()),
             comment_id: None,
         };
-        pending.push(Pending::Mr { mr: Box::new(mr), sources: vec![source] });
+        pending.push(Pending::Mr {
+            mr: Box::new(mr),
+            sources: vec![source],
+        });
     }
 
     let mut projects = Projects::default();
@@ -274,7 +317,10 @@ pub async fn issue_code_refs(ctx: &AppContext, key: &str, texts: &[IssueText]) -
     for project in search_projects {
         let (gitlab, k) = (gitlab.clone(), key.to_string());
         set.spawn(async move {
-            let commits = gitlab.search_commits(project.id, &k, 20).await.unwrap_or_default();
+            let commits = gitlab
+                .search_commits(project.id, &k, 20)
+                .await
+                .unwrap_or_default();
             (project, commits)
         });
     }
@@ -303,7 +349,9 @@ pub async fn issue_code_refs(ctx: &AppContext, key: &str, texts: &[IssueText]) -
         let (gitlab, sem, base, k) = (gitlab.clone(), sem.clone(), base.clone(), key.to_string());
         let project = match &item {
             Pending::Link { link, .. } => projects.get(&link.project_path).cloned(),
-            Pending::Mr { mr, .. } => mr_project_path(&base, mr).and_then(|p| projects.get(&p).cloned()),
+            Pending::Mr { mr, .. } => {
+                mr_project_path(&base, mr).and_then(|p| projects.get(&p).cloned())
+            }
             Pending::Commit { project, .. } => Some((**project).clone()),
         };
         set.spawn(async move {
@@ -355,10 +403,18 @@ fn same_commit(a: Option<&str>, b: Option<&str>) -> bool {
 
 const UNAVAILABLE_PROJECT: &str = "无法访问这个项目（没有权限或已删除）";
 
-async fn resolve(gitlab: &GitlabClient, item: Pending, project: Option<Project>, key: &str) -> CodeRef {
+async fn resolve(
+    gitlab: &GitlabClient,
+    item: Pending,
+    project: Option<Project>,
+    key: &str,
+) -> CodeRef {
     match item {
         Pending::Mr { mr, sources } => {
-            let path = project.as_ref().map(|p| p.path_with_namespace.clone()).unwrap_or_default();
+            let path = project
+                .as_ref()
+                .map(|p| p.path_with_namespace.clone())
+                .unwrap_or_default();
             let mut r = CodeRef::new("mr", mr.web_url.clone(), path, sources);
             if let Some(p) = &project {
                 r = r.with_project(p);
@@ -372,7 +428,11 @@ async fn resolve(gitlab: &GitlabClient, item: Pending, project: Option<Project>,
             fill_mr(&mut r, &detail);
             r
         }
-        Pending::Commit { project, commit, sources } => {
+        Pending::Commit {
+            project,
+            commit,
+            sources,
+        } => {
             let url = commit
                 .web_url
                 .clone()
@@ -413,7 +473,9 @@ async fn resolve(gitlab: &GitlabClient, item: Pending, project: Option<Project>,
                         Err(_) => r.state = Some("missing".into()),
                     }
                 }
-                LinkTarget::Branch { rest } => resolve_branch(gitlab, &mut r, &project, &rest, key).await,
+                LinkTarget::Branch { rest } => {
+                    resolve_branch(gitlab, &mut r, &project, &rest, key).await
+                }
             }
             r
         }
@@ -426,7 +488,11 @@ fn fill_mr(r: &mut CodeRef, mr: &MergeRequest) {
     r.state = Some(mr.state.clone());
     r.pipeline = mr.head_pipeline.as_ref().map(|p| p.status.clone());
     r.author = Some(mr.author.name.clone());
-    r.at = Some(mr.merged_at.clone().unwrap_or_else(|| mr.updated_at.clone()));
+    r.at = Some(
+        mr.merged_at
+            .clone()
+            .unwrap_or_else(|| mr.updated_at.clone()),
+    );
     r.branch = Some(mr.source_branch.clone());
     r.url = mr.web_url.clone();
 }
@@ -438,7 +504,13 @@ fn fill_commit(r: &mut CodeRef, commit: &Commit) {
     r.at = Some(commit.authored_date.clone());
 }
 
-async fn resolve_branch(gitlab: &GitlabClient, r: &mut CodeRef, project: &Project, rest: &str, key: &str) {
+async fn resolve_branch(
+    gitlab: &GitlabClient,
+    r: &mut CodeRef,
+    project: &Project,
+    rest: &str,
+    key: &str,
+) {
     let mut found = None;
     for name in links::branch_candidates(rest, BRANCH_CANDIDATES) {
         if let Ok(Some(branch)) = gitlab.branch(project.id, &name).await {
@@ -478,9 +550,21 @@ async fn resolve_branch(gitlab: &GitlabClient, r: &mut CodeRef, project: &Projec
         .commits_between(project.id, &branch.name, &since, &until, WINDOW_COMMITS)
         .await
         .unwrap_or_default();
-    commits.retain(|c| !c.title.starts_with("Merge branch ") && !c.title.starts_with("Merge remote-tracking branch "));
-    let authors: Vec<&str> = r.sources.iter().filter_map(|s| s.author.as_deref()).collect();
-    commits.sort_by_key(|c| (!links::mentions_key(&c.message, key), !authors.contains(&c.author_name.as_str())));
+    commits.retain(|c| {
+        !c.title.starts_with("Merge branch ")
+            && !c.title.starts_with("Merge remote-tracking branch ")
+    });
+    let authors: Vec<&str> = r
+        .sources
+        .iter()
+        .filter_map(|s| s.author.as_deref())
+        .collect();
+    commits.sort_by_key(|c| {
+        (
+            !links::mentions_key(&c.message, key),
+            !authors.contains(&c.author_name.as_str()),
+        )
+    });
     r.commits = commits;
 }
 
@@ -502,20 +586,29 @@ pub struct RelatedIssue {
     pub via: String,
 }
 
-pub async fn code_related_issues(ctx: &AppContext, target: CodeTarget) -> Result<Vec<RelatedIssue>> {
+pub async fn code_related_issues(
+    ctx: &AppContext,
+    target: CodeTarget,
+) -> Result<Vec<RelatedIssue>> {
     let mut out: Vec<RelatedIssue> = Vec::new();
     let keys = links::issue_keys(&target.text);
 
     if !keys.is_empty() {
         let lookup = keys.clone();
-        let hits = ctx.run_issue_index(move |i| i.by_keys(&lookup)).await.unwrap_or_default();
+        let hits = ctx
+            .run_issue_index(move |i| i.by_keys(&lookup))
+            .await
+            .unwrap_or_default();
         let missing: Vec<String> = keys
             .iter()
             .filter(|k| !hits.iter().any(|h| &h.issue.key == *k))
             .take(MAX_KEY_LOOKUPS)
             .cloned()
             .collect();
-        out.extend(hits.into_iter().map(|hit| RelatedIssue { hit, via: "key".into() }));
+        out.extend(hits.into_iter().map(|hit| RelatedIssue {
+            hit,
+            via: "key".into(),
+        }));
         if !missing.is_empty()
             && let Ok(jira) = ctx.jira()
         {
@@ -534,7 +627,11 @@ pub async fn code_related_issues(ctx: &AppContext, target: CodeTarget) -> Result
                 }
             }
         }
-        out.sort_by_key(|r| keys.iter().position(|k| *k == r.hit.issue.key).unwrap_or(usize::MAX));
+        out.sort_by_key(|r| {
+            keys.iter()
+                .position(|k| *k == r.hit.issue.key)
+                .unwrap_or(usize::MAX)
+        });
     }
 
     if let Ok(gitlab) = ctx.gitlab() {
@@ -547,7 +644,10 @@ pub async fn code_related_issues(ctx: &AppContext, target: CodeTarget) -> Result
             ],
             (_, Some(sha), _) if sha.len() >= 7 => {
                 let short = sha[..7].to_lowercase();
-                vec![format!("{path}/-/commit/{short}"), format!("{path}/commit/{short}")]
+                vec![
+                    format!("{path}/-/commit/{short}"),
+                    format!("{path}/commit/{short}"),
+                ]
             }
             (Some(branch), _, _) => {
                 let b = branch.to_lowercase();
@@ -562,7 +662,11 @@ pub async fn code_related_issues(ctx: &AppContext, target: CodeTarget) -> Result
         };
         if !needles.is_empty() {
             let accept = {
-                let (branch, sha, iid) = (target.branch.clone(), target.sha.clone().map(|s| s.to_lowercase()), target.iid);
+                let (branch, sha, iid) = (
+                    target.branch.clone(),
+                    target.sha.clone().map(|s| s.to_lowercase()),
+                    target.iid,
+                );
                 move |text: &str| {
                     links::extract_urls(text)
                         .iter()
@@ -571,9 +675,12 @@ pub async fn code_related_issues(ctx: &AppContext, target: CodeTarget) -> Result
                             l.project_path.to_lowercase() == path
                                 && match (&l.target, iid, &sha, &branch) {
                                     (LinkTarget::MergeRequest { iid: a }, Some(b), _, _) => *a == b,
-                                    (LinkTarget::Commit { sha: a }, None, Some(b), _) => same_commit(Some(a), Some(b)),
+                                    (LinkTarget::Commit { sha: a }, None, Some(b), _) => {
+                                        same_commit(Some(a), Some(b))
+                                    }
                                     (LinkTarget::Branch { rest }, None, None, Some(b)) => {
-                                        links::branch_candidates(rest, BRANCH_CANDIDATES).contains(b)
+                                        links::branch_candidates(rest, BRANCH_CANDIDATES)
+                                            .contains(b)
                                     }
                                     _ => false,
                                 }
@@ -586,7 +693,10 @@ pub async fn code_related_issues(ctx: &AppContext, target: CodeTarget) -> Result
                 .unwrap_or_default();
             for hit in hits {
                 if !out.iter().any(|r| r.hit.issue.key == hit.issue.key) {
-                    out.push(RelatedIssue { hit, via: "link".into() });
+                    out.push(RelatedIssue {
+                        hit,
+                        via: "link".into(),
+                    });
                 }
             }
         }

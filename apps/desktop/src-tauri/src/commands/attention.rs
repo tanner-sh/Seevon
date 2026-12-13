@@ -24,7 +24,11 @@ pub async fn alert_loop(app: AppHandle) {
         interval.tick().await;
         let state = app.state::<AppState>();
         let now = chrono::Utc::now().timestamp_millis();
-        let alerts = state.ctx.run_ws(move |ws| ws.take_due_alerts(now)).await.unwrap_or_default();
+        let alerts = state
+            .ctx
+            .run_ws(move |ws| ws.take_due_alerts(now))
+            .await
+            .unwrap_or_default();
         if alerts.is_empty() {
             continue;
         }

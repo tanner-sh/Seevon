@@ -1,5 +1,6 @@
+import { createEventReader } from "../../lib/paging";
 import { Time } from "../../components/Time";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
@@ -137,13 +138,16 @@ interface UsageTelemetry {
   costUnknown: boolean;
 }
 
-function foldTimeline(events: TaskEventEnvelope[]): { items: TimelineEntry[]; usage: UsageTelemetry | null } {
-  const items: TimelineEntry[] = [];
-  let hasUsage = false;
-  let totalInputTokens = 0;
-  let totalOutputTokens = 0;
-  let totalCostUsdMicros = 0;
-  let sawCostUnknown = false;
+type Timeline = { items: TimelineEntry[]; usage: UsageTelemetry | null };
+
+function foldTimeline(events: TaskEventEnvelope[], previous?: Timeline): Timeline {
+  const items = previous?.items.slice() ?? [];
+  const prior = previous?.usage;
+  let hasUsage = !!prior;
+  let totalInputTokens = prior?.inputTokens ?? 0;
+  let totalOutputTokens = prior?.outputTokens ?? 0;
+  let totalCostUsdMicros = prior?.costUsdMicros ?? 0;
+  let sawCostUnknown = prior?.costUnknown ?? false;
 
   for (const env of events) {
     const p = env.payload ?? {};
@@ -177,8 +181,7 @@ function foldTimeline(events: TaskEventEnvelope[]): { items: TimelineEntry[]; us
         if (!delta) break;
         const last = items[items.length - 1];
         if (last && last.kind === "agent" && (last.itemId === itemId || last.streamKind === streamKind)) {
-          last.text += delta;
-          last.at = env.timestamp;
+          items[items.length - 1] = { ...last, text: last.text + delta, at: env.timestamp };
         } else {
           items.push({
             kind: "agent",
@@ -366,7 +369,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const gitlabReady = isReady("gitlab");
 
   const [workbench, setWorkbench] = useState<TaskWorkbenchView | null>(null);
-  const [events, setEvents] = useState<TaskEventEnvelope[]>([]);
+  const [{ items: timelineItems, usage }, setTimeline] = useState<Timeline>(() => foldTimeline([]));
+  const [historyLimit, setHistoryLimit] = useState(150);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
@@ -408,8 +412,10 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   // GitLab MR 交付弹窗
   const [mrModalOpen, setMrModalOpen] = useState(false);
 
-  const cursorRef = useRef(0);
-  const catchupInFlight = useRef(false);
+  const mutated = useRef(onTaskMutated);
+  mutated.current = onTaskMutated;
+  const viewRequest = useRef(0);
+  const diffRequest = useRef(0);
   const refreshTimer = useRef<number | null>(null);
   const streamPaneRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -423,26 +429,30 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   }, [inspectorOpen]);
 
   const loadWorkbench = useCallback(async () => {
+    const request = ++viewRequest.current;
     try {
       const view = await api.taskWorkbench(taskId);
+      if (request !== viewRequest.current) return;
       setWorkbench(view);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (request === viewRequest.current) setError(errorMessage(e));
     }
   }, [taskId]);
 
   const loadDiff = useCallback(
     async (scope: DiffScopeKind = diffScope, turnSeq: number | null = diffTurnSeq) => {
+      const request = ++diffRequest.current;
       setDiffLoading(true);
       setDiffError(null);
       try {
         const view = await api.taskDiff(taskId, scope, scope === "turn" ? turnSeq : null);
+        if (request !== diffRequest.current) return;
         setDiffView(view);
       } catch (e) {
-        setDiffError(errorMessage(e));
+        if (request === diffRequest.current) setDiffError(errorMessage(e));
       } finally {
-        setDiffLoading(false);
+        if (request === diffRequest.current) setDiffLoading(false);
       }
     },
     [taskId, diffScope, diffTurnSeq],
@@ -451,112 +461,78 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   // 切换任务时重置游标并拉取初始聚合视图 + 事件流
   useEffect(() => {
     let active = true;
-    cursorRef.current = 0;
+    setHistoryLimit(150);
     stickToBottomRef.current = true;
     setLoading(true);
     setWorkbench(null);
-    setEvents([]);
+    setTimeline(foldTimeline([]));
     setDiffView(null);
     setPendingAnnotations([]);
     setAnnotatingLine(null);
     setAnswers({});
 
-    Promise.all([api.taskWorkbench(taskId), api.taskEvents(taskId, 0, 500)])
-      .then(([wb, evs]) => {
-        if (!active) return;
-        setWorkbench(wb);
-        setEvents(evs);
-        cursorRef.current = evs.reduce((max, item) => Math.max(max, item.seq), 0);
-        setError(null);
-      })
-      .catch((e) => {
-        if (active) setError(errorMessage(e));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+    void loadWorkbench().finally(() => { if (active) setLoading(false); });
 
-    return () => {
-      active = false;
+    const reader = createEventReader(
+      (after, size) => api.taskEvents(taskId, after, size),
+      (page) => setTimeline(prev => foldTimeline(page, prev)),
+    );
+    let frame = 0;
+    const refresh = () => {
+      frame = 0;
+      void reader.refresh().catch((e) => { if (active) setError(errorMessage(e)); });
     };
-  }, [taskId]);
-
-  // 订阅实时 NDJSON/IPC 流式事件（含断线游标补拉）
-  useEffect(() => {
-    let active = true;
+    const scheduleEvents = () => {
+      if (!frame) frame = requestAnimationFrame(refresh);
+    };
     const scheduleRefresh = () => {
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       refreshTimer.current = window.setTimeout(() => {
         refreshTimer.current = null;
         if (!active) return;
         void loadWorkbench();
-        onTaskMutated();
+        mutated.current();
       }, 120);
     };
 
-    const catchUpEvents = async () => {
-      if (catchupInFlight.current) return;
-      catchupInFlight.current = true;
-      try {
-        const missed = await api.taskEvents(taskId, cursorRef.current, 500);
-        if (!active || missed.length === 0) return;
-        setEvents((prev) => {
-          const seen = new Set(prev.map((x) => x.seq));
-          const merged = [...prev];
-          for (const item of missed) {
-            if (!seen.has(item.seq)) merged.push(item);
-          }
-          merged.sort((a, b) => a.seq - b.seq);
-          return merged;
-        });
-        cursorRef.current = missed.reduce((max, item) => Math.max(max, item.seq), cursorRef.current);
-      } catch {
-        // 静默容错，下次事件或重连时继续补拉
-      } finally {
-        catchupInFlight.current = false;
-      }
-    };
-
     const unsubStream = api.subscribe<TaskEventEnvelope>(TASK_STREAM_EVENT, (env) => {
-      if (!active || !env || env.taskId !== taskId) return;
-      if (env.seq <= cursorRef.current) return;
-
-      if (cursorRef.current > 0 && env.seq > cursorRef.current + 1) {
-        void catchUpEvents();
-      } else {
-        cursorRef.current = env.seq;
-        setEvents((prev) => (prev.some((x) => x.seq === env.seq) ? prev : [...prev, env]));
-      }
-
-      if (STRUCTURAL_EVENTS.has(env.type)) {
-        scheduleRefresh();
-      }
+      if (!active || env?.taskId !== taskId) return;
+      scheduleEvents();
+      if (STRUCTURAL_EVENTS.has(env.type)) scheduleRefresh();
     });
-
-    const unsubTasks = api.subscribe(TASKS_EVENT, () => {
-      if (!active) return;
-      void catchUpEvents();
+    const unsubTasks = api.subscribe<string>(TASKS_EVENT, (changed) => {
+      if (!active || (changed && changed !== taskId)) return;
+      scheduleEvents();
       scheduleRefresh();
     });
-
+    refresh();
+    window.addEventListener("focus", scheduleEvents);
+    const retry = window.setInterval(() => {
+      if (!document.hidden) scheduleEvents();
+    }, 15000);
     return () => {
       active = false;
+      viewRequest.current++;
+      diffRequest.current++;
+      reader.close();
+      window.clearInterval(retry);
+      window.removeEventListener("focus", scheduleEvents);
+      if (frame) cancelAnimationFrame(frame);
       if (refreshTimer.current) window.clearTimeout(refreshTimer.current);
       unsubStream();
       unsubTasks();
     };
-  }, [taskId, loadWorkbench, onTaskMutated]);
+  }, [taskId, loadWorkbench]);
 
   // 打开 Diff 标签页或检查点/状态变化时自动刷新 Diff
   const checkpointCount = workbench?.checkpoints.length ?? 0;
   const candidateHash = workbench?.aggregate.candidateHash ?? workbench?.latestRun?.candidateHash ?? null;
+  const diffWorkspace = workbench?.latestRun?.worktreePath || workbench?.task.spec.execution.workspacePath;
+  const revision = workbench?.task.revision;
   useEffect(() => {
-    if (!inspectorOpen || inspectorTab !== "diff" || !workbench) return;
-    if (!workbench.latestRun?.worktreePath && !workbench.task.spec.execution.workspacePath) return;
+    if (!inspectorOpen || inspectorTab !== "diff" || !diffWorkspace) return;
     void loadDiff(diffScope, diffTurnSeq);
-  }, [inspectorOpen, inspectorTab, diffScope, diffTurnSeq, checkpointCount, candidateHash, workbench, loadDiff]);
-
-  const { items: timelineItems, usage } = useMemo(() => foldTimeline(events), [events]);
+  }, [inspectorOpen, inspectorTab, diffScope, diffTurnSeq, checkpointCount, candidateHash, revision, diffWorkspace, loadDiff]);
 
   // 贴底时跟随流式输出自动滚动
   useEffect(() => {
@@ -964,7 +940,15 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               )}
             </div>
 
-            {timelineItems.map((item) => {
+            {timelineItems.length > historyLimit && (
+              <button className="btn subtle small-btn" onClick={() => {
+                const pane = streamPaneRef.current;
+                const height = pane?.scrollHeight ?? 0;
+                setHistoryLimit(limit => limit + 150);
+                requestAnimationFrame(() => { if (pane) pane.scrollTop += pane.scrollHeight - height; });
+              }}>加载更早记录（还有 {timelineItems.length - historyLimit} 条）</button>
+            )}
+            {timelineItems.slice(-historyLimit).map((item) => {
               switch (item.kind) {
                 case "turn":
                   return (

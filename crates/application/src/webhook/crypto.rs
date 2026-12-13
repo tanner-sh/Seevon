@@ -68,7 +68,11 @@ pub fn feishu_sign(secret: &str, timestamp_sec: i64) -> String {
 }
 
 /// 钉钉群自定义机器人官方签名：在目标 URL 上追加 `timestamp`（毫秒）与 `sign` 查询参数。
-pub fn dingtalk_signed_url(base_url: &reqwest::Url, secret: &str, timestamp_ms: i64) -> reqwest::Url {
+pub fn dingtalk_signed_url(
+    base_url: &reqwest::Url,
+    secret: &str,
+    timestamp_ms: i64,
+) -> reqwest::Url {
     let string_to_sign = format!("{timestamp_ms}\n{secret}");
     let mac = hmac_sha256(secret.as_bytes(), string_to_sign.as_bytes());
     let sign_b64 = base64::engine::general_purpose::STANDARD.encode(mac);
@@ -124,7 +128,8 @@ mod tests {
         assert!(!fs.is_empty());
         assert_eq!(fs, feishu_sign("demo", 1599360473));
 
-        let url = reqwest::Url::parse("https://oapi.dingtalk.com/robot/send?access_token=abc").unwrap();
+        let url =
+            reqwest::Url::parse("https://oapi.dingtalk.com/robot/send?access_token=abc").unwrap();
         let signed = dingtalk_signed_url(&url, "SECdemo", 1700000000123);
         let q = signed.query().unwrap_or_default();
         assert!(q.contains("access_token=abc"));

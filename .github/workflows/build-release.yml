@@ -199,6 +199,8 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: |
           npm run typecheck
+          npm run test:ui
+          export NO_PROXY=localhost,127.0.0.1,::1
           cargo test --workspace --locked
           cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features --locked
 

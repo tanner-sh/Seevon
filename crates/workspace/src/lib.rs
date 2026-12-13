@@ -5,9 +5,9 @@
 mod model;
 pub mod sync;
 pub mod tasks;
-pub mod webhooks;
 #[cfg(test)]
 mod tests;
+pub mod webhooks;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ pub use webhooks::{
     WebhookPayloadFormat,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS todos (
 CREATE INDEX IF NOT EXISTS idx_todos_active ON todos(deleted, done, due);
 
 CREATE TABLE IF NOT EXISTS docs (
+    excerpt TEXT NOT NULL DEFAULT '',
+    attachment_count INTEGER NOT NULL DEFAULT 0,
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
@@ -90,6 +92,12 @@ CREATE TABLE IF NOT EXISTS docs (
     deleted INTEGER NOT NULL DEFAULT 0,
     dirty INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS search_keys (
+    id INTEGER PRIMARY KEY, item_type TEXT NOT NULL, item_id TEXT NOT NULL, UNIQUE(item_type,item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_order ON docs(kind, deleted, pinned DESC, sort, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_doc_sibling_sort ON docs(kind,parent_id,sort) WHERE deleted=0;
+CREATE INDEX IF NOT EXISTS idx_todo_sort ON todos(deleted, sort);
 CREATE INDEX IF NOT EXISTS idx_docs_kind ON docs(kind, deleted);
 CREATE INDEX IF NOT EXISTS idx_docs_parent ON docs(parent_id, deleted);
 
@@ -100,6 +108,11 @@ CREATE TABLE IF NOT EXISTS assets (
     created_at INTEGER NOT NULL,
     dirty INTEGER NOT NULL DEFAULT 1
 );
+
+CREATE INDEX IF NOT EXISTS idx_dirty_todos ON todos(id) WHERE dirty=1;
+CREATE INDEX IF NOT EXISTS idx_dirty_docs ON docs(id) WHERE dirty=1 AND kind!='daily';
+CREATE INDEX IF NOT EXISTS idx_dirty_assets ON assets(id) WHERE dirty=1 AND data IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_doc_edges ON docs(id,parent_id) WHERE parent_id IS NOT NULL AND kind!='daily';
 
 CREATE TABLE IF NOT EXISTS object_links (
     source_type TEXT NOT NULL,
@@ -335,6 +348,8 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     updated_at INTEGER NOT NULL,
     UNIQUE(endpoint_id, dedup_key)
 );
+CREATE INDEX IF NOT EXISTS idx_webhook_open_queue ON webhook_deliveries(endpoint_id)
+    WHERE status IN ('pending', 'retrying');
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due
     ON webhook_deliveries(status, next_retry_at);
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_endpoint
@@ -431,15 +446,41 @@ impl Workspace {
 
     pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0))
-            .optional()
-            .db()
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {
+            r.get(0)
+        })
+        .optional()
+        .db()
+    }
+
+    /// 外部动作只允许一次认领。未确认的结果需先核对，不能自动重复提交。
+    pub fn claim_action(&self, key: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .execute(
+                "INSERT OR IGNORE INTO meta(key,value) VALUES(?1,'pending')",
+                [key],
+            )
+            .db()?
+            == 1)
+    }
+
+    pub fn release_pending_action(&self, key: &str) -> Result<()> {
+        self.conn
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM meta WHERE key=?1 AND value='pending'", [key])
+            .db()?;
+        Ok(())
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)", params![key, value])
-            .db()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )
+        .db()?;
         Ok(())
     }
 
@@ -448,7 +489,9 @@ impl Workspace {
         if let Some(ref active) = self.path
             && paths_refer_to_same_file(active, dest)
         {
-            return Err(Error::Other("备份目标路径不能与当前活跃工作空间数据库相同".into()));
+            return Err(Error::Other(
+                "备份目标路径不能与当前活跃工作空间数据库相同".into(),
+            ));
         }
         let conn = self.conn.lock().unwrap();
         backup_conn_to_path(&conn, dest)
@@ -456,13 +499,16 @@ impl Workspace {
 
     /// 从备份文件 `src` 恢复到当前活跃连接，并在恢复前自动备份当前库及自动执行平滑版本迁移。
     pub fn restore_from(&self, src: &Path) -> Result<WorkspaceBackupInfo> {
+        let _guard = self.sync_guard()?;
         if !src.exists() || !src.is_file() {
             return Err(Error::Other(format!("备份文件不存在：{}", src.display())));
         }
         if let Some(ref active) = self.path
             && paths_refer_to_same_file(active, src)
         {
-            return Err(Error::Other("不能使用当前活跃的工作空间数据库文件直接恢复自身".into()));
+            return Err(Error::Other(
+                "不能使用当前活跃的工作空间数据库文件直接恢复自身".into(),
+            ));
         }
 
         let src_conn = Connection::open_with_flags(
@@ -496,7 +542,9 @@ impl Workspace {
         dst_conn.execute_batch("PRAGMA foreign_keys = OFF;").db()?;
         {
             let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn).db()?;
-            backup.run_to_completion(256, Duration::from_millis(5), None).db()?;
+            backup
+                .run_to_completion(256, Duration::from_millis(5), None)
+                .db()?;
         }
         drop(src_conn);
 
@@ -546,9 +594,14 @@ impl Workspace {
     pub fn todos(&self) -> Result<Vec<Todo>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare(&format!("SELECT {TODO_COLUMNS} FROM todos WHERE deleted = 0 ORDER BY done, sort, created_at"))
+            .prepare(&format!(
+                "SELECT {TODO_COLUMNS} FROM todos WHERE deleted = 0 ORDER BY done, sort, created_at"
+            ))
             .db()?;
-        stmt.query_map([], todo_from_row).db()?.collect::<rusqlite::Result<Vec<_>>>().db()
+        stmt.query_map([], todo_from_row)
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()
     }
 
     pub fn overdue_todos(&self, today: &str) -> Result<Vec<Todo>> {
@@ -584,7 +637,9 @@ impl Workspace {
 
     pub fn save_todo(&self, input: TodoInput) -> Result<Todo> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().db()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let existing = match &input.id {
             Some(id) => load_todo(&tx, id)?,
             None => None,
@@ -618,7 +673,11 @@ impl Workspace {
             },
             None => {
                 let sort = tx
-                    .query_row("SELECT COALESCE(MIN(sort), 0) - 1 FROM todos WHERE deleted = 0", [], |r| r.get(0))
+                    .query_row(
+                        "SELECT COALESCE(MIN(sort), 0) - 1 FROM todos WHERE deleted = 0",
+                        [],
+                        |r| r.get(0),
+                    )
                     .db()?;
                 Todo {
                     id: input.id.unwrap_or_else(new_id),
@@ -657,7 +716,9 @@ impl Workspace {
     /// 对已有待办执行字段级局部修改，未传入的业务字段严格保持原值。
     pub fn patch_todo(&self, id: &str, patch: TodoPatch) -> Result<Todo> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().db()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let old = load_todo(&tx, id)?
             .filter(|t| !t.deleted)
             .ok_or_else(|| Error::Other(format!("待办不存在：{id}")))?;
@@ -718,10 +779,19 @@ impl Workspace {
     /// 在调用方已开启的 SQLite 事务内原子写入待办：
     /// 重复待办从未完成变为完成时生成下一次并记录 `next_id`；
     /// 取消完成时若生成的下一条仍未完成则自动撤回并恢复重复规则（移植自 Swift 版 `d9f1b07`）。
-    fn finish(&self, tx: &rusqlite::Transaction<'_>, mut todo: Todo, was_done: bool) -> Result<Todo> {
+    fn finish(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        mut todo: Todo,
+        was_done: bool,
+    ) -> Result<Todo> {
         if todo.done && !was_done && !todo.deleted {
             if let Some(repeat) = todo.repeat.clone()
-                && let Some(next_due) = next_occurrence(todo.due.as_deref(), &repeat, chrono::Local::now().date_naive())
+                && let Some(next_due) = next_occurrence(
+                    todo.due.as_deref(),
+                    &repeat,
+                    chrono::Local::now().date_naive(),
+                )
             {
                 let now = Self::stamp(Some(todo.updated_at));
                 let shift = todo
@@ -737,7 +807,14 @@ impl Workspace {
                     auto_done: false,
                     due: Some(next_due.format("%Y-%m-%d").to_string()),
                     remind_at: todo.remind_at.map(|at| at + shift * 86_400_000),
-                    checklist: todo.checklist.iter().map(|c| ChecklistItem { done: false, ..c.clone() }).collect(),
+                    checklist: todo
+                        .checklist
+                        .iter()
+                        .map(|c| ChecklistItem {
+                            done: false,
+                            ..c.clone()
+                        })
+                        .collect(),
                     source: None,
                     source_title: None,
                     source_due: None,
@@ -751,21 +828,21 @@ impl Workspace {
                 todo.next_id = Some(next_id);
                 todo.repeat = None;
             }
-        } else if !todo.done && was_done {
-            if let Some(spawned_id) = todo.next_id.take()
-                && let Some(spawned) = load_todo(tx, &spawned_id)?
-                && !spawned.done
-                && !spawned.deleted
-            {
-                todo.repeat = spawned.repeat.clone();
-                let retracted = Todo {
-                    deleted: true,
-                    updated_at: Self::stamp(Some(spawned.updated_at)),
-                    updated_by: self.device.clone(),
-                    ..spawned
-                };
-                write_todo(tx, &retracted, true)?;
-            }
+        } else if !todo.done
+            && was_done
+            && let Some(spawned_id) = todo.next_id.take()
+            && let Some(spawned) = load_todo(tx, &spawned_id)?
+            && !spawned.done
+            && !spawned.deleted
+        {
+            todo.repeat = spawned.repeat.clone();
+            let retracted = Todo {
+                deleted: true,
+                updated_at: Self::stamp(Some(spawned.updated_at)),
+                updated_by: self.device.clone(),
+                ..spawned
+            };
+            write_todo(tx, &retracted, true)?;
         }
         write_todo(tx, &todo, true)?;
         Ok(todo)
@@ -773,7 +850,9 @@ impl Workspace {
 
     pub fn set_todo_done(&self, id: &str, done: bool) -> Result<Todo> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction().db()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let old = load_todo(&tx, id)?.ok_or_else(|| Error::Other("待办不存在".into()))?;
         let updated_at = Self::stamp(Some(old.updated_at));
         let was_done = old.done;
@@ -791,7 +870,10 @@ impl Workspace {
     }
 
     pub fn move_todo(&self, id: &str, sort: f64) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let old = load_todo(&conn, id)?.ok_or_else(|| Error::Other("待办不存在".into()))?;
         let todo = Todo {
             sort,
@@ -799,11 +881,16 @@ impl Workspace {
             updated_by: self.device.clone(),
             ..old
         };
-        write_todo(&conn, &todo, true)
+        write_todo(&conn, &todo, true)?;
+        conn.commit().db()?;
+        Ok(())
     }
 
     pub fn delete_todo(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         if let Some(old) = load_todo(&conn, id)? {
             let todo = Todo {
                 deleted: true,
@@ -813,11 +900,15 @@ impl Workspace {
             };
             write_todo(&conn, &todo, true)?;
         }
+        conn.commit().db()?;
         Ok(())
     }
 
     pub fn restore_todo(&self, id: &str) -> Result<Todo> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let old = load_todo(&conn, id)?.ok_or_else(|| Error::Other("待办不存在".into()))?;
         let todo = Todo {
             deleted: false,
@@ -826,6 +917,7 @@ impl Workspace {
             ..old
         };
         write_todo(&conn, &todo, true)?;
+        conn.commit().db()?;
         Ok(todo)
     }
 
@@ -852,7 +944,11 @@ impl Workspace {
                 ref_system: "wiki".into(),
                 ref_key: t.page_id.clone(),
                 ref_title: t.page_title.clone(),
-                title: if t.text.trim().is_empty() { t.page_title.clone() } else { t.text.clone() },
+                title: if t.text.trim().is_empty() {
+                    t.page_title.clone()
+                } else {
+                    t.text.clone()
+                },
                 due: t.due.clone(),
             })
             .collect::<Vec<_>>();
@@ -860,15 +956,21 @@ impl Workspace {
     }
 
     fn sync_source_todos(&self, source: &str, items: &[SourceTodo]) -> Result<JiraTodoSync> {
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
         let mut report = JiraTodoSync::default();
-        let tx = conn.unchecked_transaction().db()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         for item in items {
             match load_todo(&tx, &item.id)? {
                 None => {
                     let now = now_ms();
                     let sort: f64 = tx
-                        .query_row("SELECT COALESCE(MIN(sort), 0) - 1 FROM todos WHERE deleted = 0", [], |r| r.get(0))
+                        .query_row(
+                            "SELECT COALESCE(MIN(sort), 0) - 1 FROM todos WHERE deleted = 0",
+                            [],
+                            |r| r.get(0),
+                        )
                         .db()?;
                     write_todo(
                         &tx,
@@ -909,12 +1011,20 @@ impl Workspace {
                     // 仅当用户未手工改过标题 / 截止日期时才跟随上游来源更新（移植自 Swift 版）
                     let prev_src_title = old.source_title.as_deref().or(old.ref_title.as_deref());
                     let follow_title = prev_src_title == Some(old.title.as_str());
-                    let title = if follow_title { item.title.clone() } else { old.title.clone() };
+                    let title = if follow_title {
+                        item.title.clone()
+                    } else {
+                        old.title.clone()
+                    };
 
                     let prev_src_due = old.source_due.as_deref();
                     let old_due_str = old.due.as_deref().unwrap_or("");
                     let follow_due = prev_src_due.is_some_and(|sd| sd == old_due_str);
-                    let due = if follow_due { item.due.clone() } else { old.due.clone() };
+                    let due = if follow_due {
+                        item.due.clone()
+                    } else {
+                        old.due.clone()
+                    };
 
                     let new_src_due = Some(item.due.clone().unwrap_or_default());
                     let changed = reopen
@@ -955,7 +1065,10 @@ impl Workspace {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .db()?
         };
-        for old in open.into_iter().filter(|t| !current.contains(t.id.as_str())) {
+        for old in open
+            .into_iter()
+            .filter(|t| !current.contains(t.id.as_str()))
+        {
             let updated_at = Self::stamp(Some(old.updated_at));
             let todo = Todo {
                 done: true,
@@ -983,24 +1096,45 @@ impl Workspace {
                 .prepare("SELECT id, title, remind_at FROM todos WHERE remind_at IS NOT NULL AND remind_at <= ?1 AND done = 0 AND deleted = 0")
                 .db()?;
             let rows = stmt
-                .query_map(params![now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+                .query_map(params![now], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
                 .db()?;
             for row in rows {
                 let (id, title, at) = row.db()?;
-                candidates.push((format!("todo:{id}"), at, DueAlert { item_type: "todo".into(), id, title }));
+                candidates.push((
+                    format!("todo:{id}"),
+                    at,
+                    DueAlert {
+                        item_type: "todo".into(),
+                        id,
+                        title,
+                    },
+                ));
             }
         }
         let mut alerts = Vec::new();
         for (key, at, alert) in candidates {
             let fired: Option<i64> = conn
-                .query_row("SELECT at FROM fired_alerts WHERE id = ?1", params![key], |r| r.get(0))
+                .query_row(
+                    "SELECT at FROM fired_alerts WHERE id = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
                 .optional()
                 .db()?;
             if fired == Some(at) {
                 continue;
             }
-            conn.execute("INSERT OR REPLACE INTO fired_alerts (id, at) VALUES (?1, ?2)", params![key, at])
-                .db()?;
+            conn.execute(
+                "INSERT OR REPLACE INTO fired_alerts (id, at) VALUES (?1, ?2)",
+                params![key, at],
+            )
+            .db()?;
             if now - at <= STALE_MS {
                 alerts.push(alert);
             }
@@ -1017,11 +1151,29 @@ impl Workspace {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT {DOC_COLUMNS} FROM docs WHERE kind = ?1 AND kind != 'daily' AND deleted = 0 ORDER BY pinned DESC, sort, updated_at DESC"
+                "SELECT {SUMMARY_COLUMNS} FROM docs WHERE kind = ?1 AND kind != 'daily' AND deleted = 0 ORDER BY pinned DESC, sort, updated_at DESC"
             ))
             .db()?;
-        let docs = stmt.query_map(params![kind], doc_from_row).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
-        Ok(docs.iter().map(summary).collect())
+        let docs = stmt
+            .query_map(params![kind], summary_from_row)
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        Ok(docs)
+    }
+
+    pub fn doc_summary(&self, id: &str) -> Result<DocSummary> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                &format!(
+                    "SELECT {SUMMARY_COLUMNS} FROM docs WHERE id=?1 AND deleted=0 AND kind!='daily'"
+                ),
+                [id],
+                summary_from_row,
+            )
+            .db()
     }
 
     pub fn deleted_docs(&self, kind: Option<&str>, since_ms: i64) -> Result<Vec<DocSummary>> {
@@ -1032,25 +1184,25 @@ impl Workspace {
             }
             let mut stmt = conn
                 .prepare(&format!(
-                    "SELECT {DOC_COLUMNS} FROM docs WHERE kind = ?1 AND kind != 'daily' AND deleted = 1 AND updated_at >= ?2 ORDER BY updated_at DESC"
+                    "SELECT {SUMMARY_COLUMNS} FROM docs WHERE kind = ?1 AND kind != 'daily' AND deleted = 1 AND updated_at >= ?2 ORDER BY updated_at DESC"
                 ))
                 .db()?;
-            stmt.query_map(params![k, since_ms], doc_from_row)
+            stmt.query_map(params![k, since_ms], summary_from_row)
                 .db()?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .db()?
         } else {
             let mut stmt = conn
                 .prepare(&format!(
-                    "SELECT {DOC_COLUMNS} FROM docs WHERE deleted = 1 AND kind NOT IN (?1, 'daily') AND updated_at >= ?2 ORDER BY updated_at DESC"
+                    "SELECT {SUMMARY_COLUMNS} FROM docs WHERE deleted = 1 AND kind NOT IN (?1, 'daily') AND updated_at >= ?2 ORDER BY updated_at DESC"
                 ))
                 .db()?;
-            stmt.query_map(params![TEMPLATE_KIND, since_ms], doc_from_row)
+            stmt.query_map(params![TEMPLATE_KIND, since_ms], summary_from_row)
                 .db()?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .db()?
         };
-        Ok(docs.iter().map(summary).collect())
+        Ok(docs)
     }
 
     pub fn full_docs(&self, kind: &str) -> Result<Vec<Doc>> {
@@ -1063,7 +1215,10 @@ impl Workspace {
                 "SELECT {DOC_COLUMNS} FROM docs WHERE kind = ?1 AND kind != 'daily' AND deleted = 0 ORDER BY sort, created_at"
             ))
             .db()?;
-        stmt.query_map(params![kind], doc_from_row).db()?.collect::<rusqlite::Result<Vec<_>>>().db()
+        stmt.query_map(params![kind], doc_from_row)
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()
     }
 
     pub fn doc(&self, id: &str) -> Result<Option<Doc>> {
@@ -1075,7 +1230,10 @@ impl Workspace {
         if input.kind.trim().eq_ignore_ascii_case("daily") {
             return Err(Error::Other("不支持日记类型（daily）文档".into()));
         }
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let existing = match &input.id {
             Some(id) => load_doc(&conn, id)?,
             None => None,
@@ -1149,12 +1307,16 @@ impl Workspace {
             }
         };
         write_doc(&conn, &doc, true)?;
+        conn.commit().db()?;
         Ok(doc)
     }
 
     /// 对已有文档执行字段级局部修改，未传入的业务字段严格保持原值，并拒绝修改已删除文档或制造父子环。
     pub fn patch_doc(&self, id: &str, patch: DocPatch) -> Result<Doc> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let old = load_doc(&conn, id)?
             .filter(|d| d.kind != "daily")
             .ok_or_else(|| Error::Other(format!("文档不存在：{id}")))?;
@@ -1180,6 +1342,7 @@ impl Workspace {
             ..old
         };
         write_doc(&conn, &doc, true)?;
+        conn.commit().db()?;
         Ok(doc)
     }
 
@@ -1192,7 +1355,10 @@ impl Workspace {
     }
 
     fn update_doc(&self, id: &str, change: impl FnOnce(&mut Doc)) -> Result<Doc> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let old = load_doc(&conn, id)?
             .filter(|d| d.kind != "daily")
             .ok_or_else(|| Error::Other("文档不存在".into()))?;
@@ -1204,11 +1370,15 @@ impl Workspace {
         };
         change(&mut doc);
         write_doc(&conn, &doc, true)?;
+        conn.commit().db()?;
         Ok(doc)
     }
 
     pub fn move_doc(&self, id: &str, parent_id: Option<&str>, sort: f64) -> Result<Doc> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         ensure_acyclic_parent(&conn, id, parent_id)?;
         let old = load_doc(&conn, id)?
             .filter(|d| d.kind != "daily")
@@ -1222,11 +1392,15 @@ impl Workspace {
             ..old
         };
         write_doc(&conn, &doc, true)?;
+        conn.commit().db()?;
         Ok(doc)
     }
 
     pub fn delete_doc(&self, id: &str) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let mut queue = vec![id.to_string()];
         let mut visited = HashSet::new();
         let mut count = 0;
@@ -1235,11 +1409,19 @@ impl Workspace {
                 continue;
             }
             let mut stmt = conn
-                .prepare("SELECT id FROM docs WHERE parent_id = ?1 AND kind != 'daily' AND deleted = 0")
+                .prepare(
+                    "SELECT id FROM docs WHERE parent_id = ?1 AND kind != 'daily' AND deleted = 0",
+                )
                 .db()?;
-            let children = stmt.query_map(params![current], |r| r.get::<_, String>(0)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+            let children = stmt
+                .query_map(params![current], |r| r.get::<_, String>(0))
+                .db()?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .db()?;
             queue.extend(children);
-            if let Some(old) = load_doc(&conn, &current)?.filter(|d| !d.deleted && d.kind != "daily") {
+            if let Some(old) =
+                load_doc(&conn, &current)?.filter(|d| !d.deleted && d.kind != "daily")
+            {
                 let doc = Doc {
                     deleted: true,
                     updated_at: Self::stamp(Some(old.updated_at)),
@@ -1251,12 +1433,16 @@ impl Workspace {
                 count += 1;
             }
         }
+        conn.commit().db()?;
         Ok(count)
     }
 
     /// 恢复软删除的文档及其子节点；若原父节点已删除或形成环则挂回根层级（移植自 Swift 版）。
     pub fn restore_doc(&self, id: &str) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let mut guard = self.conn.lock().unwrap();
+        let conn = guard
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
         let Some(root) = load_doc(&conn, id)?.filter(|d| d.kind != "daily") else {
             return Err(Error::Other("文档不存在".into()));
         };
@@ -1275,13 +1461,20 @@ impl Workspace {
                 continue;
             }
             let mut stmt = conn
-                .prepare("SELECT id FROM docs WHERE parent_id = ?1 AND kind != 'daily' AND deleted = 1")
+                .prepare(
+                    "SELECT id FROM docs WHERE parent_id = ?1 AND kind != 'daily' AND deleted = 1",
+                )
                 .db()?;
-            let children = stmt.query_map(params![current], |r| r.get::<_, String>(0)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+            let children = stmt
+                .query_map(params![current], |r| r.get::<_, String>(0))
+                .db()?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .db()?;
             for child in children {
                 queue.push((child, false));
             }
-            if let Some(old) = load_doc(&conn, &current)?.filter(|d| d.deleted && d.kind != "daily") {
+            if let Some(old) = load_doc(&conn, &current)?.filter(|d| d.deleted && d.kind != "daily")
+            {
                 let doc = Doc {
                     parent_id: if detach_parent { None } else { old.parent_id },
                     deleted: false,
@@ -1294,6 +1487,7 @@ impl Workspace {
                 count += 1;
             }
         }
+        conn.commit().db()?;
         Ok(count)
     }
 
@@ -1302,7 +1496,11 @@ impl Workspace {
         let mut stmt = conn
             .prepare("SELECT tags FROM docs WHERE deleted = 0 AND kind != 'daily' AND tags != '[]'")
             .db()?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
         let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
         for row in rows {
             for tag in serde_json::from_str::<Vec<String>>(&row).unwrap_or_default() {
@@ -1374,46 +1572,48 @@ impl Workspace {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock().unwrap();
-        let (sql, pattern) = if query.chars().count() >= 3 {
+        let (predicate, order, pattern) = if query.chars().take(3).count() == 3 {
             (
-                "SELECT item_type, item_id, title, body FROM search
-                  WHERE search MATCH ?1
-                    AND NOT (item_type = 'doc' AND EXISTS (SELECT 1 FROM docs d WHERE d.id = search.item_id AND (d.kind = 'daily' OR d.deleted = 1)))
-                  ORDER BY rank LIMIT ?2",
+                "search MATCH ?1",
+                "s.rank",
                 format!("\"{}\"", query.replace('"', "\"\"")),
             )
         } else {
             (
-                "SELECT item_type, item_id, title, body FROM search
-                  WHERE (title LIKE ?1 ESCAPE '\\' OR body LIKE ?1 ESCAPE '\\')
-                    AND NOT (item_type = 'doc' AND EXISTS (SELECT 1 FROM docs d WHERE d.id = search.item_id AND (d.kind = 'daily' OR d.deleted = 1)))
-                  LIMIT ?2",
-                format!("%{}%", query.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")),
+                "(s.title LIKE ?1 ESCAPE '\\' OR s.body LIKE ?1 ESCAPE '\\')",
+                "s.rowid",
+                format!(
+                    "%{}%",
+                    query
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_")
+                ),
             )
         };
-        let mut stmt = conn.prepare(sql).db()?;
-        let rows = stmt
+        // 让 FTS5 直接按 rank 返回结果。只对实际命中的行读取展示所需的两列。
+        let sql = format!("SELECT s.item_type,s.item_id,s.title,s.body,coalesce(d.kind,'todo'),coalesce(t.done,0)
+             FROM search s
+             LEFT JOIN docs d ON s.item_type='doc' AND d.id=s.item_id AND d.deleted=0 AND d.kind!='daily'
+             LEFT JOIN todos t ON s.item_type='todo' AND t.id=s.item_id AND t.deleted=0
+             WHERE {predicate} AND (d.id IS NOT NULL OR t.id IS NOT NULL)
+             ORDER BY {order} LIMIT ?2");
+        let mut stmt = conn.prepare_cached(&sql).db()?;
+        let hits = stmt
             .query_map(params![pattern, limit as i64], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+                let body: String = r.get(3)?;
+                Ok(SearchHit {
+                    item_type: r.get(0)?,
+                    id: r.get(1)?,
+                    title: r.get(2)?,
+                    snippet: snippet(&body, query),
+                    kind: r.get(4)?,
+                    done: r.get(5)?,
+                })
             })
             .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
             .db()?;
-        let mut hits = Vec::new();
-        for (item_type, id, title, body) in rows {
-            let (kind, done) = if item_type == "todo" {
-                let Some(todo) = load_todo(&conn, &id)?.filter(|t| !t.deleted) else {
-                    continue;
-                };
-                ("todo".to_string(), todo.done)
-            } else {
-                let Some(doc) = load_doc(&conn, &id)?.filter(|d| !d.deleted && d.kind != "daily") else {
-                    continue;
-                };
-                (doc.kind, false)
-            };
-            hits.push(SearchHit { item_type, id, kind, title, snippet: snippet(&body, query), done });
-        }
         Ok(hits)
     }
 
@@ -1421,7 +1621,11 @@ impl Workspace {
 
     pub fn save_asset(&self, mime: &str, data: &[u8]) -> Result<AssetMeta> {
         let conn = self.conn.lock().unwrap();
-        let meta = AssetMeta { id: new_id(), mime: mime.to_string(), created_at: now_ms() };
+        let meta = AssetMeta {
+            id: new_id(),
+            mime: mime.to_string(),
+            created_at: now_ms(),
+        };
         conn.execute(
             "INSERT INTO assets (id, mime, data, created_at, dirty) VALUES (?1, ?2, ?3, ?4, 1)",
             params![meta.id, meta.mime, data, meta.created_at],
@@ -1432,15 +1636,21 @@ impl Workspace {
 
     pub fn asset(&self, id: &str) -> Result<Option<(String, Vec<u8>)>> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT mime, data FROM assets WHERE id = ?1 AND data IS NOT NULL", params![id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        conn.query_row(
+            "SELECT mime, data FROM assets WHERE id = ?1 AND data IS NOT NULL",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()
         .db()
     }
 }
 
-pub fn next_occurrence(due: Option<&str>, repeat: &str, today: chrono::NaiveDate) -> Option<chrono::NaiveDate> {
+pub fn next_occurrence(
+    due: Option<&str>,
+    repeat: &str,
+    today: chrono::NaiveDate,
+) -> Option<chrono::NaiveDate> {
     use chrono::{Datelike, Duration, Months, Weekday};
     let step = |d: chrono::NaiveDate| -> Option<chrono::NaiveDate> {
         match repeat {
@@ -1457,7 +1667,9 @@ pub fn next_occurrence(due: Option<&str>, repeat: &str, today: chrono::NaiveDate
             _ => None,
         }
     };
-    let mut date = due.and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()).unwrap_or(today);
+    let mut date = due
+        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .unwrap_or(today);
     loop {
         date = step(date)?;
         if date > today {
@@ -1524,18 +1736,31 @@ pub(crate) fn doc_from_row(row: &Row<'_>) -> rusqlite::Result<Doc> {
 }
 
 pub(crate) fn load_todo(conn: &Connection, id: &str) -> Result<Option<Todo>> {
-    conn.query_row(&format!("SELECT {TODO_COLUMNS} FROM todos WHERE id = ?1"), params![id], todo_from_row)
-        .optional()
-        .db()
+    conn.query_row(
+        &format!("SELECT {TODO_COLUMNS} FROM todos WHERE id = ?1"),
+        params![id],
+        todo_from_row,
+    )
+    .optional()
+    .db()
 }
 
 pub(crate) fn load_doc(conn: &Connection, id: &str) -> Result<Option<Doc>> {
-    conn.query_row(&format!("SELECT {DOC_COLUMNS} FROM docs WHERE id = ?1"), params![id], doc_from_row)
-        .optional()
-        .db()
+    conn.query_row(
+        &format!("SELECT {DOC_COLUMNS} FROM docs WHERE id = ?1"),
+        params![id],
+        doc_from_row,
+    )
+    .optional()
+    .db()
 }
 
 pub(crate) fn write_todo(conn: &Connection, todo: &Todo, dirty: bool) -> Result<()> {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction().db()?;
+        write_todo(&tx, todo, dirty)?;
+        return tx.commit().db();
+    }
     let checklist = serde_json::to_string(&todo.checklist)?;
     let attachments = serde_json::to_string(&todo.attachments)?;
     conn.execute(
@@ -1576,14 +1801,22 @@ pub(crate) fn write_todo(conn: &Connection, todo: &Todo, dirty: bool) -> Result<
     )
     .db()?;
 
-    let mut links = if todo.deleted { Vec::new() } else { extract_references(&format!("{}\n{}", todo.title, todo.notes)) };
+    let mut links = if todo.deleted {
+        Vec::new()
+    } else {
+        extract_references(&format!("{}\n{}", todo.title, todo.notes))
+    };
     if !todo.deleted
         && let (Some(sys), Some(key)) = (&todo.ref_system, &todo.ref_key)
         && !links.iter().any(|(s, k)| s == sys && k == key)
     {
         links.push((sys.clone(), key.clone()));
     }
-    let notes_plain = if todo.markdown_notes { plain_text(&todo.notes) } else { todo.notes.clone() };
+    let notes_plain = if todo.markdown_notes {
+        plain_text(&todo.notes)
+    } else {
+        todo.notes.clone()
+    };
     let mut body_parts = Vec::new();
     if !notes_plain.trim().is_empty() {
         body_parts.push(notes_plain);
@@ -1593,18 +1826,32 @@ pub(crate) fn write_todo(conn: &Connection, todo: &Todo, dirty: bool) -> Result<
             body_parts.push(att.name.clone());
         }
     }
-    reindex(conn, "todo", &todo.id, &todo.title, &body_parts.join("\n"), &links, todo.deleted)
+    reindex(
+        conn,
+        "todo",
+        &todo.id,
+        &todo.title,
+        &body_parts.join("\n"),
+        &links,
+        todo.deleted,
+    )
 }
 
 pub(crate) fn write_doc(conn: &Connection, doc: &Doc, dirty: bool) -> Result<()> {
+    if conn.is_autocommit() {
+        let tx = conn.unchecked_transaction().db()?;
+        write_doc(&tx, doc, dirty)?;
+        return tx.commit().db();
+    }
+    let content = plain_text(&doc.content);
     let tags = serde_json::to_string(&doc.tags)?;
     let attachments = serde_json::to_string(&doc.attachments)?;
     conn.execute(
         "INSERT OR REPLACE INTO docs (
             id, kind, title, content, parent_id, sort, tags, day, pinned,
             source_system, source_key, source_url, published_url, attachments,
-            created_at, updated_at, updated_by, base_at, deleted, dirty
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            created_at, updated_at, updated_by, base_at, deleted, dirty,excerpt,attachment_count
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
         params![
             doc.id,
             doc.kind,
@@ -1624,29 +1871,32 @@ pub(crate) fn write_doc(conn: &Connection, doc: &Doc, dirty: bool) -> Result<()>
             doc.updated_by,
             doc.base_at,
             doc.deleted as i64,
-            dirty as i64
+            dirty as i64, excerpt(&content),doc.attachments.len() as i64
         ],
     )
     .db()?;
 
     let skip_index = doc.deleted || doc.kind == TEMPLATE_KIND || doc.kind == "daily";
-    let mut links = if skip_index { Vec::new() } else { extract_references(&format!("{}\n{}", doc.title, doc.content)) };
+    let mut links = if skip_index {
+        Vec::new()
+    } else {
+        extract_references(&format!("{}\n{}", doc.title, doc.content))
+    };
     if !skip_index
         && let (Some(sys), Some(key)) = (&doc.source_system, &doc.source_key)
         && !links.iter().any(|(s, k)| s == sys && k == key)
     {
         links.push((sys.clone(), key.clone()));
     }
-    let body = doc_search_body(doc);
+    let body = doc_search_body(doc, content);
     reindex(conn, "doc", &doc.id, &doc.title, &body, &links, skip_index)
 }
 
-fn doc_search_body(doc: &Doc) -> String {
+fn doc_search_body(doc: &Doc, content_plain: String) -> String {
     let mut parts = Vec::new();
     if !doc.tags.is_empty() {
         parts.push(doc.tags.join(" "));
     }
-    let content_plain = plain_text(&doc.content);
     if !content_plain.trim().is_empty() {
         parts.push(content_plain);
     }
@@ -1658,15 +1908,37 @@ fn doc_search_body(doc: &Doc) -> String {
     parts.join("\n")
 }
 
-fn reindex(conn: &Connection, item_type: &str, item_id: &str, title: &str, body: &str, links: &[(String, String)], deleted: bool) -> Result<()> {
+fn reindex(
+    conn: &Connection,
+    item_type: &str,
+    item_id: &str,
+    title: &str,
+    body: &str,
+    links: &[(String, String)],
+    deleted: bool,
+) -> Result<()> {
     conn.execute(
         "DELETE FROM object_links WHERE source_type = ?1 AND source_id = ?2 AND relation = ?3",
         params![item_type, item_id, LinkRelation::Reference.as_str()],
     )
     .db()?;
-    conn.execute("DELETE FROM search WHERE item_type = ?1 AND item_id = ?2", params![item_type, item_id])
+    let existing: Option<i64> = conn
+        .prepare_cached("SELECT id FROM search_keys WHERE item_type=?1 AND item_id=?2")
+        .db()?
+        .query_row(params![item_type, item_id], |r| r.get(0))
+        .optional()
         .db()?;
+    if let Some(id) = existing {
+        conn.prepare_cached("DELETE FROM search WHERE rowid=?1")
+            .db()?
+            .execute([id])
+            .db()?;
+    }
     if deleted {
+        if let Some(id) = existing {
+            conn.execute("DELETE FROM search_keys WHERE id=?1", [id])
+                .db()?;
+        }
         return Ok(());
     }
     let now = now_ms();
@@ -1679,39 +1951,54 @@ fn reindex(conn: &Connection, item_type: &str, item_id: &str, title: &str, body:
         .db()?;
     }
     conn.execute(
-        "INSERT INTO search (item_type, item_id, title, body) VALUES (?1, ?2, ?3, ?4)",
-        params![item_type, item_id, title, body],
+        "INSERT INTO search (rowid,item_type,item_id,title,body) VALUES (?1,?2,?3,?4,?5)",
+        params![existing, item_type, item_id, title, body],
     )
     .db()?;
+    if existing.is_none() {
+        conn.prepare_cached("INSERT INTO search_keys(id,item_type,item_id) VALUES(?1,?2,?3)")
+            .db()?
+            .execute(params![conn.last_insert_rowid(), item_type, item_id])
+            .db()?;
+    }
     Ok(())
 }
 
-fn summary(doc: &Doc) -> DocSummary {
-    let text = plain_text(&doc.content);
-    let excerpt = match text.char_indices().nth(120) {
+const SUMMARY_COLUMNS: &str = "id,kind,title,excerpt,parent_id,sort,tags,pinned,source_system,source_key,published_url,attachment_count,updated_at";
+
+fn excerpt(text: &str) -> String {
+    match text.char_indices().nth(120) {
         Some((idx, _)) => format!("{}…", &text[..idx]),
-        None => text,
-    };
-    DocSummary {
-        id: doc.id.clone(),
-        kind: doc.kind.clone(),
-        title: doc.title.clone(),
-        excerpt,
-        parent_id: doc.parent_id.clone(),
-        sort: doc.sort,
-        tags: doc.tags.clone(),
-        pinned: doc.pinned,
-        source_system: doc.source_system.clone(),
-        source_key: doc.source_key.clone(),
-        published_url: doc.published_url.clone(),
-        attachment_count: doc.attachments.len(),
-        updated_at: doc.updated_at,
+        None => text.to_owned(),
     }
+}
+
+fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<DocSummary> {
+    let tags: String = row.get(6)?;
+    Ok(DocSummary {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        title: row.get(2)?,
+        excerpt: row.get(3)?,
+        parent_id: row.get(4)?,
+        sort: row.get(5)?,
+        tags: serde_json::from_str(&tags).unwrap_or_default(),
+        pinned: row.get(7)?,
+        source_system: row.get(8)?,
+        source_key: row.get(9)?,
+        published_url: row.get(10)?,
+        attachment_count: row.get::<_, i64>(11)? as usize,
+        updated_at: row.get(12)?,
+    })
 }
 
 fn resolve_disk_path(path: &Path) -> Option<PathBuf> {
     let s = path.to_string_lossy();
-    if s.is_empty() || s == ":memory:" || s.starts_with("file::memory:") || s.contains("mode=memory") {
+    if s.is_empty()
+        || s == ":memory:"
+        || s.starts_with("file::memory:")
+        || s.contains("mode=memory")
+    {
         None
     } else {
         Some(path.to_path_buf())
@@ -1793,7 +2080,11 @@ fn table_has_rows(conn: &Connection, table: &str) -> Result<bool> {
         return Ok(false);
     }
     let has: i64 = conn
-        .query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)"), [], |r| r.get(0))
+        .query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)"),
+            [],
+            |r| r.get(0),
+        )
         .db()?;
     Ok(has != 0)
 }
@@ -1810,7 +2101,11 @@ fn read_schema_version(conn: &Connection) -> Result<Option<u32>> {
         return Ok(None);
     }
     let raw: Option<String> = conn
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
         .optional()
         .db()?;
     match raw {
@@ -1827,7 +2122,9 @@ fn read_schema_version(conn: &Connection) -> Result<Option<u32>> {
 
 fn ensure_device_id(conn: &Connection) -> Result<String> {
     match conn
-        .query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| r.get::<_, String>(0))
+        .query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| {
+            r.get::<_, String>(0)
+        })
         .optional()
         .db()?
     {
@@ -1853,7 +2150,10 @@ fn verify_quick_check(conn: &Connection) -> Result<()> {
         .and_then(|it| it.collect::<rusqlite::Result<Vec<_>>>())
         .map_err(|e| Error::Other(format!("数据库完整性检查失败：{e}")))?;
     if rows.is_empty() || rows.iter().any(|s| !s.eq_ignore_ascii_case("ok")) {
-        return Err(Error::Other(format!("数据库完整性检查未通过：{}", rows.join("; "))));
+        return Err(Error::Other(format!(
+            "数据库完整性检查未通过：{}",
+            rows.join("; ")
+        )));
     }
     Ok(())
 }
@@ -1861,8 +2161,10 @@ fn verify_quick_check(conn: &Connection) -> Result<()> {
 fn collect_db_stats(conn: &Connection) -> Result<(u32, usize, usize, usize)> {
     let schema_version = read_schema_version(conn)?.unwrap_or(CURRENT_SCHEMA_VERSION);
     let todo_count = if has_table(conn, "todos")? {
-        conn.query_row("SELECT COUNT(*) FROM todos WHERE deleted = 0", [], |r| r.get::<_, i64>(0))
-            .db()? as usize
+        conn.query_row("SELECT COUNT(*) FROM todos WHERE deleted = 0", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .db()? as usize
     } else {
         0
     };
@@ -1877,7 +2179,8 @@ fn collect_db_stats(conn: &Connection) -> Result<(u32, usize, usize, usize)> {
         0
     };
     let task_count = if has_table(conn, "tasks")? {
-        conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0)).db()? as usize
+        conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .db()? as usize
     } else {
         0
     };
@@ -1887,14 +2190,19 @@ fn collect_db_stats(conn: &Connection) -> Result<(u32, usize, usize, usize)> {
 fn backup_conn_to_path(src_conn: &Connection, dest: &Path) -> Result<WorkspaceBackupInfo> {
     let parent = db_parent_dir(dest);
     std::fs::create_dir_all(&parent)?;
-    let file_name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("workspace.db");
+    let file_name = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace.db");
     let tmp_path = parent.join(format!(".{file_name}.{}.tmp", new_id()));
 
     let stats_res = (|| -> Result<(u32, usize, usize, usize)> {
         let mut dst_conn = Connection::open(&tmp_path).db()?;
         {
             let backup = rusqlite::backup::Backup::new(src_conn, &mut dst_conn).db()?;
-            backup.run_to_completion(256, Duration::from_millis(5), None).db()?;
+            backup
+                .run_to_completion(256, Duration::from_millis(5), None)
+                .db()?;
         }
         let _ = dst_conn.execute_batch("PRAGMA journal_mode = DELETE;");
         verify_quick_check(&dst_conn)?;
@@ -1929,7 +2237,8 @@ fn backup_conn_to_path(src_conn: &Connection, dest: &Path) -> Result<WorkspaceBa
 }
 
 fn rebuild_docs_fts(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM search WHERE item_type = 'doc'", []).db()?;
+    conn.execute("DELETE FROM search WHERE item_type = 'doc'", [])
+        .db()?;
     let docs: Vec<Doc> = {
         let mut stmt = conn
             .prepare(&format!(
@@ -1942,7 +2251,7 @@ fn rebuild_docs_fts(conn: &Connection) -> Result<()> {
             .db()?
     };
     for doc in &docs {
-        let body = doc_search_body(doc);
+        let body = doc_search_body(doc, plain_text(&doc.content));
         conn.execute(
             "INSERT INTO search (item_type, item_id, title, body) VALUES ('doc', ?1, ?2, ?3)",
             params![doc.id, doc.title, body],
@@ -1952,7 +2261,7 @@ fn rebuild_docs_fts(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// 版本化数据库 Schema 迁移器（支持全新初始化与 `v1 -> v2 -> v3` 自动安全快照及平滑升级）。
+/// 版本化数据库迁移器。v5 添加文档摘要缓存与 FTS 行号映射。
 fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
     let stored_version = read_schema_version(conn)?;
     if let Some(ver) = stored_version
@@ -1979,7 +2288,8 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
     }
 
     let from_version = stored_version.unwrap_or(1);
-    let docs_missing_attachments = has_table(conn, "docs")? && !has_column(conn, "docs", "attachments")?;
+    let docs_missing_attachments =
+        has_table(conn, "docs")? && !has_column(conn, "docs", "attachments")?;
     let approvals_missing_v3 =
         has_table(conn, "approvals")? && !has_column(conn, "approvals", "subject_id")?;
     let artifacts_missing_v3 =
@@ -2008,24 +2318,68 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
         conn.execute_batch(SCHEMA).db()?;
         let tx = conn.unchecked_transaction().db()?;
         if !has_column(&tx, "docs", "attachments")? {
-            tx.execute("ALTER TABLE docs ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'", [])
+            tx.execute(
+                "ALTER TABLE docs ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )
+            .db()?;
+        }
+        if !has_column(&tx, "docs", "excerpt")? {
+            tx.execute_batch(
+                "ALTER TABLE docs ADD COLUMN excerpt TEXT NOT NULL DEFAULT '';
+                ALTER TABLE docs ADD COLUMN attachment_count INTEGER NOT NULL DEFAULT 0;",
+            )
+            .db()?;
+            let mut read = tx
+                .prepare(&format!("SELECT {DOC_COLUMNS} FROM docs"))
                 .db()?;
+            let mut update = tx
+                .prepare("UPDATE docs SET excerpt=?1, attachment_count=?2 WHERE id=?3")
+                .db()?;
+            for row in read.query_map([], doc_from_row).db()? {
+                let doc = row.db()?;
+                update
+                    .execute(params![
+                        excerpt(&plain_text(&doc.content)),
+                        doc.attachments.len() as i64,
+                        doc.id
+                    ])
+                    .db()?;
+            }
         }
         // v2 -> v3 扩展列
         for (col, ddl) in [
-            ("subject_id", "ALTER TABLE approvals ADD COLUMN subject_id TEXT"),
+            (
+                "subject_id",
+                "ALTER TABLE approvals ADD COLUMN subject_id TEXT",
+            ),
             ("actor", "ALTER TABLE approvals ADD COLUMN actor TEXT"),
-            ("payload_json", "ALTER TABLE approvals ADD COLUMN payload_json TEXT"),
-            ("expires_at", "ALTER TABLE approvals ADD COLUMN expires_at INTEGER"),
+            (
+                "payload_json",
+                "ALTER TABLE approvals ADD COLUMN payload_json TEXT",
+            ),
+            (
+                "expires_at",
+                "ALTER TABLE approvals ADD COLUMN expires_at INTEGER",
+            ),
         ] {
             if !has_column(&tx, "approvals", col)? {
                 tx.execute(ddl, []).db()?;
             }
         }
         for (col, ddl) in [
-            ("candidate_hash", "ALTER TABLE artifacts ADD COLUMN candidate_hash TEXT"),
-            ("idempotency_key", "ALTER TABLE artifacts ADD COLUMN idempotency_key TEXT"),
-            ("receipt_json", "ALTER TABLE artifacts ADD COLUMN receipt_json TEXT"),
+            (
+                "candidate_hash",
+                "ALTER TABLE artifacts ADD COLUMN candidate_hash TEXT",
+            ),
+            (
+                "idempotency_key",
+                "ALTER TABLE artifacts ADD COLUMN idempotency_key TEXT",
+            ),
+            (
+                "receipt_json",
+                "ALTER TABLE artifacts ADD COLUMN receipt_json TEXT",
+            ),
         ] {
             if !has_column(&tx, "artifacts", col)? {
                 tx.execute(ddl, []).db()?;
@@ -2033,8 +2387,11 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
         }
         if from_version < 2 || docs_missing_attachments {
             // 清理遗留的日记记录与对应关联/全文索引
-            tx.execute("UPDATE docs SET deleted = 1, dirty = 0 WHERE kind = 'daily' AND deleted = 0", [])
-                .db()?;
+            tx.execute(
+                "UPDATE docs SET deleted = 1, dirty = 0 WHERE kind = 'daily' AND deleted = 0",
+                [],
+            )
+            .db()?;
             tx.execute(
                 "DELETE FROM object_links WHERE source_type = 'doc' AND source_id IN (SELECT id FROM docs WHERE kind = 'daily')",
                 [],
@@ -2042,6 +2399,8 @@ fn migrate(conn: &Connection, pre_backup_db_path: Option<&Path>) -> Result<()> {
             .db()?;
             rebuild_docs_fts(&tx)?;
         }
+        tx.execute_batch("DELETE FROM search_keys;
+            INSERT INTO search_keys(id,item_type,item_id) SELECT rowid,item_type,item_id FROM search;").db()?;
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
             params![CURRENT_SCHEMA_VERSION.to_string()],
@@ -2074,7 +2433,9 @@ fn clean_tags(tags: Vec<String>) -> Vec<String> {
 fn ensure_acyclic_parent(conn: &Connection, doc_id: &str, parent_id: Option<&str>) -> Result<()> {
     let mut visited = HashSet::new();
     visited.insert(doc_id.to_string());
-    let mut cursor = parent_id.filter(|p| !p.trim().is_empty()).map(str::to_string);
+    let mut cursor = parent_id
+        .filter(|p| !p.trim().is_empty())
+        .map(str::to_string);
     while let Some(current) = cursor {
         if current == doc_id {
             return Err(Error::Conflict("不能移动到自身或其下级页面".into()));
@@ -2093,15 +2454,25 @@ fn snippet(body: &str, query: &str) -> String {
     let Some(byte_pos) = lc.find(&q) else {
         return body.chars().take(100).collect();
     };
-    let char_pos = body[..byte_pos].chars().count();
+    // 小写化会改变 UTF-8 长度，不能将折叠文本的字节偏移直接用于原文。
+    let mut folded = 0;
+    let char_pos = body
+        .chars()
+        .take_while(|c| {
+            folded += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+            folded <= byte_pos
+        })
+        .count();
     let start = char_pos.saturating_sub(25);
-    let chars: Vec<char> = body.chars().collect();
-    let end = (char_pos + query.chars().count() + 55).min(chars.len());
-    let mut out: String = chars[start..end].iter().collect();
+    let mut chars = body.chars().skip(start);
+    let mut out: String = chars
+        .by_ref()
+        .take(char_pos - start + query.chars().count() + 55)
+        .collect();
     if start > 0 {
         out.insert(0, '…');
     }
-    if end < chars.len() {
+    if chars.next().is_some() {
         out.push('…');
     }
     out.replace('\n', " ")

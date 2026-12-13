@@ -213,7 +213,7 @@ pub fn save_webhook_settings(
     let mut cfg = ctx.config();
     cfg.webhooks = normalized;
     ctx.update_config(cfg)?;
-    ctx.webhook_wake.notify_waiters();
+    ctx.webhook_wake.notify_one();
     ctx.emit_empty(SETTINGS_CHANGED_EVENT);
     ctx.emit_empty(WEBHOOKS_CHANGED_EVENT);
     Ok(get_webhook_settings(ctx))
@@ -336,7 +336,7 @@ pub async fn save_endpoint(
     }
     ctx.set_webhook_secrets(&saved.id, &current_secrets)?;
 
-    ctx.webhook_wake.notify_waiters();
+    ctx.webhook_wake.notify_one();
     ctx.emit_empty(WEBHOOKS_CHANGED_EVENT);
     ctx.emit_empty(ATTENTION_EVENT);
     Ok(to_endpoint_view(ctx, saved))
@@ -362,12 +362,26 @@ pub async fn list_deliveries(
         .await
 }
 
+// 桌面、CLI、守护进程不能同时发送同一个队首。
+fn dispatch_guard(ctx: &AppContext) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(ctx.paths.workspace_db().with_extension("webhook-lock"))?;
+    file.try_lock()
+        .map_err(|e| Error::Conflict(format!("Webhook 正在投递或无法锁定队列：{e}")))?;
+    Ok(file)
+}
+
 /// 手动重放一条历史投递记录，并立即执行一次发送尝试（持有 `webhook_dispatch_lock` 防止与后台 Outbox 循环并发重复投递）。
 pub async fn retry_delivery(
     ctx: &Arc<AppContext>,
     delivery_id: &str,
 ) -> Result<WebhookDeliveryRecord> {
     let _guard = ctx.webhook_dispatch_lock.lock().await;
+    let _file = dispatch_guard(ctx)?;
     let id = delivery_id.trim().to_string();
     let reset = ctx
         .run_ws(move |ws| ws.reset_webhook_delivery_for_retry(&id))
@@ -377,7 +391,8 @@ pub async fn retry_delivery(
         .run_ws(move |ws| ws.get_webhook_endpoint(&ep_id))
         .await?
     {
-        let _ = send_and_record_delivery(ctx, &ep, &reset).await;
+        send_and_record_delivery(ctx, &ep, &reset).await?;
+        ctx.webhook_wake.notify_one();
     }
     let id2 = delivery_id.trim().to_string();
     let updated = ctx
@@ -414,7 +429,15 @@ pub async fn test_endpoint(
         now_sec,
     )?;
 
-    let outcome = execute_http_post(ctx, &endpoint, &secrets, &delivery_id, &event.event_type, &body).await;
+    let outcome = execute_http_post(
+        ctx,
+        &endpoint,
+        &secrets,
+        &delivery_id,
+        &event.event_type,
+        &body,
+    )
+    .await;
     let ok = outcome.error.is_none();
 
     // 同步记入投递日志方便在界面查看测试请求回执（严格复用请求头 X-Seevon-Delivery 与 JSON Body 中的同一 delivery_id）
@@ -511,18 +534,29 @@ pub async fn route_normalized_event(
     ctx: &Arc<AppContext>,
     event: &NormalizedWebhookEvent,
 ) -> Result<(usize, usize, usize)> {
+    route_with_cursor(ctx, event, None).await
+}
+
+async fn route_with_cursor(
+    ctx: &Arc<AppContext>,
+    event: &NormalizedWebhookEvent,
+    cursor: Option<(u64, i64)>,
+) -> Result<(usize, usize, usize)> {
+    let seq = cursor.map(|(seq, _)| seq);
     let endpoints = ctx.run_ws(|ws| ws.list_webhook_endpoints()).await?;
     let matched: Vec<WebhookEndpointRecord> = endpoints
         .into_iter()
-        .filter(|ep| matches_endpoint(event, ep))
+        .filter(|ep| {
+            cursor.is_none_or(|(_, at)| ep.created_at <= at) && matches_endpoint(event, ep)
+        })
         .collect();
-    if matched.is_empty() {
+    if matched.is_empty() && seq.is_none() {
         return Ok((0, 0, 0));
     }
 
     let now_ms = chrono::Utc::now().timestamp_millis();
     let now_sec = now_ms / 1000;
-    let mut enqueued = 0usize;
+    let mut batch = Vec::new();
     let mut want_todo = false;
     #[cfg(feature = "intelligence")]
     let mut want_task_cfg: Option<WebhookLocalAction> = None;
@@ -547,6 +581,7 @@ pub async fn route_normalized_event(
             now_sec,
         ) {
             Ok(b) => b,
+            Err(e) if seq.is_some() => return Err(e),
             Err(_) => continue,
         };
 
@@ -565,14 +600,20 @@ pub async fn route_normalized_event(
             max_attempts: 1 + ep.max_retries,
             due_at: now_ms,
         };
-        if ctx
-            .run_ws(move |ws| ws.enqueue_webhook_delivery(enq_input))
-            .await?
-            .is_some()
-        {
-            enqueued += 1;
-        }
+        batch.push(enq_input);
     }
+    let enqueued = ctx
+        .run_ws(move |ws| {
+            if let Some(seq) = seq {
+                return ws.enqueue_task_deliveries(seq, batch);
+            }
+            let mut count = 0;
+            for item in batch {
+                count += usize::from(ws.enqueue_webhook_delivery(item)?.is_some());
+            }
+            Ok(count)
+        })
+        .await?;
 
     let mut todos_created = 0usize;
     if want_todo && event.source_system != "seevon" && !event.object_key.is_empty() {
@@ -616,7 +657,9 @@ pub async fn route_normalized_event(
     let mut tasks_created = 0usize;
     #[cfg(feature = "intelligence")]
     if let Some(action_cfg) = want_task_cfg
-        && maybe_auto_create_task(ctx, event, &action_cfg).await.unwrap_or(false)
+        && maybe_auto_create_task(ctx, event, &action_cfg)
+            .await
+            .unwrap_or(false)
     {
         tasks_created += 1;
     }
@@ -624,7 +667,7 @@ pub async fn route_normalized_event(
     let _ = &mut tasks_created;
 
     if enqueued > 0 {
-        ctx.webhook_wake.notify_waiters();
+        ctx.webhook_wake.notify_one();
         ctx.emit_empty(WEBHOOKS_CHANGED_EVENT);
     }
 
@@ -678,7 +721,10 @@ async fn maybe_auto_create_task(
 
     // 按事件唯一指纹去重（同一外部对象在既有任务终结后若后续产生全新事件，仍可合法派生新任务）
     let marker = format!("wh:task:{}", event.dedup_key);
-    if !ctx.run_ws(move |ws| ws.try_claim_once_marker(&marker)).await? {
+    if !ctx
+        .run_ws(move |ws| ws.try_claim_once_marker(&marker))
+        .await?
+    {
         return Ok(false);
     }
 
@@ -755,34 +801,62 @@ async fn maybe_auto_create_task(
 /// 扫描并投递所有到期的 Outbox 记录，返回 `(成功数, 失败/进入重试数)`。
 pub async fn deliver_due_outbox(ctx: &Arc<AppContext>) -> Result<(usize, usize)> {
     let _guard = ctx.webhook_dispatch_lock.lock().await;
+    let _file = dispatch_guard(ctx)?;
     let now = chrono::Utc::now().timestamp_millis();
-    let due = ctx
-        .run_ws(move |ws| ws.list_due_webhook_deliveries(now, 50))
-        .await?;
-    if due.is_empty() {
-        return Ok((0, 0));
-    }
-
-    let endpoints = ctx.run_ws(|ws| ws.list_webhook_endpoints()).await?;
-    let ep_map: BTreeMap<String, WebhookEndpointRecord> =
-        endpoints.into_iter().map(|e| (e.id.clone(), e)).collect();
-
     let mut ok_count = 0usize;
     let mut fail_count = 0usize;
-
-    for deliv in due {
-        let Some(ep) = ep_map.get(&deliv.endpoint_id) else {
-            continue;
-        };
-        if send_and_record_delivery(ctx, ep, &deliv).await? {
-            ok_count += 1;
-        } else {
-            fail_count += 1;
+    // 每轮只取各端点队首。成功后继续清空本次到期的消息，退避中的端点自动暂停。
+    while ok_count + fail_count < 50 {
+        let remaining = 50 - ok_count - fail_count;
+        let due = ctx
+            .run_ws(move |ws| ws.list_due_webhook_deliveries(now, remaining))
+            .await?;
+        if due.is_empty() {
+            break;
+        }
+        let endpoints = ctx.run_ws(|ws| ws.list_webhook_endpoints()).await?;
+        let ep_map: BTreeMap<String, WebhookEndpointRecord> =
+            endpoints.into_iter().map(|e| (e.id.clone(), e)).collect();
+        let mut jobs = tokio::task::JoinSet::new();
+        let permits = Arc::new(tokio::sync::Semaphore::new(4));
+        for item in due {
+            let Some(ep) = ep_map.get(&item.endpoint_id).cloned() else {
+                continue;
+            };
+            let ctx = ctx.clone();
+            let limit = permits.clone();
+            jobs.spawn(async move {
+                let _slot = limit.acquire().await.expect("local semaphore");
+                send_and_record_delivery(&ctx, &ep, &item).await
+            });
+        }
+        if jobs.is_empty() {
+            break;
+        }
+        let mut first_error = None;
+        while let Some(job) = jobs.join_next().await {
+            match job.map_err(|e| Error::Other(e.to_string())).and_then(|r| r) {
+                Ok(true) => ok_count += 1,
+                Ok(false) => fail_count += 1,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
     }
-
+    if ok_count + fail_count == 0 {
+        return Ok((0, 0));
+    }
+    if ok_count + fail_count == 50 {
+        ctx.webhook_wake.notify_one();
+    }
     let _ = ctx
-        .run_ws(|ws| ws.prune_webhook_deliveries(DELIVERY_RETENTION_MS, KEEP_DELIVERIES_PER_ENDPOINT))
+        .run_ws(|ws| {
+            ws.prune_webhook_deliveries(DELIVERY_RETENTION_MS, KEEP_DELIVERIES_PER_ENDPOINT)
+        })
         .await;
     ctx.emit_empty(WEBHOOKS_CHANGED_EVENT);
     if fail_count > 0 {
@@ -921,7 +995,10 @@ async fn execute_http_post(
 
     let mut req = client
         .post(target_url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )
         .header("X-Seevon-Event", event_type)
         .header("X-Seevon-Delivery", delivery_id)
         .header("X-Seevon-Timestamp", now_sec.to_string());
@@ -951,7 +1028,9 @@ async fn execute_http_post(
 
             if status.is_success() {
                 // 飞书 / 钉钉 / 企微机器人在业务报错（如签名不匹配 errcode != 0 / code != 0）时仍可能返回 HTTP 200
-                if let Some(im_err) = detect_im_bot_payload_error(endpoint.payload_format, &body_text) {
+                if let Some(im_err) =
+                    detect_im_bot_payload_error(endpoint.payload_format, &body_text)
+                {
                     return SingleSendOutcome {
                         http_status: Some(code),
                         duration_ms,
@@ -1056,8 +1135,8 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
                     let _ = deliver_due_outbox(&outbox_ctx).await;
                 }
                 tokio::select! {
-                    _ = rx.changed() => {
-                        if *rx.borrow() {
+                    changed = rx.changed() => {
+                        if changed.is_err() || *rx.borrow() {
                             break;
                         }
                     }
@@ -1075,8 +1154,8 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
         tokio::spawn(async move {
             // 启动后短暂延迟 3 秒再做首轮扫描，避开桌面窗口冷启动峰值
             tokio::select! {
-                _ = rx.changed() => {
-                    if *rx.borrow() {
+                changed = rx.changed() => {
+                    if changed.is_err() || *rx.borrow() {
                         return;
                     }
                 }
@@ -1098,15 +1177,15 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
                 }
 
                 let sleep_dur = match last_poll_at {
-                    Some(t) if settings.enabled => {
-                        interval.saturating_sub(t.elapsed()).clamp(Duration::from_secs(5), Duration::from_secs(30))
-                    }
+                    Some(t) if settings.enabled => interval
+                        .saturating_sub(t.elapsed())
+                        .clamp(Duration::from_secs(5), Duration::from_secs(30)),
                     _ => Duration::from_secs(15),
                 };
 
                 tokio::select! {
-                    _ = rx.changed() => {
-                        if *rx.borrow() {
+                    changed = rx.changed() => {
+                        if changed.is_err() || *rx.borrow() {
                             break;
                         }
                     }
@@ -1123,39 +1202,66 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
         let mut bus_rx = ctx.subscribe_task_events();
         let task_ctx = ctx;
         let mut rx = stop_rx;
+        // 首次启用只订阅之后的事件，重启则从上次已提交游标继续。
+        let _ = task_ctx.workspace.webhook_task_cursor();
         tokio::spawn(async move {
             loop {
+                if *rx.borrow() {
+                    break;
+                }
+                if !should_yield_to_external_daemon(&task_ctx).await
+                    && matches!(replay_task_events(&task_ctx, &rx).await, Ok(true))
+                {
+                    continue;
+                }
+                // 广播只作唤醒，历史、丢帧和重连统一通过 SQLite 补拉。
                 tokio::select! {
-                    _ = rx.changed() => {
-                        if *rx.borrow() {
-                            break;
-                        }
-                    }
+                    _ = rx.changed() => break,
                     recv = bus_rx.recv() => {
-                        match recv {
-                            Ok(env) => {
-                                let (live_settings, _) = live_webhook_runtime_config(&task_ctx);
-                                if !live_settings.enabled
-                                    || should_yield_to_external_daemon(&task_ctx).await
-                                {
-                                    continue;
-                                }
-                                if let Some(norm) = sources::map_task_event_envelope(&task_ctx, &env).await {
-                                    if let Ok((enq, _, _)) = route_normalized_event(&task_ctx, &norm).await
-                                        && enq > 0
-                                    {
-                                        let _ = deliver_due_outbox(&task_ctx).await;
-                                    }
-                                }
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        }
+                        if matches!(recv,Err(tokio::sync::broadcast::error::RecvError::Closed)) {break;}
+                        for _ in 0..1024 { if bus_rx.try_recv().is_err() {break;} }
                     }
+                    _ = tokio::time::sleep(Duration::from_secs(5))=>()
                 }
             }
         });
     }
 
     stop_tx
+}
+
+/// 逐批补齐持久化事件。仅在端点入队成功后推进游标，出错时下一轮从已确认位置继续。
+#[cfg(feature = "intelligence")]
+async fn replay_task_events(
+    ctx: &Arc<AppContext>,
+    stop: &tokio::sync::watch::Receiver<bool>,
+) -> Result<bool> {
+    const PAGE: usize = 256;
+    let batch = ctx
+        .run_ws(|ws| {
+            let cursor = ws.webhook_task_cursor()?;
+            ws.list_task_events(None, cursor, PAGE)
+        })
+        .await?;
+    let enabled = live_webhook_runtime_config(ctx).0.enabled;
+    let mut pending = None;
+    for env in &batch {
+        if *stop.borrow() {
+            return Ok(false);
+        }
+        if enabled
+            && env.event_type == "task.state.changed"
+            && let Some(event) = sources::map_task_event_envelope(ctx, env).await?
+        {
+            route_with_cursor(ctx, &event, Some((env.seq, env.timestamp))).await?;
+            pending = None;
+        } else {
+            pending = Some(env.seq);
+        }
+    }
+    if let Some(seq) = pending {
+        ctx.run_ws(move |ws| ws.enqueue_task_deliveries(seq, vec![]))
+            .await?;
+    }
+    Ok(batch.len() == PAGE)
 }

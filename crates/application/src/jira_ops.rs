@@ -30,8 +30,18 @@ const PRIORITIES_CACHE: &str = "jira:priorities";
 const CREATE_PROJECTS_CACHE: &str = "jira:createProjects";
 /// 附件在线预览与本地直接预览的最大输入字节数（64 MiB）。
 pub const MAX_PREVIEW_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-const MY_UNRESOLVED_JQL: &str = "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC";
-const DUE_WORDS: &[&str] = &["到期", "截止", "期望完成", "预期完成", "计划完成", "完成日期", "due", "deadline"];
+const MY_UNRESOLVED_JQL: &str =
+    "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC";
+const DUE_WORDS: &[&str] = &[
+    "到期",
+    "截止",
+    "期望完成",
+    "预期完成",
+    "计划完成",
+    "完成日期",
+    "due",
+    "deadline",
+];
 const MAX_DUE_CANDIDATES: usize = 5;
 const SIMILAR_LIMIT: u32 = 10;
 
@@ -69,7 +79,9 @@ pub async fn search(
 ) -> Result<SearchResult> {
     let scope = ctx.cache_scope(Service::Jira);
     let jira = ctx.jira()?;
-    let result = jira.search_with_fields(jql, start_at, max_results, fields).await?;
+    let result = jira
+        .search_with_fields(jql, start_at, max_results, fields)
+        .await?;
     if start_at == 0 {
         scope.put(&ctx.cache, &search_cache_key(jql, fields), &result);
     }
@@ -99,9 +111,7 @@ pub async fn my_worklogs(ctx: &AppContext, from: &str, to: &str) -> Result<Vec<W
 
 pub async fn fields(ctx: &AppContext, refresh: bool) -> Result<Vec<FieldInfo>> {
     let scope = ctx.cache_scope(Service::Jira);
-    if !refresh
-        && let Some(cached) = scope.get::<Vec<FieldInfo>>(&ctx.cache, FIELDS_CACHE)
-    {
+    if !refresh && let Some(cached) = scope.get::<Vec<FieldInfo>>(&ctx.cache, FIELDS_CACHE) {
         return Ok(cached);
     }
     let jira = ctx.jira()?;
@@ -164,7 +174,8 @@ pub async fn epic_issues(
             Err(_) => None,
         },
     };
-    jira.epic_issues(key, field_id.as_deref(), start_at, max_results).await
+    jira.epic_issues(key, field_id.as_deref(), start_at, max_results)
+        .await
 }
 
 pub async fn mark_comment_mine(ctx: &AppContext, mut comment: Comment) -> Comment {
@@ -202,7 +213,10 @@ pub async fn comment_levels(ctx: &AppContext, key: &str) -> Result<Vec<CommentLe
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let url = ctx.resolve_url(Service::Jira, &format!("/secure/AddComment!default.jspa?id={issue_id}"))?;
+    let url = ctx.resolve_url(
+        Service::Jira,
+        &format!("/secure/AddComment!default.jspa?id={issue_id}"),
+    )?;
     let html = match ctx.fetch_web(Service::Jira, &url).await {
         Ok((bytes, _)) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(Error::SessionRequired(_)) => return Ok(Vec::new()),
@@ -223,7 +237,10 @@ pub async fn suggested_assignees(ctx: &AppContext, key: &str) -> Result<Vec<User
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let url = ctx.resolve_url(Service::Jira, &format!("/secure/AssignIssue!default.jspa?id={issue_id}"))?;
+    let url = ctx.resolve_url(
+        Service::Jira,
+        &format!("/secure/AssignIssue!default.jspa?id={issue_id}"),
+    )?;
     match ctx.fetch_web(Service::Jira, &url).await {
         Ok((bytes, _)) => Ok(parse_suggested_assignees(&String::from_utf8_lossy(&bytes))),
         Err(Error::SessionRequired(_)) => Ok(Vec::new()),
@@ -255,7 +272,10 @@ pub async fn create_issue(
             break;
         }
     }
-    Ok(CreatedIssue { key, attachment_error })
+    Ok(CreatedIssue {
+        key,
+        attachment_error,
+    })
 }
 
 pub async fn upload_attachments(
@@ -348,6 +368,44 @@ pub async fn upload_attachments(
     Ok(uploaded)
 }
 
+#[derive(Default)]
+struct DownloadProgress {
+    last_pct: Option<u64>,
+    last_bytes: Option<u64>,
+}
+
+impl DownloadProgress {
+    fn changed(&mut self, received: u64, total: u64) -> bool {
+        if let Some(pct) = received.saturating_mul(100).checked_div(total) {
+            return self.last_pct.replace(pct) != Some(pct);
+        }
+        if self
+            .last_bytes
+            .is_some_and(|prev| received.saturating_sub(prev) < 128 * 1024)
+        {
+            return false;
+        }
+        self.last_bytes = Some(received);
+        true
+    }
+}
+
+#[test]
+fn download_updates_are_bounded_for_unknown_and_known_sizes() {
+    let mut unknown = DownloadProgress::default();
+    let mut known = DownloadProgress::default();
+    assert_eq!(
+        (1..=256).filter(|n| unknown.changed(n * 4096, 0)).count(),
+        8
+    );
+    assert_eq!(
+        (1..=256)
+            .filter(|n| known.changed(n * 4096, 1024 * 1024))
+            .count(),
+        101
+    );
+}
+
 pub async fn fetch_with_event(
     ctx: &AppContext,
     service: Service,
@@ -356,13 +414,11 @@ pub async fn fetch_with_event(
     max_bytes: Option<u64>,
     transfer_id: Option<String>,
 ) -> Result<(Vec<u8>, Option<String>)> {
-    let mut last_pct: u64 = u64::MAX;
+    let mut progress = DownloadProgress::default();
     let res = ctx
         .fetch_web_with_progress(service, url, max_bytes, |received, total| {
             let Some(id) = &transfer_id else { return };
-            let pct = if total > 0 { received.saturating_mul(100) / total } else { 0 };
-            if pct != last_pct || (total == 0 && received.saturating_sub(last_pct) >= 128 * 1024) {
-                last_pct = if total > 0 { pct } else { received };
+            if progress.changed(received, total) {
                 ctx.emit(
                     TRANSFER_PROGRESS_EVENT,
                     &TransferProgress {
@@ -425,7 +481,16 @@ pub async fn preview_attachment(
     service: Service,
     transfer_id: Option<String>,
 ) -> Result<seevon_preview::Preview> {
-    preview_attachment_with_limit(ctx, url, filename, mime, service, transfer_id, MAX_PREVIEW_INPUT_BYTES).await
+    preview_attachment_with_limit(
+        ctx,
+        url,
+        filename,
+        mime,
+        service,
+        transfer_id,
+        MAX_PREVIEW_INPUT_BYTES,
+    )
+    .await
 }
 
 pub async fn preview_attachment_with_limit(
@@ -438,7 +503,8 @@ pub async fn preview_attachment_with_limit(
     max_bytes: u64,
 ) -> Result<seevon_preview::Preview> {
     let url = ctx.resolve_url(service, url)?;
-    let (bytes, _) = fetch_with_event(ctx, service, &url, filename, Some(max_bytes), transfer_id).await?;
+    let (bytes, _) =
+        fetch_with_event(ctx, service, &url, filename, Some(max_bytes), transfer_id).await?;
     let (fname, mime) = (filename.to_string(), mime.to_string());
     tokio::task::spawn_blocking(move || seevon_preview::preview(&fname, &mime, &bytes))
         .await
@@ -462,7 +528,12 @@ async fn write_download(dir: &Path, filename: &str, bytes: &[u8]) -> Result<Path
         } else {
             dir.join(format!("{stem} ({index}){ext}"))
         };
-        let mut file = match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
+        let mut file = match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+        {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
@@ -558,7 +629,9 @@ pub async fn jira_reminders(
     if let Some(changes) = changes {
         let changes: BTreeMap<_, _> = changes.into_iter().map(|c| (c.key.clone(), c)).collect();
         issues.retain_mut(|issue| {
-            let Some(change) = changes.get(&issue.key) else { return true };
+            let Some(change) = changes.get(&issue.key) else {
+                return true;
+            };
             if parse_time(&issue.updated) > parse_time(&change.updated) {
                 return true;
             }
@@ -583,7 +656,9 @@ pub async fn jira_reminders(
             .filter(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok())
     };
     let field = if config.due_field.is_empty() {
-        candidates.iter().find(|f| issues.iter().any(|i| due_of(f, i).is_some()))
+        candidates
+            .iter()
+            .find(|f| issues.iter().any(|i| due_of(f, i).is_some()))
     } else {
         candidates.first()
     };
@@ -600,12 +675,15 @@ pub async fn jira_reminders(
             .as_deref()
             .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
             .map(|d| (d - today).num_days());
-        let idle_days = parse_time(&issue.updated).map(|t| (today - t.with_timezone(&Local).date_naive()).num_days());
+        let idle_days = parse_time(&issue.updated)
+            .map(|t| (today - t.with_timezone(&Local).date_naive()).num_days());
         let (kind, days) = match (due_days, idle_days) {
             (Some(d), _) if d < 0 => ("overdue", d),
             (Some(0), _) => ("today", 0),
             (Some(d), _) if d <= config.due_soon_days as i64 => ("soon", d),
-            (_, Some(idle)) if config.stale_days > 0 && idle >= config.stale_days as i64 => ("stale", idle),
+            (_, Some(idle)) if config.stale_days > 0 && idle >= config.stale_days as i64 => {
+                ("stale", idle)
+            }
             _ => continue,
         };
         items.push(Reminder {
@@ -623,7 +701,10 @@ pub async fn jira_reminders(
     };
     items.sort_by_key(rank);
     Ok(Reminders {
-        due_field: field.map(|f| DueField { id: f.id.clone(), name: f.name.clone() }),
+        due_field: field.map(|f| DueField {
+            id: f.id.clone(),
+            name: f.name.clone(),
+        }),
         items,
         due_dates,
         remind: config.remind,
@@ -632,18 +713,25 @@ pub async fn jira_reminders(
 
 fn due_candidates(configured: &str, fields: &[FieldInfo]) -> Vec<FieldInfo> {
     let named = |id: &str| {
-        fields.iter().find(|f| f.id == id).cloned().unwrap_or_else(|| FieldInfo {
-            id: id.into(),
-            name: id.into(),
-            custom: false,
-            kind: "date".into(),
-        })
+        fields
+            .iter()
+            .find(|f| f.id == id)
+            .cloned()
+            .unwrap_or_else(|| FieldInfo {
+                id: id.into(),
+                name: id.into(),
+                custom: false,
+                kind: "date".into(),
+            })
     };
     if !configured.is_empty() {
         return vec![named(configured)];
     }
     let mut list = vec![FieldInfo {
-        name: fields.iter().find(|f| f.id == "duedate").map_or("到期日".into(), |f| f.name.clone()),
+        name: fields
+            .iter()
+            .find(|f| f.id == "duedate")
+            .map_or("到期日".into(), |f| f.name.clone()),
         ..named("duedate")
     }];
     list.extend(
@@ -692,7 +780,11 @@ pub async fn jira_index_rebuild(ctx: &AppContext) -> Result<JiraIndexStatus> {
 }
 
 pub async fn jira_index_search(ctx: &AppContext, query: IndexQuery) -> Result<Vec<IssueHit>> {
-    let me = if query.mine { ctx.jira_username().await? } else { String::new() };
+    let me = if query.mine {
+        ctx.jira_username().await?
+    } else {
+        String::new()
+    };
     ctx.run_issue_index(move |i| i.search(&query, &me)).await
 }
 
@@ -746,14 +838,22 @@ pub async fn jira_similar_issues(
             .run_issue_index(move |i| i.similar(&k, &s, resolved_only, SIMILAR_LIMIT))
             .await?
         {
-            return Ok(SimilarIssues { jql, source: "local", issues });
+            return Ok(SimilarIssues {
+                jql,
+                source: "local",
+                issues,
+            });
         }
     }
     let issues = match &jql {
         Some(q) => ctx.jira()?.similar_hits(q, SIMILAR_LIMIT).await?.1,
         None => Vec::new(),
     };
-    Ok(SimilarIssues { jql, source: "jira", issues })
+    Ok(SimilarIssues {
+        jql,
+        source: "jira",
+        issues,
+    })
 }
 
 #[derive(Serialize)]
@@ -768,7 +868,11 @@ pub async fn jira_viewed(ctx: &AppContext, keys: Vec<String>) -> Result<Viewed> 
     Ok(Viewed { viewed, baseline })
 }
 
-pub async fn jira_mark_viewed(ctx: &AppContext, key: String, updated: Option<String>) -> Result<Option<i64>> {
+pub async fn jira_mark_viewed(
+    ctx: &AppContext,
+    key: String,
+    updated: Option<String>,
+) -> Result<Option<i64>> {
     let now = chrono::Utc::now().timestamp_millis();
     let at = updated
         .as_deref()
@@ -821,7 +925,9 @@ pub fn resolve_stats_period(period: &str) -> Result<(NaiveDate, NaiveDate)> {
             Ok((prev_start, prev_end))
         }
         "last90" | "last-90" => Ok((today - Duration::days(89), today)),
-        "thisYear" | "this-year" => Ok((NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap(), today)),
+        "thisYear" | "this-year" => {
+            Ok((NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap(), today))
+        }
         _ => {
             if let Some((a, b)) = period.split_once("..") {
                 let from = NaiveDate::parse_from_str(a.trim(), "%Y-%m-%d")
@@ -838,12 +944,18 @@ pub fn resolve_stats_period(period: &str) -> Result<(NaiveDate, NaiveDate)> {
     }
 }
 
-async fn search_all_cap(jira: &JiraClient, jql: &str, max_issues: usize) -> Result<(Vec<IssueSummary>, u32)> {
+async fn search_all_cap(
+    jira: &JiraClient,
+    jql: &str,
+    max_issues: usize,
+) -> Result<(Vec<IssueSummary>, u32)> {
     let extra = vec!["components".to_string(), "resolutiondate".to_string()];
     let mut all = Vec::new();
     let total;
     loop {
-        let page = jira.search_with_fields(jql, all.len() as u32, 100, &extra).await?;
+        let page = jira
+            .search_with_fields(jql, all.len() as u32, 100, &extra)
+            .await?;
         let page_total = page.total;
         let n = page.issues.len();
         all.extend(page.issues);
@@ -948,13 +1060,17 @@ pub async fn jira_personal_stats(
     let (resolved_issues, resolved_total) = resolved?;
     let assigned_total = assigned?.total;
     let unresolved_total = unresolved?.total;
-    let worklog_seconds = worklogs.ok().map(|list| list.into_iter().map(|w| w.seconds).sum());
+    let worklog_seconds = worklogs
+        .ok()
+        .map(|list| list.into_iter().map(|w| w.seconds).sum());
 
     let mut proj_counts: HashMap<String, usize> = HashMap::new();
     let mut type_counts: HashMap<String, usize> = HashMap::new();
     for issue in &handled_issues {
         *proj_counts.entry(issue.project.name.clone()).or_default() += 1;
-        *type_counts.entry(issue.issue_type.name.clone()).or_default() += 1;
+        *type_counts
+            .entry(issue.issue_type.name.clone())
+            .or_default() += 1;
     }
     let comp_counts = tally_component_buckets(&handled_issues);
     let median_resolution_days = compute_median_resolution_days(&resolved_issues);
@@ -1001,9 +1117,16 @@ pub struct IssueContextBundle {
 /// 单次调用聚合：Jira 问题详情（含 Markdown 化描述）+ 相似已解决问题 + 关联 Wiki 页面 + 关联 GitLab 代码。
 pub async fn jira_issue_context(ctx: &AppContext, key: &str) -> Result<IssueContextBundle> {
     let jira = ctx.jira()?;
-    let base_url = ctx.config().base_url(Service::Jira).unwrap_or_default().to_string();
+    let base_url = ctx
+        .config()
+        .base_url(Service::Jira)
+        .unwrap_or_default()
+        .to_string();
     let issue = load_issue(ctx, &jira, key).await?;
-    let description_markdown = html_to_markdown(issue.description_html.as_deref().unwrap_or_default(), &base_url);
+    let description_markdown = html_to_markdown(
+        issue.description_html.as_deref().unwrap_or_default(),
+        &base_url,
+    );
     let texts = code_refs::texts_from_issue(&issue);
     let summary = issue.summary.summary.clone();
 
@@ -1014,8 +1137,16 @@ pub async fn jira_issue_context(ctx: &AppContext, key: &str) -> Result<IssueCont
                 .map(|s| s.issues)
                 .unwrap_or_default()
         },
-        async { wiki_ops::wiki_issue_pages(ctx, key).await.unwrap_or_default() },
-        async { code_refs::issue_code_refs(ctx, key, &texts).await.unwrap_or_default() },
+        async {
+            wiki_ops::wiki_issue_pages(ctx, key)
+                .await
+                .unwrap_or_default()
+        },
+        async {
+            code_refs::issue_code_refs(ctx, key, &texts)
+                .await
+                .unwrap_or_default()
+        },
     );
 
     Ok(IssueContextBundle {
@@ -1047,8 +1178,11 @@ mod tests {
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req.lines().next().unwrap_or("");
                 let body = if first_line.starts_with("GET /rest/api/2/myself") {
-                    serde_json::to_string(&json!({ "name": "alice", "displayName": "Alice" })).unwrap()
-                } else if first_line.contains("resolved+%3E%3D") || first_line.contains("resolved%20%3E%3D") {
+                    serde_json::to_string(&json!({ "name": "alice", "displayName": "Alice" }))
+                        .unwrap()
+                } else if first_line.contains("resolved+%3E%3D")
+                    || first_line.contains("resolved%20%3E%3D")
+                {
                     // resolved issues: 2.0 days and 4.0 days -> median = 3.0
                     serde_json::to_string(&json!({
                         "total": 2,
@@ -1082,7 +1216,9 @@ mod tests {
                         ]
                     }))
                     .unwrap()
-                } else if first_line.contains("status+changed+by") || first_line.contains("status%20changed%20by") {
+                } else if first_line.contains("status+changed+by")
+                    || first_line.contains("status%20changed%20by")
+                {
                     serde_json::to_string(&json!({
                         "total": 2,
                         "issues": [
@@ -1148,9 +1284,24 @@ mod tests {
         assert!(compact_json.get("handledIssues").is_none());
         assert!(compact_json.get("resolvedIssues").is_none());
         assert_eq!(compact.by_component.len(), 3);
-        assert!(compact.by_component.iter().any(|b| b.name == "订单中心" && b.count == 1));
-        assert!(compact.by_component.iter().any(|b| b.name == "支付网关" && b.count == 1));
-        assert!(compact.by_component.iter().any(|b| b.name == "未设置模块" && b.count == 1));
+        assert!(
+            compact
+                .by_component
+                .iter()
+                .any(|b| b.name == "订单中心" && b.count == 1)
+        );
+        assert!(
+            compact
+                .by_component
+                .iter()
+                .any(|b| b.name == "支付网关" && b.count == 1)
+        );
+        assert!(
+            compact
+                .by_component
+                .iter()
+                .any(|b| b.name == "未设置模块" && b.count == 1)
+        );
 
         let detailed = jira_personal_stats(&ctx, "2026-11-01..2026-11-30", true)
             .await

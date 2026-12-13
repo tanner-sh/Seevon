@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Pin, PinOff, Sparkles, Tag, Trash2, X } from "lucide-react";
-import { api, errorMessage, type Doc } from "../../api";
+import { api, errorMessage, type Doc, type DocPatch } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
 import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { Backlinks } from "./Backlinks";
-import { docInput } from "./docMenu";
-import { NoteEditor } from "./editor/NoteEditor";
+import { createPatchQueue } from "../../lib/patchQueue";
+import { NoteEditor } from "./editor/LazyNoteEditor";
 import { uploadWorkspaceFiles, WorkspaceAttachments } from "./WorkspaceAttachments";
 
 interface Props {
   docId: string;
-  onSaved?: (doc: Doc) => void;
   onDeleted?: () => void;
   /** 标题下方的额外内容（知识库的来源、子页面等） */
   header?: (doc: Doc) => ReactNode;
@@ -24,7 +23,13 @@ interface Props {
 }
 
 /** 文档编辑面板：标题、标签、正文编辑器、通用文件附件、反向链接，修改自动保存。 */
-export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: Props) {
+const edits = createPatchQueue<DocPatch, Doc>(async (id, patch) => {
+  const [doc, summary] = await api.wsPatchDocWithSummary(id, patch);
+  workspaceChanged(summary);
+  return doc;
+});
+
+export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
   const { navigate } = useNav();
   const [doc, setDoc] = useState<Doc | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,85 +41,61 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
   const [notice, setNotice] = useState<string | null>(null);
   const latest = useRef<Doc | null>(null);
   latest.current = doc;
-  const onSavedRef = useRef(onSaved);
-  onSavedRef.current = onSaved;
-  const titleTimer = useRef<number | null>(null);
-  const pendingTitleDoc = useRef<Doc | null>(null);
-  const saving = useRef<Promise<unknown>>(Promise.resolve());
+  const revision = useRef(0);
   const deletedRef = useRef(false);
-
-  useEffect(() => {
-    deletedRef.current = false;
-    pendingTitleDoc.current = null;
-    return () => {
-      if (titleTimer.current) {
-        window.clearTimeout(titleTimer.current);
-        titleTimer.current = null;
-      }
-      // 普通切换文档或卸载面板时立即冲刷尚未满 500ms 的最后一次标题修改；显式删除时已清空则丢弃
-      const unsaved = pendingTitleDoc.current;
-      pendingTitleDoc.current = null;
-      if (unsaved && !deletedRef.current) {
-        saving.current = saving.current.then(async () => {
-          try {
-            const saved = await api.wsSaveDoc(docInput(unsaved));
-            onSavedRef.current?.(saved);
-            workspaceChanged();
-          } catch {
-            // 已离开原文档面板，不回写当前面板状态
-          }
-        });
-      }
-    };
+  const titleTimer = useRef<number | null>(null);
+  const flush = useCallback(async () => {
+    if (titleTimer.current) window.clearTimeout(titleTimer.current);
+    titleTimer.current = null;
+    const version = revision.current;
+    try {
+      const saved = await edits.flush(docId);
+      if (version !== revision.current || deletedRef.current) return;
+      if (saved) setDoc(saved);
+      setSaveError(null);
+    } catch (e) {
+      setSaveError(errorMessage(e));
+    }
   }, [docId]);
 
   const load = useCallback(async () => {
+    const version = ++revision.current;
     try {
+      await flush();
       const loaded = await api.wsDoc(docId);
+      if (version !== revision.current || deletedRef.current) return;
       if (!loaded) {
         setError("文档不存在或已被删除");
         return;
       }
-      setDoc(loaded);
+      setDoc({ ...loaded, ...edits.pending(docId) });
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (version === revision.current) setError(errorMessage(e));
     }
-  }, [docId]);
+  }, [docId, flush]);
   useEffect(() => {
     void load();
-  }, [load]);
-  // 其他设备同步过来的修改：标题没在编辑时刷新
+    return () => {
+      revision.current++;
+      if (titleTimer.current) window.clearTimeout(titleTimer.current);
+      if (!deletedRef.current) void edits.flush(docId).catch(() => {/* 保留草稿，重开时重试 */});
+    };
+  }, [load, docId]);
   useWorkspaceRefresh(() => {
-    if (!titleTimer.current) void load();
-  });
+    if (!titleTimer.current && !deletedRef.current) void load();
+  }, () => {});
 
-  const save = useCallback(
-    (patch: Partial<Doc>) => {
-      if (deletedRef.current) return;
-      const current = latest.current;
-      if (!current) return;
-      const next = { ...current, ...patch };
-      setDoc(next);
-      latest.current = next;
-      // 按顺序保存，避免较早的请求覆盖较新的内容；若已发起删除则跳过后到的保存防止恢复刚删除的文档
-      saving.current = saving.current.then(async () => {
-        if (deletedRef.current) return;
-        try {
-          const saved = await api.wsSaveDoc(docInput(next));
-          if (deletedRef.current) return;
-          // 保存期间又有新输入时只更新时间戳等字段，不覆盖正在编辑的内容
-          setDoc((d) => (d ? { ...saved, title: d.title, content: d.content, tags: d.tags, attachments: d.attachments } : saved));
-          setSaveError(null);
-          onSaved?.(saved);
-          workspaceChanged();
-        } catch (e) {
-          if (!deletedRef.current) setSaveError(errorMessage(e));
-        }
-      });
-    },
-    [onSaved],
-  );
+  const save = useCallback((patch: DocPatch, delay = false) => {
+    if (!latest.current || deletedRef.current) return;
+    revision.current++;
+    latest.current = { ...latest.current, ...patch };
+    setDoc(latest.current);
+    edits.add(docId, patch);
+    if (titleTimer.current) window.clearTimeout(titleTimer.current);
+    if (delay) titleTimer.current = window.setTimeout(flush, 500);
+    else void flush();
+  }, [docId, flush]);
 
   const remove = async () => {
     if (!doc) return;
@@ -122,10 +103,10 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
       window.clearTimeout(titleTimer.current);
       titleTimer.current = null;
     }
-    pendingTitleDoc.current = null;
+    revision.current++;
     deletedRef.current = true;
     try {
-      await saving.current.catch(() => {});
+      await edits.flush(docId);
       await api.wsDeleteDoc(doc.id);
       workspaceChanged();
       onDeleted?.();
@@ -147,19 +128,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
           className="doc-title-input"
           value={doc.title}
           placeholder="无标题"
-          onChange={(e) => {
-            const title = e.target.value;
-            const nextDoc = { ...doc, title };
-            setDoc(nextDoc);
-            latest.current = nextDoc;
-            pendingTitleDoc.current = nextDoc;
-            if (titleTimer.current) window.clearTimeout(titleTimer.current);
-            titleTimer.current = window.setTimeout(() => {
-              titleTimer.current = null;
-              pendingTitleDoc.current = null;
-              save({ title });
-            }, 500);
-          }}
+          onChange={(e) => save({ title: e.target.value }, true)}
         />
         <div className="doc-actions">
           {actions?.(doc)}
@@ -234,7 +203,7 @@ export function DocPane({ docId, onSaved, onDeleted, header, actions, footer }: 
           setIssueDraft({ summary: first.trim(), description: rest.join("\n").trim(), insert });
         }}
       />
-      {saveError && <ErrorBox message={`保存失败：${saveError}`} />}
+      {saveError && <ErrorBox message={`保存失败：${saveError}`} onRetry={() => void flush()} />}
       {footer?.(doc)}
 
       <WorkspaceAttachments

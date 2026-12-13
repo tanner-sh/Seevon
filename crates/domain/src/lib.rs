@@ -15,7 +15,7 @@ pub use decider::{
 };
 pub use link::{LinkRelation, ObjectKind, ObjectLink};
 pub use plan::{
-     DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES, DagValidationError, Plan, PlanNode, RoleKind,
+    DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES, DagValidationError, Plan, PlanNode, RoleKind,
     synthesize_fast_thread_plan, validate_dag,
 };
 pub use policy::{

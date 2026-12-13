@@ -42,6 +42,27 @@ use crate::policy::CallerInfo;
 
 const WORKSPACE_LEASE_TTL_MS: i64 = 60_000;
 
+struct LeaseRelease {
+    ctx: Arc<AppContext>,
+    key: String,
+    token: u64,
+    released: bool,
+}
+impl Drop for LeaseRelease {
+    fn drop(&mut self) {
+        if !self.released
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let ctx = self.ctx.clone();
+            let key = self.key.clone();
+            let token = self.token;
+            handle.spawn_blocking(move || {
+                let _ = ctx.workspace.release_workspace_lease(&key, token);
+            });
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskWorkbenchView {
@@ -176,7 +197,10 @@ impl IntelligenceRuntime {
         })
     }
 
-    pub async fn save_settings(&self, next: IntelligenceConfig) -> Result<IntelligenceSettingsView> {
+    pub async fn save_settings(
+        &self,
+        next: IntelligenceConfig,
+    ) -> Result<IntelligenceSettingsView> {
         let ctx = self.upgrade_ctx()?;
         if !next.default_workspace_path.trim().is_empty()
             && !Path::new(next.default_workspace_path.trim()).is_dir()
@@ -577,7 +601,10 @@ impl IntelligenceRuntime {
         let live_ctl = self.active.lock().await.get(task_id).cloned();
         if let Some(ctl) = live_ctl {
             ctl.wake.notify_waiters();
-        } else if matches!(task.status, TaskStatus::Verifying | TaskStatus::AwaitingApproval) {
+        } else if matches!(
+            task.status,
+            TaskStatus::Verifying | TaskStatus::AwaitingApproval
+        ) {
             task = self.reenter_running_for_followup(&ctx, task_id).await?;
             self.spawn_task_execution(task_id.to_string()).await;
         }
@@ -615,7 +642,11 @@ impl IntelligenceRuntime {
         let tid = task_id.to_string();
         let (task, envs) = ctx
             .run_ws(move |ws| {
-                ws.execute_task_command(&tid, None, TaskCommand::RemoveQueuedFollowup { followup_id })
+                ws.execute_task_command(
+                    &tid,
+                    None,
+                    TaskCommand::RemoveQueuedFollowup { followup_id },
+                )
             })
             .await?;
         ctx.publish_task_events(&envs);
@@ -672,7 +703,9 @@ impl IntelligenceRuntime {
             .await?
             .ok_or_else(|| Error::Other("任务工作区不存在，无法执行检查点回退".into()))?;
         let cp_store = CheckpointStore::new(ctx.paths.clone());
-        cp_store.revert_to_checkpoint(&ws, task_id, turn_seq).await?;
+        cp_store
+            .revert_to_checkpoint(&ws, task_id, turn_seq)
+            .await?;
 
         let tid = task_id.to_string();
         let (task, envs) = ctx
@@ -836,6 +869,10 @@ impl IntelligenceRuntime {
         Ok(task)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "与现有 RPC 审批参数及版本检查保持一致"
+    )]
     pub async fn decide_approval(
         self: &Arc<Self>,
         caller: &CallerInfo,
@@ -1116,8 +1153,7 @@ impl IntelligenceRuntime {
         let tid_rec = task_id.to_string();
         let val_clone = val_res.clone();
         let require_deliv_approval = task.spec.approval.delivery_required;
-        let deliv_aid = require_deliv_approval
-            .then(|| uuid::Uuid::new_v4().to_string());
+        let deliv_aid = require_deliv_approval.then(|| uuid::Uuid::new_v4().to_string());
         let (_, envs) = ctx
             .run_ws(move |w| {
                 w.execute_task_command(
@@ -1218,14 +1254,16 @@ impl IntelligenceRuntime {
         tokio::spawn(async move {
             let outcome = Box::pin(runtime.drive_task_lifecycle(&task_id, &run_id, &ctl)).await;
             runtime.active.lock().await.remove(&task_id);
-            if let Err(err) = outcome {
-                if let Ok(ctx) = runtime.upgrade_ctx() {
-                    let tid = task_id.clone();
-                    let err_msg = err.to_string();
-                    if let Ok((_, envs)) = ctx
-                        .run_ws(move |ws| {
-                            let Some(cur) = ws.get_task(&tid)? else {
-                                return Ok((Task {
+            if let Err(err) = outcome
+                && let Ok(ctx) = runtime.upgrade_ctx()
+            {
+                let tid = task_id.clone();
+                let err_msg = err.to_string();
+                if let Ok((_, envs)) = ctx
+                    .run_ws(move |ws| {
+                        let Some(cur) = ws.get_task(&tid)? else {
+                            return Ok((
+                                Task {
                                     id: tid,
                                     title: String::new(),
                                     objective: String::new(),
@@ -1235,33 +1273,34 @@ impl IntelligenceRuntime {
                                     plan: None,
                                     created_at: 0,
                                     updated_at: 0,
-                                }, Vec::new()));
-                            };
-                            if cur.status.is_terminal() || cur.status == TaskStatus::Paused {
-                                return Ok((cur, Vec::new()));
-                            }
-                            if cur.status == TaskStatus::Cancelling {
-                                return ws.execute_task_command(
-                                    &tid,
-                                    None,
-                                    TaskCommand::CompleteCancellation {
-                                        expected_revision: None,
-                                    },
-                                );
-                            }
-                            ws.execute_task_command(
+                                },
+                                Vec::new(),
+                            ));
+                        };
+                        if cur.status.is_terminal() || cur.status == TaskStatus::Paused {
+                            return Ok((cur, Vec::new()));
+                        }
+                        if cur.status == TaskStatus::Cancelling {
+                            return ws.execute_task_command(
                                 &tid,
                                 None,
-                                TaskCommand::FailTask {
+                                TaskCommand::CompleteCancellation {
                                     expected_revision: None,
-                                    error: err_msg,
                                 },
-                            )
-                        })
-                        .await
-                    {
-                        ctx.publish_task_events(&envs);
-                    }
+                            );
+                        }
+                        ws.execute_task_command(
+                            &tid,
+                            None,
+                            TaskCommand::FailTask {
+                                expected_revision: None,
+                                error: err_msg,
+                            },
+                        )
+                    })
+                    .await
+                {
+                    ctx.publish_task_events(&envs);
                 }
             }
         });
@@ -1274,6 +1313,23 @@ impl IntelligenceRuntime {
         ctl: &Arc<ActiveTaskControl>,
     ) -> Result<()> {
         let ctx = self.upgrade_ctx()?;
+        // 在准备工作树之前排除其他宿主的重复启动，避免后启动者将运行中的任务标为失败。
+        let lock_dir = ctx.paths.artifacts_dir();
+        std::fs::create_dir_all(&lock_dir)?;
+        let run_lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_dir.join(format!(
+                ".run-{}.lock",
+                seevon_execution::sha256_hex(task_id.as_bytes())
+            )))?;
+        match run_lock.try_lock() {
+            Ok(()) => (),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
         let tid = task_id.to_string();
         let mut agg = ctx
             .run_ws(move |ws| ws.load_task_aggregate(&tid))
@@ -1302,7 +1358,27 @@ impl IntelligenceRuntime {
             return Ok(());
         }
 
-        let workspace_key = prepared_ws.root_path.to_string_lossy().to_string();
+        let workspace_key = std::fs::canonicalize(&prepared_ws.root_path)?
+            .to_string_lossy()
+            .to_string();
+        let wk = workspace_key.clone();
+        let tid = task_id.to_string();
+        let wait = ctx
+            .run_ws(move |ws| ws.remaining_task_lease_ms(&wk, &tid))
+            .await?;
+        if wait > 0 {
+            let until = tokio::time::Instant::now()
+                + Duration::from_millis(wait.min(WORKSPACE_LEASE_TTL_MS as u64));
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(until) => break,
+                    _ = ctl.wake.notified() => if check_early_stop(&ctx,task_id,ctl).await? {return Ok(());},
+                }
+            }
+            if check_early_stop(&ctx, task_id, ctl).await? {
+                return Ok(());
+            }
+        }
         let lease = {
             let wk = workspace_key.clone();
             let tid_l = task_id.to_string();
@@ -1321,29 +1397,30 @@ impl IntelligenceRuntime {
             .await?
         };
 
-        let (hb_stop_tx, mut hb_stop_rx) = tokio::sync::watch::channel(false);
-        {
-            let hb_ctx = ctx.clone();
-            let hb_wk = lease.workspace_key.clone();
-            let hb_ft = lease.fencing_token;
-            tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        _ = hb_stop_rx.changed() => {
-                            if *hb_stop_rx.borrow() {
-                                break;
-                            }
-                        }
-                        _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                            let wk = hb_wk.clone();
-                            let _ = hb_ctx
-                                .run_ws(move |ws| ws.heartbeat_workspace_lease(&wk, hb_ft, WORKSPACE_LEASE_TTL_MS))
-                                .await;
-                        }
-                    }
+        let mut release = LeaseRelease {
+            ctx: ctx.clone(),
+            key: lease.workspace_key.clone(),
+            token: lease.fencing_token,
+            released: false,
+        };
+        // 心跳与执行共享生命周期。执行退出、保存失败或 Future 被丢弃时不留下后台循环。
+        let heartbeat = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                let key = lease.workspace_key.clone();
+                let token = lease.fencing_token;
+                match ctx
+                    .run_ws(move |ws| {
+                        ws.heartbeat_workspace_lease(&key, token, WORKSPACE_LEASE_TTL_MS)
+                    })
+                    .await
+                {
+                    Ok(true) => (),
+                    Ok(false) => break Error::Conflict("工作区租约已失效，终止当前执行".into()),
+                    Err(e) => break e,
                 }
-            });
-        }
+            }
+        };
 
         let mut wf_run = WorkflowRun {
             id: run_id.to_string(),
@@ -1366,19 +1443,26 @@ impl IntelligenceRuntime {
             started_at: chrono::Utc::now().timestamp_millis(),
             updated_at: chrono::Utc::now().timestamp_millis(),
         };
-        save_run(&ctx, &wf_run).await?;
-
-        let exec_res = Box::pin(
-            self.execute_dual_track(&ctx, &mut task, &mut agg, &mut wf_run, &prepared_ws, ctl),
-        )
-        .await;
-
-        let _ = hb_stop_tx.send(true);
+        let exec_res = tokio::select! {
+            biased;
+            error = heartbeat => {
+                ctl.cancel_requested.store(true,std::sync::atomic::Ordering::Release);
+                if let Some(session) = ctl.current_session() {
+                    let _ = tokio::time::timeout(Duration::from_secs(3),session.close()).await;
+                }
+                Err(error)
+            },
+            result = async {
+                save_run(&ctx,&wf_run).await?;
+                self.execute_dual_track(&ctx,&mut task,&mut agg,&mut wf_run,&prepared_ws,ctl).await
+            } => result,
+        };
         let rel_wk = lease.workspace_key.clone();
         let rel_ft = lease.fencing_token;
-        let _ = ctx
+        release.released = ctx
             .run_ws(move |ws| ws.release_workspace_lease(&rel_wk, rel_ft))
-            .await;
+            .await
+            .is_ok();
 
         wf_run.status = if exec_res.is_ok() {
             "completed".into()
@@ -1416,7 +1500,8 @@ impl IntelligenceRuntime {
             .await?;
         }
 
-        let built_ctx = build_context_snapshot(ctx, task, &ws.root_path, ws.base_commit.clone()).await?;
+        let built_ctx =
+            build_context_snapshot(ctx, task, &ws.root_path, ws.base_commit.clone()).await?;
         if agg.context_snapshot.is_none() || task.status == TaskStatus::Contextualizing {
             *task = exec_cmd(
                 ctx,
@@ -1485,7 +1570,6 @@ impl IntelligenceRuntime {
                 Box::pin(self.run_fast_thread_loop(
                     ctx,
                     task,
-                    agg,
                     wf_run,
                     ws,
                     &built_ctx.prompt_bundle,
@@ -1511,7 +1595,6 @@ impl IntelligenceRuntime {
         self: &Arc<Self>,
         ctx: &Arc<AppContext>,
         task: &mut Task,
-        _agg: &mut TaskAggregate,
         wf_run: &mut WorkflowRun,
         ws: &PreparedWorkspace,
         context_bundle: &str,
@@ -1529,7 +1612,8 @@ impl IntelligenceRuntime {
                 InteractionMode::Plan,
                 task.spec.permission_mode,
                 true,
-                !task.spec.execution.allowed_domains.is_empty() || task.spec.execution.allowed_domains.is_empty(),
+                !task.spec.execution.allowed_domains.is_empty()
+                    || task.spec.execution.allowed_domains.is_empty(),
             )
             .await?;
             wf_run.external_session_id = boxed_sess.external_session_id();
@@ -1545,6 +1629,7 @@ impl IntelligenceRuntime {
 
             let plan_prompt = build_initial_turn_prompt(task, context_bundle, true);
             let turn_seq = next_turn_seq(ctx, &task.id).await?;
+            verify_run_lease(ctx, wf_run).await?;
             let (summary, maybe_proposed) = drive_single_agent_turn(
                 ctx,
                 &task.id,
@@ -1678,7 +1763,10 @@ impl IntelligenceRuntime {
                         None => {
                             let cur_turn_seq = current_turn_seq(ctx, &task.id).await?;
                             if cur_turn_seq == 0 {
-                                (build_initial_turn_prompt(task, context_bundle, false), Vec::new())
+                                (
+                                    build_initial_turn_prompt(task, context_bundle, false),
+                                    Vec::new(),
+                                )
                             } else {
                                 // 没有更多排队追问：跳出轮次循环，进入 D-10 独立验收！
                                 break;
@@ -1690,6 +1778,7 @@ impl IntelligenceRuntime {
                 wf_run.active_turn_seq = turn_seq;
                 save_run(ctx, wf_run).await?;
 
+                verify_run_lease(ctx, wf_run).await?;
                 let (summary, _) = drive_single_agent_turn(
                     ctx,
                     &task.id,
@@ -1711,6 +1800,7 @@ impl IntelligenceRuntime {
                 }
 
                 // 捕获隐藏引用检查点并推进 CompleteTurn
+                verify_run_lease(ctx, wf_run).await?;
                 let captured = cp_store
                     .capture_turn_checkpoint(ws, &task.id, turn_seq, &summary)
                     .await?;
@@ -1785,7 +1875,8 @@ impl IntelligenceRuntime {
                     )
                     .await?;
                     let repair_fid = uuid::Uuid::new_v4().to_string();
-                    let repair_prompt = build_validation_repair_prompt(&val_res, repair_attempts_used);
+                    let repair_prompt =
+                        build_validation_repair_prompt(&val_res, repair_attempts_used);
                     let _ = exec_cmd(
                         ctx,
                         &task.id,
@@ -1920,6 +2011,7 @@ impl IntelligenceRuntime {
                         .await?;
                     wave_summaries.push(format!("- [{}] {}: {}", node.id, node.title, summary));
                     let seq = next_turn_seq(ctx, &task.id).await?;
+                    verify_run_lease(ctx, wf_run).await?;
                     let cp = cp_store
                         .capture_turn_checkpoint(
                             main_ws,
@@ -1942,21 +2034,22 @@ impl IntelligenceRuntime {
                 // 并行波次：每个子节点独立 Sub-Worktree + Semaphore 并发限流 + Integrator 自动合并（PRD §9.2 / AG-04）
                 let repo_path = main_ws.repo_path.clone().unwrap();
                 let (head_commit, _) = cp_store.snapshot_workspace_tree_hash(main_ws).await?;
-                let base_ref = main_ws
-                    .base_commit
-                    .clone()
-                    .unwrap_or(head_commit);
+                let base_ref = main_ws.base_commit.clone().unwrap_or(head_commit);
                 let approved_hashes = load_approved_hook_hashes(ctx, &repo_path).await?;
-                let sem = Arc::new(Semaphore::new(task.spec.execution.max_parallel_nodes.max(1) as usize));
+                let sem = Arc::new(Semaphore::new(
+                    task.spec.execution.max_parallel_nodes.max(1) as usize,
+                ));
                 let prior_notes = wave_summaries.join("\n");
 
-                let mut handles = Vec::new();
-                for node in agent_nodes {
+                let mut handles = tokio::task::JoinSet::new();
+                for (position, node) in agent_nodes.into_iter().enumerate() {
                     let permit_sem = sem.clone();
                     let rt = self.clone();
                     let c_ctx = ctx.clone();
                     let c_task = task.clone();
                     let c_run_id = wf_run.id.clone();
+                    let lease_id = wf_run.lease_id.clone();
+                    let fencing_token = wf_run.fencing_token;
                     let c_repo = repo_path.clone();
                     let c_base = base_ref.clone();
                     let c_hashes = approved_hashes.clone();
@@ -1964,14 +2057,16 @@ impl IntelligenceRuntime {
                     let c_prior = prior_notes.clone();
                     let c_ctl = ctl.clone();
 
-                    handles.push(tokio::spawn(async move {
+                    handles.spawn(async move {
                         let _permit = permit_sem
                             .acquire_owned()
                             .await
                             .map_err(|e| Error::Other(e.to_string()))?;
                         let mgr = WorktreeManager::new(c_ctx.paths.clone());
                         let node_ws = mgr
-                            .prepare_node_worktree(&c_task.id, &node.id, &c_repo, &c_base, &c_hashes)
+                            .prepare_node_worktree(
+                                &c_task.id, &node.id, &c_repo, &c_base, &c_hashes,
+                            )
                             .await?;
                         let mut dummy_run = WorkflowRun {
                             id: c_run_id,
@@ -1988,8 +2083,8 @@ impl IntelligenceRuntime {
                             active_turn_id: None,
                             active_turn_seq: 0,
                             candidate_hash: None,
-                            lease_id: None,
-                            fencing_token: 0,
+                            lease_id,
+                            fencing_token,
                             error: None,
                             started_at: chrono::Utc::now().timestamp_millis(),
                             updated_at: chrono::Utc::now().timestamp_millis(),
@@ -2010,21 +2105,22 @@ impl IntelligenceRuntime {
                             Ok(summary) => {
                                 mgr.commit_node_worktree(&node_ws, &node.id, &node.title)
                                     .await?;
-                                Ok((node, node_ws, summary))
+                                Ok((position, (node, node_ws, summary)))
                             }
                             Err(e) => {
                                 let _ = mgr.teardown_workspace(&node_ws, None, true).await;
                                 Err(e)
                             }
                         }
-                    }));
+                    });
                 }
 
-                let mut finished_nodes = Vec::new();
-                for h in handles {
-                    let res = h.await.map_err(|e| Error::Other(e.to_string()))??;
-                    finished_nodes.push(res);
+                let mut completed = Vec::new();
+                while let Some(res) = handles.join_next().await {
+                    completed.push(res.map_err(|e| Error::Other(e.to_string()))??);
                 }
+                completed.sort_by_key(|(position, _)| *position);
+                let finished_nodes: Vec<_> = completed.into_iter().map(|(_, item)| item).collect();
 
                 let mgr = WorktreeManager::new(ctx.paths.clone());
                 let branch_names: Vec<String> = finished_nodes
@@ -2032,6 +2128,7 @@ impl IntelligenceRuntime {
                     .filter_map(|(_, nws, _)| nws.branch_name.clone())
                     .collect();
 
+                verify_run_lease(ctx, wf_run).await?;
                 let merge_outcome = mgr.integrate_node_branches(main_ws, &branch_names).await?;
                 for (_, nws, _) in &finished_nodes {
                     let _ = mgr.teardown_workspace(nws, None, true).await;
@@ -2040,9 +2137,11 @@ impl IntelligenceRuntime {
                 match merge_outcome {
                     IntegrationOutcome::Merged { .. } => {
                         for (node, _, summary) in finished_nodes {
-                            wave_summaries.push(format!("- [{}] {}: {}", node.id, node.title, summary));
+                            wave_summaries
+                                .push(format!("- [{}] {}: {}", node.id, node.title, summary));
                         }
                         let seq = next_turn_seq(ctx, &task.id).await?;
+                        verify_run_lease(ctx, wf_run).await?;
                         let cp = cp_store
                             .capture_turn_checkpoint(
                                 main_ws,
@@ -2067,7 +2166,10 @@ impl IntelligenceRuntime {
                             TaskCommand::CompleteTurn {
                                 turn_id: format!("wave-{}", wave_idx + 1),
                                 turn_seq: seq,
-                                summary: format!("并行波次 #{} 已由 Integrator 无冲突合并", wave_idx + 1),
+                                summary: format!(
+                                    "并行波次 #{} 已由 Integrator 无冲突合并",
+                                    wave_idx + 1
+                                ),
                                 candidate_hash: Some(cp.checkpoint.tree_hash),
                             },
                         )
@@ -2090,7 +2192,9 @@ impl IntelligenceRuntime {
         let val_res = self.run_validation(&task.id).await?;
         *task = reload_task(ctx, &task.id).await?;
         if !val_res.is_passed() {
-            return Err(Error::Other("受治理 DAG 工作流最终 D-10 独立验收未通过".into()));
+            return Err(Error::Other(
+                "受治理 DAG 工作流最终 D-10 独立验收未通过".into(),
+            ));
         }
         if !task.spec.approval.delivery_required {
             let _ = self
@@ -2215,6 +2319,7 @@ impl IntelligenceRuntime {
         }
 
         let turn_seq = next_turn_seq(ctx, &task.id).await?;
+        verify_run_lease(ctx, wf_run).await?;
         let res = drive_single_agent_turn(
             ctx,
             &task.id,
@@ -2374,7 +2479,11 @@ impl IntelligenceRuntime {
         let (Some(task), Some(run)) = (task_opt, run_opt) else {
             return Ok(None);
         };
-        let Some(wt_path) = run.worktree_path.filter(|s| !s.is_empty()).map(PathBuf::from) else {
+        let Some(wt_path) = run
+            .worktree_path
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+        else {
             return Ok(None);
         };
         let repo_path = task
@@ -2450,6 +2559,21 @@ impl IntelligenceRuntime {
 }
 
 // ==================== 内部单轮驱动、DAG 拓扑与提示词构建辅助 ====================
+
+async fn verify_run_lease(ctx: &Arc<AppContext>, run: &WorkflowRun) -> Result<()> {
+    let key = run
+        .lease_id
+        .clone()
+        .ok_or_else(|| Error::Conflict("缺少工作区租约".into()))?;
+    let token = run.fencing_token;
+    if !ctx
+        .run_ws(move |ws| ws.heartbeat_workspace_lease(&key, token, WORKSPACE_LEASE_TTL_MS))
+        .await?
+    {
+        return Err(Error::Conflict("工作区租约已失效，停止写入".into()));
+    }
+    Ok(())
+}
 
 #[allow(clippy::too_many_arguments)]
 async fn drive_single_agent_turn(
@@ -2665,10 +2789,9 @@ async fn open_or_resume_agent_session(
     } else {
         ComplianceCheckpoint::SessionOpen
     };
-    let (adapter, caps, _) =
-        create_adapter_for_profile(profile, checkpoint, &policies, has_key)
-            .await
-            .map_err(|e| Error::PolicyDenied(e.to_string()))?;
+    let (adapter, caps, _) = create_adapter_for_profile(profile, checkpoint, &policies, has_key)
+        .await
+        .map_err(|e| Error::PolicyDenied(e.to_string()))?;
 
     let open_req = SessionOpenRequest {
         task_id: task_id.to_string(),
@@ -2687,16 +2810,14 @@ async fn open_or_resume_agent_session(
 
     if let Some(ext_id) = external_session_id
         && caps.resume_session
-    {
-        if let Ok(resumed) = adapter
+        && let Ok(resumed) = adapter
             .resume_session(SessionResumeRequest {
                 external_session_id: ext_id.to_string(),
                 open: open_req.clone(),
             })
             .await
-        {
-            return Ok((resumed, caps));
-        }
+    {
+        return Ok((resumed, caps));
     }
 
     let opened = adapter
@@ -2725,7 +2846,10 @@ async fn resolve_profile_for_role(
             .find(|p| p.id == *pid)
             .ok_or_else(|| Error::Other(format!("指定的 Agent Profile `{pid}` 不存在")))?;
         if !found.enabled {
-            return Err(Error::Other(format!("Agent Profile `{}` 当前已禁用", found.name)));
+            return Err(Error::Other(format!(
+                "Agent Profile `{}` 当前已禁用",
+                found.name
+            )));
         }
         found.has_api_key = ctx.has_agent_secret(&found.id).unwrap_or(false);
         return Ok(found);
@@ -2742,7 +2866,8 @@ async fn resolve_profile_for_role(
     }
 
     Err(Error::Other(
-        "尚未配置已启用的 Agent Profile；请前往「智能体」页面探测并一键采纳本机 CLI 或添加 API Key".into(),
+        "尚未配置已启用的 Agent Profile；请前往「智能体」页面探测并一键采纳本机 CLI 或添加 API Key"
+            .into(),
     ))
 }
 
@@ -2821,7 +2946,10 @@ fn build_validation_repair_prompt(val: &ValidationResult, attempt: u32) -> Strin
         "D-10 非 Agent 独立验收门禁未通过（自动修复尝试 #{attempt}）。请根据以下客观检查输出定位并修复全部失败项：\n\n"
     );
     for c in val.checks.iter().filter(|c| !c.passed) {
-        prompt.push_str(&format!("### 失败项 `{}`\n- 摘要：{}\n", c.check_id, c.summary));
+        prompt.push_str(&format!(
+            "### 失败项 `{}`\n- 摘要：{}\n",
+            c.check_id, c.summary
+        ));
         if let Some(ref cmd) = c.command {
             prompt.push_str(&format!("- 执行命令：`{cmd}`\n"));
         }
@@ -2842,7 +2970,12 @@ fn build_provider_handoff_summary(agg: &TaskAggregate) -> String {
     let latest_cp = agg
         .checkpoints
         .last()
-        .map(|c| format!("Turn #{}: {} ({} files)", c.turn_seq, c.summary, c.files_changed))
+        .map(|c| {
+            format!(
+                "Turn #{}: {} ({} files)",
+                c.turn_seq, c.summary, c.files_changed
+            )
+        })
         .unwrap_or_else(|| "尚无已完成检查点".into());
     format!("跨 Provider 热切换交接（任务：{title}，已完成 {turns} 轮，最近检查点：{latest_cp}）")
 }
@@ -2855,7 +2988,10 @@ fn apply_default_intelligence_settings(ctx: &AppContext, spec: &mut TaskSpec) {
         .as_deref()
         .is_none_or(|p| p.trim().is_empty())
         && !cfg.default_workspace_path.trim().is_empty()
-        && !spec.deliverables.iter().all(|d| matches!(d, DeliverableKind::Document | DeliverableKind::Summary))
+        && !spec
+            .deliverables
+            .iter()
+            .all(|d| matches!(d, DeliverableKind::Document | DeliverableKind::Summary))
     {
         spec.execution.workspace_path = Some(cfg.default_workspace_path);
     }
@@ -2906,7 +3042,9 @@ async fn next_turn_seq(ctx: &Arc<AppContext>, task_id: &str) -> Result<u32> {
 async fn has_queued_followups(ctx: &Arc<AppContext>, task_id: &str) -> Result<bool> {
     let tid = task_id.to_string();
     let list = ctx.run_ws(move |ws| ws.list_queued_followups(&tid)).await?;
-    Ok(list.iter().any(|f| f.status == QueuedFollowupStatus::Queued))
+    Ok(list
+        .iter()
+        .any(|f| f.status == QueuedFollowupStatus::Queued))
 }
 
 async fn pop_next_queued_followup(
@@ -2933,7 +3071,10 @@ async fn pop_next_queued_followup(
     Ok(Some(next))
 }
 
-async fn load_approved_hook_hashes(ctx: &Arc<AppContext>, repo_path: &Path) -> Result<HashSet<String>> {
+async fn load_approved_hook_hashes(
+    ctx: &Arc<AppContext>,
+    repo_path: &Path,
+) -> Result<HashSet<String>> {
     let recipe_file = repo_path.join(".seevon").join("worktree.toml");
     let Ok(bytes) = std::fs::read(&recipe_file) else {
         return Ok(HashSet::new());
@@ -3019,7 +3160,10 @@ async fn wait_until_unblocked(
             return Ok(());
         }
         let cur = reload_task(ctx, task_id).await?;
-        if !matches!(cur.status, TaskStatus::AwaitingApproval | TaskStatus::NeedsInput) {
+        if !matches!(
+            cur.status,
+            TaskStatus::AwaitingApproval | TaskStatus::NeedsInput
+        ) {
             return Ok(());
         }
         tokio::select! {

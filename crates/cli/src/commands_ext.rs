@@ -10,8 +10,8 @@ use seevon_core::{Error, McpAccessConfig, Result, Service};
 use seevon_mcp::{ALL_TOOLSETS, McpServerOptions, serve_stdio};
 use serde_json::{Value, json};
 
-use crate::commands_ws::read_body_input;
 use crate::commands_gitlab::{ManagementCommand, paginated};
+use crate::commands_ws::read_body_input;
 use crate::output::{print_doctor, print_json, s};
 
 fn parse_service(raw: &str) -> Result<Service> {
@@ -19,7 +19,9 @@ fn parse_service(raw: &str) -> Result<Service> {
         "jira" => Ok(Service::Jira),
         "confluence" | "wiki" => Ok(Service::Confluence),
         "gitlab" | "gl" => Ok(Service::Gitlab),
-        other => Err(Error::Other(format!("未知的服务名：{other}（支持 jira / confluence / gitlab）"))),
+        other => Err(Error::Other(format!(
+            "未知的服务名：{other}（支持 jira / confluence / gitlab）"
+        ))),
     }
 }
 
@@ -166,8 +168,12 @@ pub enum JiraIndexCmd {
 #[derive(Subcommand, Debug)]
 pub enum WikiCmd {
     Spaces,
-    Roots { space: String },
-    Children { page: String },
+    Roots {
+        space: String,
+    },
+    Children {
+        page: String,
+    },
     /// 读取页面（默认转为干净 Markdown；--raw 返回原始详情 JSON）
     Get {
         page: String,
@@ -183,19 +189,32 @@ pub enum WikiCmd {
         #[arg(short, long, default_value_t = 20)]
         limit: u32,
     },
-    ByIssue { key: String },
+    ByIssue {
+        key: String,
+    },
     Recent {
         #[arg(short, long, default_value_t = 20)]
         limit: u64,
     },
-    Resolve { url: String },
-    Versions { page: String },
+    Resolve {
+        url: String,
+    },
+    Versions {
+        page: String,
+    },
     /// 列出 Wiki 页面附件清单
-    Attachments { page: String },
+    Attachments {
+        page: String,
+    },
     /// 上传本地文件作为 Wiki 页面附件
-    Upload { page: String, file: String },
+    Upload {
+        page: String,
+        file: String,
+    },
     /// 列出 Wiki 页面评论
-    Comments { page: String },
+    Comments {
+        page: String,
+    },
     Diff {
         page: String,
         #[arg(long)]
@@ -204,7 +223,9 @@ pub enum WikiCmd {
         to: u64,
     },
     /// 无损编辑第 1 步：准备占位符保护会话
-    EditPrepare { page: String },
+    EditPrepare {
+        page: String,
+    },
     /// 无损编辑只读预览：凭 edit_token 预览 Unified Diff（不消耗令牌、不写远端）
     EditPreview {
         edit_token: String,
@@ -279,7 +300,9 @@ pub enum GitlabCmd {
         #[command(flatten)]
         pagination: GitlabPagination,
     },
-    Project { id_or_path: String },
+    Project {
+        id_or_path: String,
+    },
     Branches {
         project_id: u64,
         #[arg(long)]
@@ -310,8 +333,15 @@ pub enum GitlabCmd {
         #[arg(long)]
         per_page: Option<u32>,
     },
-    Commit { project_id: u64, sha: String },
-    Compare { project_id: u64, from: String, to: String },
+    Commit {
+        project_id: u64,
+        sha: String,
+    },
+    Compare {
+        project_id: u64,
+        from: String,
+        to: String,
+    },
     /// 查询项目流水线（Pipelines）列表
     Pipelines {
         project: String,
@@ -380,10 +410,19 @@ pub enum MrCmd {
         #[command(flatten)]
         pagination: GitlabPagination,
     },
-    Get { project: String, iid: u64 },
+    Get {
+        project: String,
+        iid: u64,
+    },
     /// 获取全链路审查上下文（详情 + 审批 + 讨论 + Diff + 关联 Jira）
-    Context { project: String, iid: u64 },
-    Diff { project: String, iid: u64 },
+    Context {
+        project: String,
+        iid: u64,
+    },
+    Diff {
+        project: String,
+        iid: u64,
+    },
     Discussions {
         project: String,
         iid: u64,
@@ -602,7 +641,12 @@ fn copy_executable_atomically(src: &std::path::Path, dst: &std::path::Path) -> R
     Ok(())
 }
 
-pub async fn run_jira(b: &HybridBackend, c: &CallerInfo, cmd: JiraCmd, json_mode: bool) -> Result<()> {
+pub async fn run_jira(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: JiraCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         JiraCmd::Me => {
             let me = b.call(c, "jira_me", json!({})).await?;
@@ -756,7 +800,12 @@ pub async fn run_jira(b: &HybridBackend, c: &CallerInfo, cmd: JiraCmd, json_mode
     Ok(())
 }
 
-pub async fn run_wiki(b: &HybridBackend, c: &CallerInfo, cmd: WikiCmd, json_mode: bool) -> Result<()> {
+pub async fn run_wiki(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: WikiCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         WikiCmd::Spaces => print_json(&b.call(c, "wiki_spaces", json!({})).await?),
         WikiCmd::Roots { space } => print_json(&b.call(c, "wiki_space_roots", json!({ "space": space })).await?),
@@ -859,14 +908,30 @@ pub async fn run_wiki(b: &HybridBackend, c: &CallerInfo, cmd: WikiCmd, json_mode
     Ok(())
 }
 
-pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json_mode: bool) -> Result<()> {
+pub async fn run_gitlab(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: GitlabCmd,
+    _json_mode: bool,
+) -> Result<()> {
     match cmd {
         GitlabCmd::Me => print_json(&b.call(c, "gl_me", json!({})).await?),
         GitlabCmd::Projects { search, pagination } => {
             if pagination.requested() {
-                return paginated(b, c, "projects", json!({"search":search}), pagination.page, pagination.per_page).await;
+                return paginated(
+                    b,
+                    c,
+                    "projects",
+                    json!({"search":search}),
+                    pagination.page,
+                    pagination.per_page,
+                )
+                .await;
             }
-            print_json(&b.call(c, "gl_projects", json!({ "search": search })).await?);
+            print_json(
+                &b.call(c, "gl_projects", json!({ "search": search }))
+                    .await?,
+            );
         }
         GitlabCmd::Project { id_or_path } => {
             let params = match id_or_path.parse::<u64>() {
@@ -875,38 +940,131 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
             };
             print_json(&b.call(c, "gl_project", params).await?);
         }
-        GitlabCmd::Branches { project_id, search, pagination } => {
+        GitlabCmd::Branches {
+            project_id,
+            search,
+            pagination,
+        } => {
             if pagination.requested() {
-                return paginated(b, c, "branches", json!({"project":project_id,"search":search}), pagination.page, pagination.per_page).await;
+                return paginated(
+                    b,
+                    c,
+                    "branches",
+                    json!({"project":project_id,"search":search}),
+                    pagination.page,
+                    pagination.per_page,
+                )
+                .await;
             }
-            print_json(&b.call(c, "gl_branches", json!({ "project": project_id, "search": search })).await?)
+            print_json(
+                &b.call(
+                    c,
+                    "gl_branches",
+                    json!({ "project": project_id, "search": search }),
+                )
+                .await?,
+            )
         }
-        GitlabCmd::Tree { project_id, git_ref, path, pagination } => {
+        GitlabCmd::Tree {
+            project_id,
+            git_ref,
+            path,
+            pagination,
+        } => {
             if pagination.requested() {
-                return paginated(b, c, "tree", json!({"project":project_id,"ref":git_ref,"path":path}), pagination.page, pagination.per_page).await;
+                return paginated(
+                    b,
+                    c,
+                    "tree",
+                    json!({"project":project_id,"ref":git_ref,"path":path}),
+                    pagination.page,
+                    pagination.per_page,
+                )
+                .await;
             }
-            print_json(&b.call(c, "gl_tree", json!({ "project": project_id, "gitRef": git_ref, "path": path })).await?)
+            print_json(
+                &b.call(
+                    c,
+                    "gl_tree",
+                    json!({ "project": project_id, "gitRef": git_ref, "path": path }),
+                )
+                .await?,
+            )
         }
-        GitlabCmd::File { project_id, git_ref, path } => {
-            print_json(&b.call(c, "gl_file", json!({ "project": project_id, "gitRef": git_ref, "path": path })).await?)
-        }
-        GitlabCmd::Commits { project_id, git_ref, path, page, per_page } => {
+        GitlabCmd::File {
+            project_id,
+            git_ref,
+            path,
+        } => print_json(
+            &b.call(
+                c,
+                "gl_file",
+                json!({ "project": project_id, "gitRef": git_ref, "path": path }),
+            )
+            .await?,
+        ),
+        GitlabCmd::Commits {
+            project_id,
+            git_ref,
+            path,
+            page,
+            per_page,
+        } => {
             if per_page.is_some() {
-                let page = u32::try_from(page).map_err(|_| Error::Other("page 超出允许范围".into()))?;
-                return paginated(b, c, "commits", json!({"project":project_id,"ref_name":git_ref,"path":path}), Some(page), per_page).await;
+                let page =
+                    u32::try_from(page).map_err(|_| Error::Other("page 超出允许范围".into()))?;
+                return paginated(
+                    b,
+                    c,
+                    "commits",
+                    json!({"project":project_id,"ref_name":git_ref,"path":path}),
+                    Some(page),
+                    per_page,
+                )
+                .await;
             }
-            print_json(&b.call(c, "gl_commits", json!({ "project": project_id, "gitRef": git_ref, "path": path, "page": page })).await?)
+            print_json(
+                &b.call(
+                    c,
+                    "gl_commits",
+                    json!({ "project": project_id, "gitRef": git_ref, "path": path, "page": page }),
+                )
+                .await?,
+            )
         }
-        GitlabCmd::Commit { project_id, sha } => {
-            print_json(&b.call(c, "gl_commit", json!({ "project": project_id, "sha": sha })).await?)
-        }
-        GitlabCmd::Compare { project_id, from, to } => {
-            print_json(&b.call(c, "gl_compare", json!({ "project": project_id, "from": from, "to": to })).await?)
-        }
-        GitlabCmd::Pipelines { project, git_ref, limit, pagination } => {
+        GitlabCmd::Commit { project_id, sha } => print_json(
+            &b.call(c, "gl_commit", json!({ "project": project_id, "sha": sha }))
+                .await?,
+        ),
+        GitlabCmd::Compare {
+            project_id,
+            from,
+            to,
+        } => print_json(
+            &b.call(
+                c,
+                "gl_compare",
+                json!({ "project": project_id, "from": from, "to": to }),
+            )
+            .await?,
+        ),
+        GitlabCmd::Pipelines {
+            project,
+            git_ref,
+            limit,
+            pagination,
+        } => {
             if pagination.requested() {
                 let per_page = pagination.per_page.or(Some(limit.clamp(1, 100) as u32));
-                return paginated(b, c, "pipelines", json!({"project":project,"ref":git_ref}), pagination.page, per_page).await;
+                return paginated(
+                    b,
+                    c,
+                    "pipelines",
+                    json!({"project":project,"ref":git_ref}),
+                    pagination.page,
+                    per_page,
+                )
+                .await;
             }
             let pid = resolve_gitlab_project_id(b, c, &project).await?;
             print_json(
@@ -918,9 +1076,21 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
                 .await?,
             );
         }
-        GitlabCmd::Jobs { project, pipeline_id, pagination } => {
+        GitlabCmd::Jobs {
+            project,
+            pipeline_id,
+            pagination,
+        } => {
             if pagination.requested() {
-                return paginated(b, c, "jobs", json!({"project":project,"pipeline_id":pipeline_id}), pagination.page, pagination.per_page).await;
+                return paginated(
+                    b,
+                    c,
+                    "jobs",
+                    json!({"project":project,"pipeline_id":pipeline_id}),
+                    pagination.page,
+                    pagination.per_page,
+                )
+                .await;
             }
             let pid = resolve_gitlab_project_id(b, c, &project).await?;
             print_json(
@@ -934,84 +1104,214 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
         }
         GitlabCmd::Read { cmd } => return cmd.run(b, c).await,
         GitlabCmd::Write { cmd } => return cmd.run(b, c).await,
-        GitlabCmd::Mr { cmd } => match cmd {
-            MrCmd::List { scope, state, project, search, labels, milestone, pagination } => {
-                if pagination.requested() || labels.is_some() || milestone.is_some() || (scope.is_some() && project.is_some()) {
-                    return paginated(b, c, "merge_requests", json!({"scope":scope,"state":state,"project":project,"search":search,"labels":labels,"milestone":milestone}), pagination.page, pagination.per_page).await;
+        GitlabCmd::Mr { cmd } => {
+            match cmd {
+                MrCmd::List {
+                    scope,
+                    state,
+                    project,
+                    search,
+                    labels,
+                    milestone,
+                    pagination,
+                } => {
+                    if pagination.requested()
+                        || labels.is_some()
+                        || milestone.is_some()
+                        || (scope.is_some() && project.is_some())
+                    {
+                        return paginated(b, c, "merge_requests", json!({"scope":scope,"state":state,"project":project,"search":search,"labels":labels,"milestone":milestone}), pagination.page, pagination.per_page).await;
+                    }
+                    let q = json!({ "state": state, "search": search });
+                    if let Some(proj) = project {
+                        print_json(
+                            &b.call(
+                                c,
+                                "gl_project_merge_requests",
+                                json!({ "project": proj, "query": q }),
+                            )
+                            .await?,
+                        );
+                    } else {
+                        print_json(&b.call(c, "gl_merge_requests", json!({ "scope": scope.as_deref().unwrap_or("reviewer"), "query": q })).await?);
+                    }
                 }
-                let q = json!({ "state": state, "search": search });
-                if let Some(proj) = project {
-                    print_json(&b.call(c, "gl_project_merge_requests", json!({ "project": proj, "query": q })).await?);
-                } else {
-                    print_json(&b.call(c, "gl_merge_requests", json!({ "scope": scope.as_deref().unwrap_or("reviewer"), "query": q })).await?);
-                }
-            }
-            MrCmd::Get { project, iid } => print_json(&b.call(c, "gl_merge_request", json!({ "project": project, "iid": iid })).await?),
-            MrCmd::Context { project, iid } => print_json(&b.call(c, "gl_mr_context", json!({ "project": project, "iid": iid })).await?),
-            MrCmd::Diff { project, iid } => print_json(&b.call(c, "gl_mr_changes", json!({ "project": project, "iid": iid })).await?),
-            MrCmd::Discussions { project, iid, pagination } => {
-                if pagination.requested() {
-                    return paginated(b, c, "mr_discussions", json!({"project":project,"iid":iid}), pagination.page, pagination.per_page).await;
-                }
-                print_json(&b.call(c, "gl_mr_discussions", json!({ "project": project, "iid": iid })).await?);
-            }
-            MrCmd::Create { project, source, target, title, description, squash, remove_source } => {
-                print_json(
+                MrCmd::Get { project, iid } => print_json(
                     &b.call(
                         c,
-                        "gl_mr_create",
-                        json!({
-                            "project": project,
-                            "mr": {
-                                "sourceBranch": source,
-                                "targetBranch": target,
-                                "title": title,
-                                "description": description,
-                                "squash": squash,
-                                "removeSourceBranch": remove_source
-                            }
-                        }),
+                        "gl_merge_request",
+                        json!({ "project": project, "iid": iid }),
                     )
                     .await?,
-                );
-            }
-            MrCmd::Note { project, iid, body, position, position_file } => {
-                let position: Option<Value> = if position.is_some() || position_file.is_some() {
-                    let value: Value = serde_json::from_str(&read_body_input(position, position_file)?)?;
-                    if !value.is_object() {
-                        return Err(Error::Other("行级评论坐标必须是 JSON 对象".into()));
+                ),
+                MrCmd::Context { project, iid } => print_json(
+                    &b.call(
+                        c,
+                        "gl_mr_context",
+                        json!({ "project": project, "iid": iid }),
+                    )
+                    .await?,
+                ),
+                MrCmd::Diff { project, iid } => print_json(
+                    &b.call(
+                        c,
+                        "gl_mr_changes",
+                        json!({ "project": project, "iid": iid }),
+                    )
+                    .await?,
+                ),
+                MrCmd::Discussions {
+                    project,
+                    iid,
+                    pagination,
+                } => {
+                    if pagination.requested() {
+                        return paginated(
+                            b,
+                            c,
+                            "mr_discussions",
+                            json!({"project":project,"iid":iid}),
+                            pagination.page,
+                            pagination.per_page,
+                        )
+                        .await;
                     }
-                    Some(value)
-                } else {
-                    None
-                };
-                print_json(&b.call(c, "gl_mr_add_note", json!({ "project": project, "iid": iid, "body": body, "position": position })).await?);
-            }
-            MrCmd::Reply { project, iid, discussion, body } => {
-                print_json(&b.call(c, "gl_mr_reply", json!({"project":project,"iid":iid,"discussion":discussion,"body":body})).await?);
-            }
-            MrCmd::Resolve { project, iid, discussion, undo } => {
-                print_json(&b.call(c, "gl_mr_resolve", json!({"project":project,"iid":iid,"discussion":discussion,"resolved":!undo})).await?);
-            }
-            MrCmd::Update { project, iid, title, description, target, state, labels, reviewer_ids, clear_reviewers, assignee_ids, clear_assignees, milestone_id } => {
-                let reviewers = if clear_reviewers { Some(Vec::new()) } else { reviewer_ids };
-                let assignees = if clear_assignees { Some(Vec::new()) } else { assignee_ids };
-                let update = json!({"title":title,"description":description,"targetBranch":target,"stateEvent":state,"labels":labels,"reviewerIds":reviewers,"assigneeIds":assignees,"milestoneId":milestone_id});
-                print_json(&b.call(c, "gl_mr_update", json!({"project":project,"iid":iid,"update":update})).await?);
-            }
-            MrCmd::Rebase { project, iid, skip_ci } => {
-                print_json(&b.call(c, "gl_write", json!({"action":"mr_rebase","arguments":{"project":project,"iid":iid,"skip_ci":skip_ci}})).await?);
-            }
-            MrCmd::Approve { project, iid, undo } => {
-                print_json(&b.call(c, "gl_mr_approve", json!({ "project": project, "iid": iid, "approve": !undo })).await?);
-            }
-            MrCmd::Merge { project, iid, squash, remove_source, yes } => {
-                if !yes {
-                    return Err(Error::PolicyDenied(
+                    print_json(
+                        &b.call(
+                            c,
+                            "gl_mr_discussions",
+                            json!({ "project": project, "iid": iid }),
+                        )
+                        .await?,
+                    );
+                }
+                MrCmd::Create {
+                    project,
+                    source,
+                    target,
+                    title,
+                    description,
+                    squash,
+                    remove_source,
+                } => {
+                    print_json(
+                        &b.call(
+                            c,
+                            "gl_mr_create",
+                            json!({
+                                "project": project,
+                                "mr": {
+                                    "sourceBranch": source,
+                                    "targetBranch": target,
+                                    "title": title,
+                                    "description": description,
+                                    "squash": squash,
+                                    "removeSourceBranch": remove_source
+                                }
+                            }),
+                        )
+                        .await?,
+                    );
+                }
+                MrCmd::Note {
+                    project,
+                    iid,
+                    body,
+                    position,
+                    position_file,
+                } => {
+                    let position: Option<Value> = if position.is_some() || position_file.is_some() {
+                        let value: Value =
+                            serde_json::from_str(&read_body_input(position, position_file)?)?;
+                        if !value.is_object() {
+                            return Err(Error::Other("行级评论坐标必须是 JSON 对象".into()));
+                        }
+                        Some(value)
+                    } else {
+                        None
+                    };
+                    print_json(&b.call(c, "gl_mr_add_note", json!({ "project": project, "iid": iid, "body": body, "position": position })).await?);
+                }
+                MrCmd::Reply {
+                    project,
+                    iid,
+                    discussion,
+                    body,
+                } => {
+                    print_json(&b.call(c, "gl_mr_reply", json!({"project":project,"iid":iid,"discussion":discussion,"body":body})).await?);
+                }
+                MrCmd::Resolve {
+                    project,
+                    iid,
+                    discussion,
+                    undo,
+                } => {
+                    print_json(&b.call(c, "gl_mr_resolve", json!({"project":project,"iid":iid,"discussion":discussion,"resolved":!undo})).await?);
+                }
+                MrCmd::Update {
+                    project,
+                    iid,
+                    title,
+                    description,
+                    target,
+                    state,
+                    labels,
+                    reviewer_ids,
+                    clear_reviewers,
+                    assignee_ids,
+                    clear_assignees,
+                    milestone_id,
+                } => {
+                    let reviewers = if clear_reviewers {
+                        Some(Vec::new())
+                    } else {
+                        reviewer_ids
+                    };
+                    let assignees = if clear_assignees {
+                        Some(Vec::new())
+                    } else {
+                        assignee_ids
+                    };
+                    let update = json!({"title":title,"description":description,"targetBranch":target,"stateEvent":state,"labels":labels,"reviewerIds":reviewers,"assigneeIds":assignees,"milestoneId":milestone_id});
+                    print_json(
+                        &b.call(
+                            c,
+                            "gl_mr_update",
+                            json!({"project":project,"iid":iid,"update":update}),
+                        )
+                        .await?,
+                    );
+                }
+                MrCmd::Rebase {
+                    project,
+                    iid,
+                    skip_ci,
+                } => {
+                    print_json(&b.call(c, "gl_write", json!({"action":"mr_rebase","arguments":{"project":project,"iid":iid,"skip_ci":skip_ci}})).await?);
+                }
+                MrCmd::Approve { project, iid, undo } => {
+                    print_json(
+                        &b.call(
+                            c,
+                            "gl_mr_approve",
+                            json!({ "project": project, "iid": iid, "approve": !undo }),
+                        )
+                        .await?,
+                    );
+                }
+                MrCmd::Merge {
+                    project,
+                    iid,
+                    squash,
+                    remove_source,
+                    yes,
+                } => {
+                    if !yes {
+                        return Err(Error::PolicyDenied(
                         "合并 Merge Request 属于不可逆操作，请核对目标分支后显式附加 `--yes` 确认执行".into(),
                     ));
-                }
-                print_json(
+                    }
+                    print_json(
                     &b.call(
                         c,
                         "gl_mr_merge",
@@ -1019,8 +1319,9 @@ pub async fn run_gitlab(b: &HybridBackend, c: &CallerInfo, cmd: GitlabCmd, _json
                     )
                     .await?,
                 );
+                }
             }
-        },
+        }
     }
     Ok(())
 }
@@ -1030,7 +1331,13 @@ pub async fn run_coderef(b: &HybridBackend, c: &CallerInfo, cmd: CodeRefCmd) -> 
         CodeRefCmd::FromIssue { key } => {
             print_json(&b.call(c, "issue_code_refs", json!({ "key": key })).await?);
         }
-        CodeRefCmd::ToIssues { project, mr, branch, sha, text } => {
+        CodeRefCmd::ToIssues {
+            project,
+            mr,
+            branch,
+            sha,
+            text,
+        } => {
             print_json(
                 &b.call(
                     c,
@@ -1044,9 +1351,16 @@ pub async fn run_coderef(b: &HybridBackend, c: &CallerInfo, cmd: CodeRefCmd) -> 
     Ok(())
 }
 
-pub async fn run_doctor(b: &HybridBackend, c: &CallerInfo, offline: bool, json_mode: bool) -> Result<()> {
+pub async fn run_doctor(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    offline: bool,
+    json_mode: bool,
+) -> Result<()> {
     let ipc_pid = probe_desktop_ipc(&b.paths).await;
-    let v = b.call(c, "doctor", json!({ "probeNetwork": !offline })).await?;
+    let v = b
+        .call(c, "doctor", json!({ "probeNetwork": !offline }))
+        .await?;
     print_doctor(&v, ipc_pid, json_mode);
     Ok(())
 }
@@ -1064,7 +1378,10 @@ pub async fn run_config(b: &HybridBackend, c: &CallerInfo, cmd: ConfigCmd) -> Re
             let mut base_urls: HashMap<String, String> = HashMap::new();
             if let Some(arr) = cur.get("services").and_then(Value::as_array) {
                 for item in arr {
-                    if let (Some(k), Some(u)) = (item.get("service").and_then(Value::as_str), item.get("baseUrl").and_then(Value::as_str)) {
+                    if let (Some(k), Some(u)) = (
+                        item.get("service").and_then(Value::as_str),
+                        item.get("baseUrl").and_then(Value::as_str),
+                    ) {
                         base_urls.insert(k.to_string(), u.to_string());
                     }
                 }
@@ -1093,7 +1410,10 @@ pub async fn run_config(b: &HybridBackend, c: &CallerInfo, cmd: ConfigCmd) -> Re
             let mut base_urls: HashMap<String, String> = HashMap::new();
             if let Some(arr) = cur.get("services").and_then(Value::as_array) {
                 for item in arr {
-                    if let (Some(k), Some(u)) = (item.get("service").and_then(Value::as_str), item.get("baseUrl").and_then(Value::as_str)) {
+                    if let (Some(k), Some(u)) = (
+                        item.get("service").and_then(Value::as_str),
+                        item.get("baseUrl").and_then(Value::as_str),
+                    ) {
                         base_urls.insert(k.to_string(), u.to_string());
                     }
                 }
@@ -1116,10 +1436,16 @@ pub async fn run_config(b: &HybridBackend, c: &CallerInfo, cmd: ConfigCmd) -> Re
                 .await?;
             print_json(&res);
         }
-        ConfigCmd::Mcp { read_only, allow_write } => {
-            let cur: McpAccessConfig = serde_json::from_value(b.call(c, "mcp_get_settings", json!({})).await?)?;
+        ConfigCmd::Mcp {
+            read_only,
+            allow_write,
+        } => {
+            let cur: McpAccessConfig =
+                serde_json::from_value(b.call(c, "mcp_get_settings", json!({})).await?)?;
             let allow_services = match allow_write {
-                Some(raw) if raw.trim().eq_ignore_ascii_case("none") || raw.trim().is_empty() => Vec::new(),
+                Some(raw) if raw.trim().eq_ignore_ascii_case("none") || raw.trim().is_empty() => {
+                    Vec::new()
+                }
                 Some(raw) => raw
                     .split(',')
                     .filter(|s| !s.trim().is_empty())
@@ -1132,25 +1458,39 @@ pub async fn run_config(b: &HybridBackend, c: &CallerInfo, cmd: ConfigCmd) -> Re
                 allow_write_services: allow_services,
                 enabled_toolsets: cur.enabled_toolsets,
             };
-            print_json(&b.call(c, "mcp_save_settings", json!({ "settings": next })).await?);
+            print_json(
+                &b.call(c, "mcp_save_settings", json!({ "settings": next }))
+                    .await?,
+            );
         }
     }
     Ok(())
 }
 
-pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode: bool) -> Result<()> {
+pub async fn run_auth(
+    b: &HybridBackend,
+    c: &CallerInfo,
+    cmd: AuthCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
         AuthCmd::Status => {
             let settings = b.call(c, "get_settings", json!({})).await?;
             let web = b.call(c, "web_access_status", json!({})).await?;
             print_json(&json!({ "services": settings["services"], "webAccess": web }));
         }
-        AuthCmd::SetToken { service, token, stdin } => {
+        AuthCmd::SetToken {
+            service,
+            token,
+            stdin,
+        } => {
             let svc = parse_service(&service)?;
             let tok = if stdin {
                 read_body_input(None, Some("-".into()))?.trim().to_string()
             } else {
-                token.ok_or_else(|| Error::Other("请传入 --token <TOKEN> 或使用 --stdin 从标准输入提供".into()))?
+                token.ok_or_else(|| {
+                    Error::Other("请传入 --token <TOKEN> 或使用 --stdin 从标准输入提供".into())
+                })?
             };
             if tok.is_empty() {
                 return Err(Error::Other("Token 不能为空".into()));
@@ -1159,7 +1499,10 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode
             let mut base_urls: HashMap<String, String> = HashMap::new();
             if let Some(arr) = cur.get("services").and_then(Value::as_array) {
                 for item in arr {
-                    if let (Some(k), Some(u)) = (item.get("service").and_then(Value::as_str), item.get("baseUrl").and_then(Value::as_str)) {
+                    if let (Some(k), Some(u)) = (
+                        item.get("service").and_then(Value::as_str),
+                        item.get("baseUrl").and_then(Value::as_str),
+                    ) {
                         base_urls.insert(k.to_string(), u.to_string());
                     }
                 }
@@ -1249,7 +1592,10 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode
             let mut results = Vec::with_capacity(list.len());
             let mut first_err: Option<Error> = None;
             for svc in list {
-                match b.call(c, "test_connection", json!({ "service": svc })).await {
+                match b
+                    .call(c, "test_connection", json!({ "service": svc }))
+                    .await
+                {
                     Ok(info) => {
                         if !json_mode {
                             println!(
@@ -1257,7 +1603,9 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode
                                 svc.label(),
                                 s(&info, "displayName"),
                                 s(&info, "username"),
-                                info.get("serverVersion").and_then(Value::as_str).unwrap_or("未知")
+                                info.get("serverVersion")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("未知")
                             );
                         }
                         results.push(json!({
@@ -1303,10 +1651,15 @@ pub async fn run_auth(b: &HybridBackend, c: &CallerInfo, cmd: AuthCmd, json_mode
                 print_json(&res);
             } else {
                 let created = res.get("created").and_then(Value::as_bool).unwrap_or(false);
-                let count = res.get("migratedCount").and_then(Value::as_u64).unwrap_or(0);
+                let count = res
+                    .get("migratedCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let path = s(&res, "path");
                 if created {
-                    println!("✓ 已切换为本机私有 0600 凭据存储：{path}（无损迁移 {count} 项凭据，后续重装零钥匙串弹窗）");
+                    println!(
+                        "✓ 已切换为本机私有 0600 凭据存储：{path}（无损迁移 {count} 项凭据，后续重装零钥匙串弹窗）"
+                    );
                 } else {
                     println!("✓ 当前已启用本机私有 0600 凭据存储：{path}");
                 }
@@ -1358,15 +1711,37 @@ fn build_mcp_override(
     }))
 }
 
-pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpCmd, json_mode: bool) -> Result<()> {
+pub async fn run_mcp(
+    backend: Arc<HybridBackend>,
+    caller: &CallerInfo,
+    cmd: McpCmd,
+    json_mode: bool,
+) -> Result<()> {
     match cmd {
-        McpCmd::Serve { read_only, toolsets, allow_write } => {
-            let policy_override = build_mcp_override(caller.force_read_only, read_only, toolsets, allow_write)?;
-            serve_stdio(backend, McpServerOptions { policy_override, ..Default::default() }).await
+        McpCmd::Serve {
+            read_only,
+            toolsets,
+            allow_write,
+        } => {
+            let policy_override =
+                build_mcp_override(caller.force_read_only, read_only, toolsets, allow_write)?;
+            serve_stdio(
+                backend,
+                McpServerOptions {
+                    policy_override,
+                    ..Default::default()
+                },
+            )
+            .await
         }
-        McpCmd::Tools { read_only, toolsets, allow_write } => {
+        McpCmd::Tools {
+            read_only,
+            toolsets,
+            allow_write,
+        } => {
             let ov = build_mcp_override(caller.force_read_only, read_only, toolsets, allow_write)?;
-            let base: McpAccessConfig = serde_json::from_value(backend.call(caller, "mcp_get_settings", json!({})).await?)?;
+            let base: McpAccessConfig =
+                serde_json::from_value(backend.call(caller, "mcp_get_settings", json!({})).await?)?;
             let policy = base.with_override(ov.as_ref());
             let catalog = seevon_mcp::tools::catalog();
             let active: Vec<Value> = catalog
@@ -1384,14 +1759,27 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
             if json_mode {
                 print_json(&Value::Array(active));
             } else {
-                println!("当前策略下启用 {} / {} 个 MCP 工具：", active.len(), catalog.len());
+                println!(
+                    "当前策略下启用 {} / {} 个 MCP 工具：",
+                    active.len(),
+                    catalog.len()
+                );
                 for t in active {
-                    println!("  [{:<10}] {:<28} ({})", s(&t, "toolset"), s(&t, "name"), s(&t, "risk"));
+                    println!(
+                        "  [{:<10}] {:<28} ({})",
+                        s(&t, "toolset"),
+                        s(&t, "name"),
+                        s(&t, "risk")
+                    );
                 }
             }
             Ok(())
         }
-        McpCmd::Install { target, allow_write, read_only } => {
+        McpCmd::Install {
+            target,
+            allow_write,
+            read_only,
+        } => {
             let normalized_target = target.trim().to_ascii_lowercase();
             const VALID_TARGETS: &[&str] = &[
                 "snippet",
@@ -1416,8 +1804,7 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                 }
             }
 
-            let exe = std::env::current_exe()
-                .unwrap_or_else(|_| PathBuf::from("seevon"));
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("seevon"));
             let mut mcp_args = vec!["mcp".to_string(), "serve".to_string()];
             if read_only {
                 mcp_args.push("--read-only".into());
@@ -1432,7 +1819,11 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                     .or_else(|| std::env::var_os("USERPROFILE"))
                     .map(PathBuf::from)
                     .ok_or_else(|| Error::Other("无法解析用户主目录".into()))?;
-                let link = home.join(".local").join("bin").join(if cfg!(windows) { "seevon.exe" } else { "seevon" });
+                let link = home.join(".local").join("bin").join(if cfg!(windows) {
+                    "seevon.exe"
+                } else {
+                    "seevon"
+                });
                 if let Some(p) = link.parent() {
                     std::fs::create_dir_all(p)?;
                 }
@@ -1459,7 +1850,11 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                         "sourcePath": exe.to_string_lossy(),
                     }));
                 } else if use_copy {
-                    println!("✓ 已复制可执行文件：{} <- {}", link.display(), exe.display());
+                    println!(
+                        "✓ 已复制可执行文件：{} <- {}",
+                        link.display(),
+                        exe.display()
+                    );
                 } else {
                     println!("✓ 已安装命令软链：{} -> {}", link.display(), exe.display());
                 }
@@ -1477,7 +1872,11 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
             });
             match normalized_target.as_str() {
                 "claude-code" => {
-                    let shell_cmd = format!("claude mcp add seevon -- \"{}\" {}", cmd_str, mcp_args.join(" "));
+                    let shell_cmd = format!(
+                        "claude mcp add seevon -- \"{}\" {}",
+                        cmd_str,
+                        mcp_args.join(" ")
+                    );
                     if json_mode {
                         print_json(&json!({
                             "target": "claude-code",
@@ -1491,7 +1890,8 @@ pub async fn run_mcp(backend: Arc<HybridBackend>, caller: &CallerInfo, cmd: McpC
                     }
                 }
                 "codex" => {
-                    let quoted_args: Vec<String> = mcp_args.iter().map(|a| format!("\"{a}\"")).collect();
+                    let quoted_args: Vec<String> =
+                        mcp_args.iter().map(|a| format!("\"{a}\"")).collect();
                     let toml_snippet = format!(
                         "[mcp_servers.seevon]\ncommand = \"{}\"\nargs = [{}]",
                         cmd_str,
@@ -1534,9 +1934,16 @@ pub fn print_completions(shell: &str) -> Result<()> {
         }
         "powershell" => println!(
             "Register-ArgumentCompleter -Native -CommandName seevon -ScriptBlock {{ param($wordToComplete) @({}) | Where-Object {{ $_ -like \"$wordToComplete*\" }} }}",
-            subs.split_whitespace().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(",")
+            subs.split_whitespace()
+                .map(|s| format!("'{s}'"))
+                .collect::<Vec<_>>()
+                .join(",")
         ),
-        other => return Err(Error::Other(format!("不支持的 Shell：{other}（可选 zsh / bash / fish / powershell）"))),
+        other => {
+            return Err(Error::Other(format!(
+                "不支持的 Shell：{other}（可选 zsh / bash / fish / powershell）"
+            )));
+        }
     }
     Ok(())
 }
@@ -1548,7 +1955,9 @@ mod tests {
 
     #[test]
     fn detects_appimage_mount_paths() {
-        assert!(is_appimage_runtime(Path::new("/tmp/.mount_SeevonAbCdEf/usr/bin/seevon")));
+        assert!(is_appimage_runtime(Path::new(
+            "/tmp/.mount_SeevonAbCdEf/usr/bin/seevon"
+        )));
         if std::env::var_os("APPIMAGE").is_none() {
             assert!(!is_appimage_runtime(Path::new("/usr/local/bin/seevon")));
         }

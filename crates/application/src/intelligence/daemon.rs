@@ -12,8 +12,8 @@ use serde_json::json;
 
 use crate::context::AppContext;
 use crate::ipc::{
-    IpcCallOutcome, exe_stamp_of, probe_daemon_ipc, start_daemon_ipc_server, subscribe_endpoint_events,
-    try_call_daemon_ipc_detailed,
+    IpcCallOutcome, exe_stamp_of, probe_daemon_ipc, start_daemon_ipc_server,
+    subscribe_endpoint_events, try_call_daemon_ipc_detailed,
 };
 use crate::policy::CallerInfo;
 
@@ -38,7 +38,11 @@ pub async fn daemon_status(ctx: &Arc<AppContext>) -> Result<DaemonStatus> {
             enabled,
             pid: Some(std::process::id()),
             started_at: None,
-            transport: Some(if cfg!(unix) { "unix".into() } else { "tcp".into() }),
+            transport: Some(if cfg!(unix) {
+                "unix".into()
+            } else {
+                "tcp".into()
+            }),
             active_tasks,
         });
     }
@@ -53,7 +57,9 @@ pub async fn daemon_status(ctx: &Arc<AppContext>) -> Result<DaemonStatus> {
         )
         .await
         {
-            IpcCallOutcome::Completed(Ok(v)) => v.get("activeTasks").and_then(|n| n.as_u64()).unwrap_or(0) as usize,
+            IpcCallOutcome::Completed(Ok(v)) => {
+                v.get("activeTasks").and_then(|n| n.as_u64()).unwrap_or(0) as usize
+            }
             _ => 0,
         };
         return Ok(DaemonStatus {
@@ -214,7 +220,9 @@ pub async fn ensure_daemon_started(
         }
         tokio::time::sleep(Duration::from_millis(75)).await;
     }
-    Err(Error::Other("后台守护进程启动超时，未检测到就绪 IPC 端点".into()))
+    Err(Error::Other(
+        "后台守护进程启动超时，未检测到就绪 IPC 端点".into(),
+    ))
 }
 
 /// 供桌面 GUI 进程启动后台流式事件桥：当外部 `seevon daemon serve` 在线时，实时订阅其事件流并转发至本进程 `EventSink`。
@@ -272,7 +280,11 @@ fn resolve_seevon_cli_binary(explicit: Option<&Path>) -> Result<PathBuf> {
         return Ok(p.to_path_buf());
     }
     if let Ok(cur) = std::env::current_exe() {
-        let exe_name = if cfg!(windows) { "seevon.exe" } else { "seevon" };
+        let exe_name = if cfg!(windows) {
+            "seevon.exe"
+        } else {
+            "seevon"
+        };
         if cur.file_name().and_then(|n| n.to_str()) == Some(exe_name) {
             return Ok(cur);
         }
@@ -299,7 +311,9 @@ fn resolve_seevon_cli_binary(explicit: Option<&Path>) -> Result<PathBuf> {
     if let Some(found) = seevon_agent_gateway::resolve_binary(None, &["seevon"]) {
         return Ok(found);
     }
-    Err(Error::Other("未找到 `seevon` CLI 可执行文件，无法拉起独立守护进程".into()))
+    Err(Error::Other(
+        "未找到 `seevon` CLI 可执行文件，无法拉起独立守护进程".into(),
+    ))
 }
 
 /// 判断目标调用是否应自动转发至在线的外部 `seevon daemon serve` 守护进程。

@@ -8,9 +8,9 @@ mod model;
 
 use std::path::Path;
 
+use reqwest::{Client, RequestBuilder};
 use seevon_core::http::check;
 use seevon_core::{ConnectionInfo, Error, Result, Service};
-use reqwest::{Client, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,21 +25,40 @@ pub struct JiraClient {
 
 /// 列表视图需要的字段，避免一次拉取全部字段。
 const LIST_FIELDS: &[&str] = &[
-    "summary", "status", "issuetype", "priority", "project", "updated", "created", "duedate",
-    "assignee", "reporter", "resolution", "lastViewed",
+    "summary",
+    "status",
+    "issuetype",
+    "priority",
+    "project",
+    "updated",
+    "created",
+    "duedate",
+    "assignee",
+    "reporter",
+    "resolution",
+    "lastViewed",
 ];
 
 /// 识别完整问题键，并统一大小写和粘贴时常见的连字符。
 pub fn normalize_issue_key(text: &str) -> Option<String> {
-    let text = text.trim().replace(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{ff0d}'], "-");
+    let text = text.trim().replace(
+        [
+            '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}',
+            '\u{ff0d}',
+        ],
+        "-",
+    );
     looks_like_key(&text).then(|| text.to_ascii_uppercase())
 }
 
 fn summarize_issue(item: Value, extra: &[String]) -> Result<IssueSummary> {
-    let extra_fields = extra.iter().filter_map(|id| {
-        let text = fields::value_text(&item["fields"][id.as_str()]);
-        (!text.is_empty()).then(|| (id.clone(), text))
-    }).collect();
+    let extra_fields = extra
+        .iter()
+        .filter_map(|id| {
+            let text = fields::value_text(&item["fields"][id.as_str()]);
+            (!text.is_empty()).then(|| (id.clone(), text))
+        })
+        .collect();
     let mut issue = IssueSummary::from_raw(serde_json::from_value::<RawIssue>(item)?);
     issue.extra = extra_fields;
     Ok(issue)
@@ -60,7 +79,11 @@ struct Myself {
 
 impl JiraClient {
     pub fn new(http: Client, base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self { http, base_url: base_url.into(), token: token.into() }
+        Self {
+            http,
+            base_url: base_url.into(),
+            token: token.into(),
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -98,18 +121,28 @@ impl JiraClient {
     /// 问题上指向 Confluence 页面的远程链接（页面中用 Jira 宏引用问题时由 Confluence 自动创建），返回页面 id。
     /// 链接里的地址可能是 Wiki 的旧域名，因此从 `globalId`（`appId=…&pageId=…`）或地址中取页面 id。
     pub async fn wiki_page_links(&self, key: &str) -> Result<Vec<String>> {
-        let raw = self.get_json(self.get(&format!("/rest/api/2/issue/{key}/remotelink"))).await?;
+        let raw = self
+            .get_json(self.get(&format!("/rest/api/2/issue/{key}/remotelink")))
+            .await?;
         let mut ids: Vec<String> = Vec::new();
         for link in raw.as_array().into_iter().flatten() {
             if link["application"]["type"] != "com.atlassian.confluence" {
                 continue;
             }
-            let from_global = link["globalId"].as_str().and_then(|g| g.split('&').find_map(|p| p.strip_prefix("pageId=")));
-            let from_url = link["object"]["url"].as_str().and_then(|u| u.split("pageId=").nth(1)).map(|r| r.split(['&', '#']).next().unwrap_or(r));
-            if let Some(id) = from_global.or(from_url).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-                && !ids.iter().any(|x| x == id) {
-                    ids.push(id.to_string());
-                }
+            let from_global = link["globalId"]
+                .as_str()
+                .and_then(|g| g.split('&').find_map(|p| p.strip_prefix("pageId=")));
+            let from_url = link["object"]["url"]
+                .as_str()
+                .and_then(|u| u.split("pageId=").nth(1))
+                .map(|r| r.split(['&', '#']).next().unwrap_or(r));
+            if let Some(id) = from_global
+                .or(from_url)
+                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                && !ids.iter().any(|x| x == id)
+            {
+                ids.push(id.to_string());
+            }
         }
         Ok(ids)
     }
@@ -121,14 +154,22 @@ impl JiraClient {
 
     /// 当前用户的用户名。
     pub async fn my_username(&self) -> Result<String> {
-        let me: Myself = check(self.get("/rest/api/2/myself").send().await?).await?.json().await?;
+        let me: Myself = check(self.get("/rest/api/2/myself").send().await?)
+            .await?
+            .json()
+            .await?;
         Ok(me.name)
     }
 
     pub async fn connection_info(&self) -> Result<ConnectionInfo> {
-        let me: Myself = check(self.get("/rest/api/2/myself").send().await?).await?.json().await?;
-        let info: ServerInfo =
-            check(self.get("/rest/api/2/serverInfo").send().await?).await?.json().await?;
+        let me: Myself = check(self.get("/rest/api/2/myself").send().await?)
+            .await?
+            .json()
+            .await?;
+        let info: ServerInfo = check(self.get("/rest/api/2/serverInfo").send().await?)
+            .await?
+            .json()
+            .await?;
         Ok(ConnectionInfo {
             service: Service::Jira,
             username: me.name,
@@ -140,11 +181,18 @@ impl JiraClient {
     /// 按 JQL 搜索，返回列表视图所需的精简数据。
     /// 使用 GET（只读、可安全重试），JQL 放在查询参数中。
     pub async fn search(&self, jql: &str, start_at: u32, max_results: u32) -> Result<SearchResult> {
-        self.search_with_fields(jql, start_at, max_results, &[]).await
+        self.search_with_fields(jql, start_at, max_results, &[])
+            .await
     }
 
     /// 同 [`search`](Self::search)，并带回 `extra` 中列出的字段（显示为文本）。
-    pub async fn search_with_fields(&self, jql: &str, start_at: u32, max_results: u32, extra: &[String]) -> Result<SearchResult> {
+    pub async fn search_with_fields(
+        &self,
+        jql: &str,
+        start_at: u32,
+        max_results: u32,
+        extra: &[String],
+    ) -> Result<SearchResult> {
         let mut fields: Vec<&str> = LIST_FIELDS.to_vec();
         fields.extend(extra.iter().map(String::as_str));
         let raw: Value = check(
@@ -161,17 +209,27 @@ impl JiraClient {
         .await?
         .json()
         .await?;
-        let issues = raw["issues"].as_array().into_iter().flatten().cloned()
-            .map(|item| summarize_issue(item, extra)).collect::<Result<_>>()?;
-        Ok(SearchResult { total: raw["total"].as_u64().unwrap_or(0) as u32, issues })
+        let issues = raw["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .map(|item| summarize_issue(item, extra))
+            .collect::<Result<_>>()?;
+        Ok(SearchResult {
+            total: raw["total"].as_u64().unwrap_or(0) as u32,
+            issues,
+        })
     }
 
     /// 直接按键取摘要，支持 Jira 返回已移动工单的当前问题键。
     pub async fn lookup_issue(&self, key: &str, extra: &[String]) -> Result<Option<IssueSummary>> {
-        let key = normalize_issue_key(key).ok_or_else(|| Error::Other("无效的 Jira 问题号".into()))?;
+        let key =
+            normalize_issue_key(key).ok_or_else(|| Error::Other("无效的 Jira 问题号".into()))?;
         let mut fields: Vec<&str> = LIST_FIELDS.to_vec();
         fields.extend(extra.iter().map(String::as_str));
-        let response = self.get(&format!("/rest/api/2/issue/{key}"))
+        let response = self
+            .get(&format!("/rest/api/2/issue/{key}"))
             .query(&[("fields", fields.join(","))])
             .send()
             .await?;
@@ -238,14 +296,22 @@ impl JiraClient {
             body["fields"] = fields;
         }
         check(
-            self.post(&format!("/rest/api/2/issue/{key}/transitions")).json(&body).send().await?,
+            self.post(&format!("/rest/api/2/issue/{key}/transitions"))
+                .json(&body)
+                .send()
+                .await?,
         )
         .await?;
         Ok(())
     }
 
     /// 添加评论。`body` 使用 Jira wiki markup，`visibility` 为空表示所有用户可见；返回渲染后的评论。
-    pub async fn add_comment(&self, key: &str, body: &str, visibility: Option<&CommentVisibility>) -> Result<Comment> {
+    pub async fn add_comment(
+        &self,
+        key: &str,
+        body: &str,
+        visibility: Option<&CommentVisibility>,
+    ) -> Result<Comment> {
         let created: RawComment = check(
             self.post(&format!("/rest/api/2/issue/{key}/comment"))
                 .query(&[("expand", "renderedBody")])
@@ -260,7 +326,13 @@ impl JiraClient {
     }
 
     /// 修改评论（同时提交可见范围，保持不变或按需修改），返回渲染后的评论。
-    pub async fn update_comment(&self, key: &str, id: &str, body: &str, visibility: Option<&CommentVisibility>) -> Result<Comment> {
+    pub async fn update_comment(
+        &self,
+        key: &str,
+        id: &str,
+        body: &str,
+        visibility: Option<&CommentVisibility>,
+    ) -> Result<Comment> {
         let updated: RawComment = check(
             self.put(&format!("/rest/api/2/issue/{key}/comment/{id}"))
                 .query(&[("expand", "renderedBody")])
@@ -275,17 +347,28 @@ impl JiraClient {
     }
 
     pub async fn delete_comment(&self, key: &str, id: &str) -> Result<()> {
-        check(self.delete(&format!("/rest/api/2/issue/{key}/comment/{id}")).send().await?).await?;
+        check(
+            self.delete(&format!("/rest/api/2/issue/{key}/comment/{id}"))
+                .send()
+                .await?,
+        )
+        .await?;
         Ok(())
     }
 
     /// 上传本地文件作为附件。
     pub async fn upload_attachment(&self, key: &str, path: &Path) -> Result<Vec<Attachment>> {
-        self.upload_attachment_with_progress(key, path, |_, _| {}).await
+        self.upload_attachment_with_progress(key, path, |_, _| {})
+            .await
     }
 
     /// 流式上传本地文件作为附件，并在发送过程中按已发送字节数回调 `on_progress(sent, total)`。
-    pub async fn upload_attachment_with_progress<F>(&self, key: &str, path: &Path, on_progress: F) -> Result<Vec<Attachment>>
+    pub async fn upload_attachment_with_progress<F>(
+        &self,
+        key: &str,
+        path: &Path,
+        on_progress: F,
+    ) -> Result<Vec<Attachment>>
     where
         F: Fn(u64, u64) + Send + Sync + 'static,
     {
@@ -305,14 +388,23 @@ impl JiraClient {
         let suffix = format!("\r\n--{boundary}--\r\n");
         let content_length = prefix.len() as u64 + file_len + suffix.len() as u64;
 
-        let stream = MultipartFileStream::new(bytes::Bytes::from(prefix), file, file_len, bytes::Bytes::from(suffix), Box::new(on_progress));
+        let stream = MultipartFileStream::new(
+            bytes::Bytes::from(prefix),
+            file,
+            file_len,
+            bytes::Bytes::from(suffix),
+            Box::new(on_progress),
+        );
         let body = reqwest::Body::wrap_stream(stream);
 
         let created: Vec<RawAttachment> = check(
             self.post(&format!("/rest/api/2/issue/{key}/attachments"))
                 // Jira 对附件上传要求关闭 XSRF 校验
                 .header("X-Atlassian-Token", "no-check")
-                .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                .header(
+                    reqwest::header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
                 .header(reqwest::header::CONTENT_LENGTH, content_length)
                 .body(body)
                 .send()
@@ -326,7 +418,12 @@ impl JiraClient {
 
     /// 删除指定 id 的附件（`DELETE /rest/api/2/attachment/{id}`）。
     pub async fn delete_attachment(&self, id: &str) -> Result<()> {
-        check(self.delete(&format!("/rest/api/2/attachment/{id}")).send().await?).await?;
+        check(
+            self.delete(&format!("/rest/api/2/attachment/{id}"))
+                .send()
+                .await?,
+        )
+        .await?;
         Ok(())
     }
 
@@ -335,7 +432,10 @@ impl JiraClient {
     /// 编辑界面上的字段（按界面顺序），附带各字段的当前值。
     pub async fn edit_fields(&self, key: &str) -> Result<Vec<FieldMeta>> {
         let raw = self
-            .get_json(self.get(&format!("/rest/api/2/issue/{key}")).query(&[("expand", "editmeta")]))
+            .get_json(
+                self.get(&format!("/rest/api/2/issue/{key}"))
+                    .query(&[("expand", "editmeta")]),
+            )
             .await?;
         let mut fields = meta::parse_fields(&raw["editmeta"]["fields"]);
         for field in &mut fields {
@@ -358,29 +458,39 @@ impl JiraClient {
 
     /// 当前用户有权创建问题的项目，以及每个项目可用的问题类型。
     pub async fn create_projects(&self) -> Result<Vec<CreateProject>> {
-        let raw = self.get_json(self.get("/rest/api/2/issue/createmeta")).await?;
-        let projects = raw["projects"].as_array().into_iter().flatten().map(|p| CreateProject {
-            id: fields::value_text(&p["id"]),
-            key: fields::value_text(&p["key"]),
-            name: fields::value_text(&p["name"]).trim().to_string(),
-            issue_types: p["issuetypes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|t| CreateIssueType {
-                    id: fields::value_text(&t["id"]),
-                    name: fields::value_text(&t["name"]),
-                    icon_url: t["iconUrl"].as_str().map(str::to_string),
-                    subtask: t["subtask"].as_bool().unwrap_or(false),
-                })
-                .collect(),
-        });
+        let raw = self
+            .get_json(self.get("/rest/api/2/issue/createmeta"))
+            .await?;
+        let projects = raw["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| CreateProject {
+                id: fields::value_text(&p["id"]),
+                key: fields::value_text(&p["key"]),
+                name: fields::value_text(&p["name"]).trim().to_string(),
+                issue_types: p["issuetypes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|t| CreateIssueType {
+                        id: fields::value_text(&t["id"]),
+                        name: fields::value_text(&t["name"]),
+                        icon_url: t["iconUrl"].as_str().map(str::to_string),
+                        subtask: t["subtask"].as_bool().unwrap_or(false),
+                    })
+                    .collect(),
+            });
         Ok(projects.collect())
     }
 
     /// 创建界面上的字段（按界面顺序），附带默认值。
     /// 使用带 `expand` 的 createmeta：新版分页接口返回的字段不是界面顺序。
-    pub async fn create_fields(&self, project_key: &str, issue_type_id: &str) -> Result<Vec<FieldMeta>> {
+    pub async fn create_fields(
+        &self,
+        project_key: &str,
+        issue_type_id: &str,
+    ) -> Result<Vec<FieldMeta>> {
         let raw = self
             .get_json(self.get("/rest/api/2/issue/createmeta").query(&[
                 ("projectKeys", project_key),
@@ -398,7 +508,10 @@ impl JiraClient {
     /// 创建问题，返回新问题的键。
     pub async fn create_issue(&self, fields: Value) -> Result<String> {
         let created = self
-            .get_json(self.post("/rest/api/2/issue").json(&json!({ "fields": fields })))
+            .get_json(
+                self.post("/rest/api/2/issue")
+                    .json(&json!({ "fields": fields })),
+            )
             .await?;
         Ok(fields::value_text(&created["key"]))
     }
@@ -406,11 +519,17 @@ impl JiraClient {
     /// 把 wiki 标记渲染为 HTML（与网页显示一致），供可视化编辑使用。
     /// 传入问题键时，`!图片名!` 会解析为该问题的附件。
     pub async fn render_wiki(&self, markup: &str, issue_key: Option<&str>) -> Result<String> {
-        let mut body = json!({ "rendererType": "atlassian-wiki-renderer", "unrenderedMarkup": markup });
+        let mut body =
+            json!({ "rendererType": "atlassian-wiki-renderer", "unrenderedMarkup": markup });
         if let Some(key) = issue_key {
             body["issueKey"] = json!(key);
         }
-        Ok(check(self.post("/rest/api/1.0/render").json(&body).send().await?).await?.text().await?)
+        Ok(
+            check(self.post("/rest/api/1.0/render").json(&body).send().await?)
+                .await?
+                .text()
+                .await?,
+        )
     }
 
     // ---------- 字段取值的搜索 ----------
@@ -425,7 +544,11 @@ impl JiraClient {
     ) -> Result<Vec<UserRef>> {
         let users = match (field, issue_key, project_key) {
             ("assignee", Some(scope), _) | ("assignee", None, Some(scope)) => {
-                let scope_param = if issue_key.is_some() { "issueKey" } else { "project" };
+                let scope_param = if issue_key.is_some() {
+                    "issueKey"
+                } else {
+                    "project"
+                };
                 self.get_json(self.get("/rest/api/2/user/assignable/search").query(&[
                     (scope_param, scope),
                     ("username", query),
@@ -447,7 +570,10 @@ impl JiraClient {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|u| UserRef { name: fields::value_text(&u["name"]), display_name: fields::value_text(u) })
+            .map(|u| UserRef {
+                name: fields::value_text(&u["name"]),
+                display_name: fields::value_text(u),
+            })
             .collect())
     }
 
@@ -478,10 +604,20 @@ impl JiraClient {
             ]))
             .await?;
         let mut epics: Vec<IssueRef> = Vec::new();
-        for epic in raw["epicLists"].as_array().into_iter().flatten().flat_map(|l| l["epicNames"].as_array().into_iter().flatten()) {
+        for epic in raw["epicLists"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|l| l["epicNames"].as_array().into_iter().flatten())
+        {
             let key = fields::value_text(&epic["key"]);
             if !epics.iter().any(|e| e.key == key) {
-                epics.push(IssueRef { key, summary: fields::value_text(&epic["name"]), status: None, issue_type: None });
+                epics.push(IssueRef {
+                    key,
+                    summary: fields::value_text(&epic["name"]),
+                    status: None,
+                    issue_type: None,
+                });
             }
         }
         Ok(epics)
@@ -530,16 +666,26 @@ impl JiraClient {
                 let total = raw["total"].as_u64().unwrap_or(issues.len() as u64) as u32;
                 return Ok(EpicIssues { total, jql, issues });
             }
-            if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
                 check(resp).await?;
             }
         }
         match self.search(&jql, start_at, max_results).await {
-            Ok(result) => Ok(EpicIssues { total: result.total, jql, issues: result.issues }),
+            Ok(result) => Ok(EpicIssues {
+                total: result.total,
+                jql,
+                issues: result.issues,
+            }),
             Err(Error::Http { status: 400, .. }) => {
                 let parent_jql = format!("parent = \"{}\" ORDER BY updated DESC", jql_escape(&key));
                 let result = self.search(&parent_jql, start_at, max_results).await?;
-                Ok(EpicIssues { total: result.total, jql: parent_jql, issues: result.issues })
+                Ok(EpicIssues {
+                    total: result.total,
+                    jql: parent_jql,
+                    issues: result.issues,
+                })
             }
             Err(e) => Err(e),
         }
@@ -590,7 +736,9 @@ impl JiraClient {
     }
 
     pub async fn watchers(&self, key: &str) -> Result<Watchers> {
-        let raw = self.get_json(self.get(&format!("/rest/api/2/issue/{key}/watchers"))).await?;
+        let raw = self
+            .get_json(self.get(&format!("/rest/api/2/issue/{key}/watchers")))
+            .await?;
         let users = raw["watchers"]
             .as_array()
             .into_iter()
@@ -601,7 +749,14 @@ impl JiraClient {
                     return None;
                 }
                 let display = fields::value_text(&u["displayName"]);
-                Some(UserRef { display_name: if display.is_empty() { name.clone() } else { display }, name })
+                Some(UserRef {
+                    display_name: if display.is_empty() {
+                        name.clone()
+                    } else {
+                        display
+                    },
+                    name,
+                })
             })
             .collect();
         Ok(Watchers {
@@ -625,7 +780,9 @@ impl JiraClient {
     }
 
     pub async fn votes(&self, key: &str) -> Result<Votes> {
-        let raw = self.get_json(self.get(&format!("/rest/api/2/issue/{key}/votes"))).await?;
+        let raw = self
+            .get_json(self.get(&format!("/rest/api/2/issue/{key}/votes")))
+            .await?;
         let voters = raw["voters"]
             .as_array()
             .into_iter()
@@ -636,7 +793,14 @@ impl JiraClient {
                     return None;
                 }
                 let display = fields::value_text(&u["displayName"]);
-                Some(UserRef { display_name: if display.is_empty() { name.clone() } else { display }, name })
+                Some(UserRef {
+                    display_name: if display.is_empty() {
+                        name.clone()
+                    } else {
+                        display
+                    },
+                    name,
+                })
             })
             .collect();
         Ok(Votes {
@@ -648,7 +812,11 @@ impl JiraClient {
 
     pub async fn set_vote(&self, key: &str, vote: bool) -> Result<()> {
         let path = format!("/rest/api/2/issue/{key}/votes");
-        let request = if vote { self.post(&path) } else { self.delete(&path) };
+        let request = if vote {
+            self.post(&path)
+        } else {
+            self.delete(&path)
+        };
         check(request.send().await?).await?;
         Ok(())
     }
@@ -669,34 +837,59 @@ impl JiraClient {
 
     /// 当前用户在 Jira 中收藏的过滤器。
     pub async fn favourite_filters(&self) -> Result<Vec<Filter>> {
-        let raw = self.get_json(self.get("/rest/api/2/filter/favourite")).await?;
+        let raw = self
+            .get_json(self.get("/rest/api/2/filter/favourite"))
+            .await?;
         Ok(raw
             .as_array()
             .into_iter()
             .flatten()
-            .map(|f| Filter { id: fields::value_text(&f["id"]), name: fields::value_text(&f["name"]), jql: fields::value_text(&f["jql"]) })
+            .map(|f| Filter {
+                id: fields::value_text(&f["id"]),
+                name: fields::value_text(&f["name"]),
+                jql: fields::value_text(&f["jql"]),
+            })
             .collect())
     }
 
     /// `since`（Jira 的 JQL 时间格式 `yyyy/MM/dd HH:mm`）之后与我有关的动态，新的在前。
     /// `cutoff` 为检查时间，只保留之后发生的变化（问题更新时间晚于检查时间，不代表每条评论都是新的）。
-    pub async fn activity(&self, me: &str, since: &str, cutoff: chrono::DateTime<chrono::FixedOffset>) -> Result<Vec<ActivityEvent>> {
+    pub async fn activity(
+        &self,
+        me: &str,
+        since: &str,
+        cutoff: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Result<Vec<ActivityEvent>> {
         let raw = self
             .get_json(self.get("/rest/api/2/search").query(&[
                 ("jql", activity::activity_jql(me, since).as_str()),
-                ("fields", "summary,issuetype,created,reporter,assignee,comment"),
+                (
+                    "fields",
+                    "summary,issuetype,created,reporter,assignee,comment",
+                ),
                 ("expand", "changelog"),
                 ("maxResults", "50"),
             ]))
             .await?;
-        let mut events: Vec<ActivityEvent> =
-            raw["issues"].as_array().into_iter().flatten().flat_map(|issue| activity::events_from_issue(issue, me, cutoff)).collect();
+        let mut events: Vec<ActivityEvent> = raw["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|issue| activity::events_from_issue(issue, me, cutoff))
+            .collect();
         events.sort_by(|a, b| b.at.cmp(&a.at));
         Ok(events)
     }
 
     /// 时间段 `[from, to)`（`YYYY-MM-DD`，按 Jira 用户时区）内我在 Jira 上做的事，按时间先后排列。
-    pub async fn my_actions(&self, me: &str, from: &str, to: &str, start: chrono::DateTime<chrono::FixedOffset>, end: chrono::DateTime<chrono::FixedOffset>) -> Result<Vec<MyAction>> {
+    pub async fn my_actions(
+        &self,
+        me: &str,
+        from: &str,
+        to: &str,
+        start: chrono::DateTime<chrono::FixedOffset>,
+        end: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Result<Vec<MyAction>> {
         let raw = self
             .get_json(self.get("/rest/api/2/search").query(&[
                 ("jql", activity::my_actions_jql(from, to).as_str()),
@@ -705,8 +898,12 @@ impl JiraClient {
                 ("maxResults", "100"),
             ]))
             .await?;
-        let mut actions: Vec<MyAction> =
-            raw["issues"].as_array().into_iter().flatten().flat_map(|issue| activity::my_actions_in_issue(issue, me, start, end)).collect();
+        let mut actions: Vec<MyAction> = raw["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|issue| activity::my_actions_in_issue(issue, me, start, end))
+            .collect();
         actions.sort_by_key(|a| parse_time(&a.at));
         Ok(actions)
     }
@@ -730,7 +927,13 @@ impl JiraClient {
 
     /// 在 `key` 与 `other` 之间建立链接。`outward` 为 true 时关系读作
     /// “key <outward 描述> other”，否则读作“key <inward 描述> other”。
-    pub async fn add_link(&self, key: &str, type_id: &str, other: &str, outward: bool) -> Result<()> {
+    pub async fn add_link(
+        &self,
+        key: &str,
+        type_id: &str,
+        other: &str,
+        outward: bool,
+    ) -> Result<()> {
         // Jira 的约定：inwardIssue 一方显示 outward 描述，即“inwardIssue <outward> outwardIssue”
         let (inward_issue, outward_issue) = if outward { (key, other) } else { (other, key) };
         check(
@@ -748,7 +951,12 @@ impl JiraClient {
     }
 
     pub async fn delete_link(&self, link_id: &str) -> Result<()> {
-        check(self.delete(&format!("/rest/api/2/issueLink/{link_id}")).send().await?).await?;
+        check(
+            self.delete(&format!("/rest/api/2/issueLink/{link_id}"))
+                .send()
+                .await?,
+        )
+        .await?;
         Ok(())
     }
 
@@ -760,24 +968,41 @@ impl JiraClient {
             self.my_username(),
         );
         let (raw, me) = (raw?, me?);
-        Ok(raw["worklogs"].as_array().into_iter().flatten().map(|w| Worklog::from_raw(w, &me)).collect())
+        Ok(raw["worklogs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|w| Worklog::from_raw(w, &me))
+            .collect())
     }
 
     /// 当前用户在 `from`～`to`（`YYYY-MM-DD`，含两端）登记的工作日志，按问题分组。
-    pub async fn my_worklogs(&self, me: &str, from: &str, to: &str) -> Result<Vec<(IssueSummary, Vec<Worklog>)>> {
+    pub async fn my_worklogs(
+        &self,
+        me: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(IssueSummary, Vec<Worklog>)>> {
         let jql = format!(
             "worklogAuthor = currentUser() AND worklogDate >= \"{from}\" AND worklogDate <= \"{to}\" ORDER BY project, updated DESC"
         );
         let issues = self.search(&jql, 0, 50).await?.issues;
         let mut result = Vec::new();
         for issue in issues {
-            let raw = self.get_json(self.get(&format!("/rest/api/2/issue/{}/worklog", issue.key))).await?;
+            let raw = self
+                .get_json(self.get(&format!("/rest/api/2/issue/{}/worklog", issue.key)))
+                .await?;
             let logs: Vec<Worklog> = raw["worklogs"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|w| Worklog::from_raw(w, me))
-                .filter(|w| w.mine && w.started.get(..10).is_some_and(|day| day >= from && day <= to))
+                .filter(|w| {
+                    w.mine
+                        && w.started
+                            .get(..10)
+                            .is_some_and(|day| day >= from && day <= to)
+                })
                 .collect();
             if !logs.is_empty() {
                 result.push((issue, logs));
@@ -810,7 +1035,12 @@ impl JiraClient {
     }
 
     pub async fn delete_worklog(&self, key: &str, id: &str) -> Result<()> {
-        check(self.delete(&format!("/rest/api/2/issue/{key}/worklog/{id}")).send().await?).await?;
+        check(
+            self.delete(&format!("/rest/api/2/issue/{key}/worklog/{id}"))
+                .send()
+                .await?,
+        )
+        .await?;
         Ok(())
     }
 
@@ -842,16 +1072,27 @@ fn comment_body(body: &str, visibility: Option<&CommentVisibility>) -> Value {
 /// 从网页“添加评论”表单中解析可选的评论可见范围（项目角色、用户组）。
 /// REST 接口只对项目管理员开放角色列表，网页表单列出的正是当前用户可选的范围。
 pub fn parse_comment_levels(html: &str) -> Vec<CommentLevel> {
-    static SELECT: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?s)<select[^>]*name="commentLevel"[^>]*>(.*?)</select>"#).unwrap());
-    static OPTION: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"<option[^>]*value="(role|group):[^"]*"[^>]*>([^<]+)</option>"#).unwrap());
-    let Some(select) = SELECT.captures(html) else { return Vec::new() };
+    static SELECT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<select[^>]*name="commentLevel"[^>]*>(.*?)</select>"#).unwrap()
+    });
+    static OPTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"<option[^>]*value="(role|group):[^"]*"[^>]*>([^<]+)</option>"#)
+            .unwrap()
+    });
+    let Some(select) = SELECT.captures(html) else {
+        return Vec::new();
+    };
     OPTION
         .captures_iter(&select[1])
         .map(|c| {
             let name = html_unescape(c[2].trim());
-            CommentLevel { visibility: CommentVisibility { kind: c[1].to_string(), value: name.clone() }, label: name }
+            CommentLevel {
+                visibility: CommentVisibility {
+                    kind: c[1].to_string(),
+                    value: name.clone(),
+                },
+                label: name,
+            }
         })
         .collect()
 }
@@ -859,20 +1100,34 @@ pub fn parse_comment_levels(html: &str) -> Vec<CommentLevel> {
 /// 从网页“分配”表单中解析经办人的“建议”列表（最近分配过的人、报告人、当前用户等，与网页下拉框一致）。
 /// 不含“未分配”“自动”这两个特殊选项。
 pub fn parse_suggested_assignees(html: &str) -> Vec<UserRef> {
-    static GROUP: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?s)<optgroup[^>]*id="assignee-group-suggested"[^>]*>(.*?)</optgroup>"#).unwrap());
-    static OPTION: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?s)<option[^>]*?\svalue="([^"]*)"[^>]*>(.*?)</option>"#).unwrap());
-    let Some(group) = GROUP.captures(html) else { return Vec::new() };
+    static GROUP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?s)<optgroup[^>]*id="assignee-group-suggested"[^>]*>(.*?)</optgroup>"#,
+        )
+        .unwrap()
+    });
+    static OPTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)<option[^>]*?\svalue="([^"]*)"[^>]*>(.*?)</option>"#).unwrap()
+    });
+    let Some(group) = GROUP.captures(html) else {
+        return Vec::new();
+    };
     OPTION
         .captures_iter(&group[1])
         .filter(|c| !c[1].is_empty() && &c[1] != "-1")
-        .map(|c| UserRef { name: html_unescape(&c[1]), display_name: html_unescape(c[2].trim()) })
+        .map(|c| UserRef {
+            name: html_unescape(&c[1]),
+            display_name: html_unescape(c[2].trim()),
+        })
         .collect()
 }
 
 fn html_unescape(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 fn worklog_body(input: &WorklogInput) -> Value {
@@ -887,7 +1142,11 @@ pub fn similar_jql(key: &str, summary: &str, resolved_only: bool) -> Option<Stri
     if terms.is_empty() {
         return None;
     }
-    let mut jql = format!("summary ~ \"{}\" AND key != \"{}\"", jql_escape(&terms.join(" OR ")), jql_escape(key));
+    let mut jql = format!(
+        "summary ~ \"{}\" AND key != \"{}\"",
+        jql_escape(&terms.join(" OR ")),
+        jql_escape(key)
+    );
     if resolved_only {
         jql.push_str(" AND resolution is not EMPTY");
     }
@@ -899,9 +1158,10 @@ const MAX_TERMS: usize = 30;
 
 /// 问题概要里很常见、对区分问题没有帮助的词。
 const STOP_WORDS: &[&str] = &[
-    "需要", "调整", "增加", "新增", "修改", "优化", "处理", "问题", "功能", "字段", "显示", "对应", "相关", "时候",
-    "需求", "支持", "实现", "进行", "导致", "无法", "不能", "错误", "报错", "异常", "没有", "一个", "应该", "目前",
-    "现在", "可以", "以及", "或者", "如果", "这个", "那个", "其中", "要求", "情况", "是否",
+    "需要", "调整", "增加", "新增", "修改", "优化", "处理", "问题", "功能", "字段", "显示", "对应",
+    "相关", "时候", "需求", "支持", "实现", "进行", "导致", "无法", "不能", "错误", "报错", "异常",
+    "没有", "一个", "应该", "目前", "现在", "可以", "以及", "或者", "如果", "这个", "那个", "其中",
+    "要求", "情况", "是否",
 ];
 
 /// 虚词：含有这些字的两字组合多半跨了词的边界（例如“表中”“的字”）。
@@ -926,7 +1186,11 @@ fn summary_terms(summary: &str) -> Vec<String> {
                 i += 1;
             }
             let run = &chars[start..i];
-            let candidates: Vec<String> = if run.len() <= 2 { vec![run.iter().collect()] } else { run.windows(2).map(|p| p.iter().collect()).collect() };
+            let candidates: Vec<String> = if run.len() <= 2 {
+                vec![run.iter().collect()]
+            } else {
+                run.windows(2).map(|p| p.iter().collect()).collect()
+            };
             for term in candidates.into_iter().filter(|t| useful(t)) {
                 push(term);
             }
@@ -948,10 +1212,17 @@ fn summary_terms(summary: &str) -> Vec<String> {
 }
 
 fn looks_like_key(s: &str) -> bool {
-    let Some((project, number)) = s.rsplit_once('-') else { return false };
+    let Some((project, number)) = s.rsplit_once('-') else {
+        return false;
+    };
     !project.is_empty()
-        && project.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && project.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && project
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        && project
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !number.is_empty()
         && number.chars().all(|c| c.is_ascii_digit())
 }
@@ -959,7 +1230,11 @@ fn looks_like_key(s: &str) -> bool {
 fn find_epic_link_field_id(raw: &Value) -> Option<String> {
     raw.as_array()?
         .iter()
-        .find(|f| f["schema"]["custom"].as_str().is_some_and(|c| c.ends_with("gh-epic-link")))
+        .find(|f| {
+            f["schema"]["custom"]
+                .as_str()
+                .is_some_and(|c| c.ends_with("gh-epic-link"))
+        })
         .and_then(|f| f["id"].as_str())
         .filter(|id| !id.is_empty())
         .map(str::to_string)
@@ -992,7 +1267,13 @@ struct MultipartFileStream {
 }
 
 impl MultipartFileStream {
-    fn new(prefix: bytes::Bytes, file: tokio::fs::File, total: u64, suffix: bytes::Bytes, on_progress: Box<dyn Fn(u64, u64) + Send + Sync>) -> Self {
+    fn new(
+        prefix: bytes::Bytes,
+        file: tokio::fs::File,
+        total: u64,
+        suffix: bytes::Bytes,
+        on_progress: Box<dyn Fn(u64, u64) + Send + Sync>,
+    ) -> Self {
         Self {
             prefix: Some(prefix),
             file: Some(file),
@@ -1008,7 +1289,10 @@ impl MultipartFileStream {
 impl futures_core::Stream for MultipartFileStream {
     type Item = std::io::Result<bytes::Bytes>;
 
-    fn poll_next(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
         use std::task::Poll;
         use tokio::io::{AsyncRead, ReadBuf};
 
@@ -1030,7 +1314,9 @@ impl futures_core::Stream for MultipartFileStream {
                     if n > 0 {
                         this.sent = (this.sent + n as u64).min(this.total);
                         (this.on_progress)(this.sent, this.total);
-                        return Poll::Ready(Some(Ok(bytes::Bytes::copy_from_slice(&this.buf[..n]))));
+                        return Poll::Ready(Some(Ok(bytes::Bytes::copy_from_slice(
+                            &this.buf[..n],
+                        ))));
                     }
                     this.file = None;
                 }
@@ -1059,7 +1345,10 @@ mod tests {
 
     #[test]
     fn normalizes_only_complete_issue_keys() {
-        assert_eq!(normalize_issue_key("  proj_2–42  ").as_deref(), Some("PROJ_2-42"));
+        assert_eq!(
+            normalize_issue_key("  proj_2–42  ").as_deref(),
+            Some("PROJ_2-42")
+        );
         assert_eq!(normalize_issue_key("qa-43").as_deref(), Some("QA-43"));
         assert_eq!(normalize_issue_key("QA-"), None);
         assert_eq!(normalize_issue_key("QA-42 QA-43"), None);
@@ -1068,13 +1357,25 @@ mod tests {
 
     #[test]
     fn splits_summary_into_terms() {
-        assert_eq!(summary_terms("导入期货txt文件"), vec!["导入", "入期", "期货", "txt", "文件"]);
+        assert_eq!(
+            summary_terms("导入期货txt文件"),
+            vec!["导入", "入期", "期货", "txt", "文件"]
+        );
         // 常用词、跨词边界的组合被去掉
-        assert_eq!(summary_terms("报表中债券的字段需调整"), vec!["报表", "债券"]);
-        assert_eq!(summary_terms("【WEB】费用 v2 1234"), vec!["WEB", "费用", "v2"]);
+        assert_eq!(
+            summary_terms("报表中债券的字段需调整"),
+            vec!["报表", "债券"]
+        );
+        assert_eq!(
+            summary_terms("【WEB】费用 v2 1234"),
+            vec!["WEB", "费用", "v2"]
+        );
         assert!(summary_terms("！？…").is_empty());
         let jql = similar_jql("A-1", "债转股", true).unwrap();
-        assert_eq!(jql, r#"summary ~ "债转 OR 转股" AND key != "A-1" AND resolution is not EMPTY"#);
+        assert_eq!(
+            jql,
+            r#"summary ~ "债转 OR 转股" AND key != "A-1" AND resolution is not EMPTY"#
+        );
     }
 
     #[test]
@@ -1088,8 +1389,18 @@ mod tests {
             <optgroup label="组"><option value="group:jira-users">jira-users</option></optgroup>
         </select><select name="other"><option value="role:1">x</option></select>"#;
         let levels = parse_comment_levels(html);
-        let got: Vec<(&str, &str)> = levels.iter().map(|l| (l.visibility.kind.as_str(), l.visibility.value.as_str())).collect();
-        assert_eq!(got, vec![("role", "Developers"), ("role", "开发"), ("group", "jira-users")]);
+        let got: Vec<(&str, &str)> = levels
+            .iter()
+            .map(|l| (l.visibility.kind.as_str(), l.visibility.value.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("role", "Developers"),
+                ("role", "开发"),
+                ("group", "jira-users")
+            ]
+        );
         assert!(parse_comment_levels("<html>登录</html>").is_empty());
     }
 
@@ -1100,8 +1411,17 @@ mod tests {
             <option value="" data-field-text="未分配" >未分配</option><option value="-1" data-field-text="自动" >自动</option>
             <option value="bob.w" data-field-text="Bob &amp; Co" >Bob &amp; Co</option>
         </optgroup><optgroup id="assignee-group-all-users" label="所有用户"><option value="carol">Carol</option></optgroup></select>"#;
-        let users: Vec<(String, String)> = parse_suggested_assignees(html).into_iter().map(|u| (u.name, u.display_name)).collect();
-        assert_eq!(users, vec![("alice".into(), "Alice".into()), ("bob.w".into(), "Bob & Co".into())]);
+        let users: Vec<(String, String)> = parse_suggested_assignees(html)
+            .into_iter()
+            .map(|u| (u.name, u.display_name))
+            .collect();
+        assert_eq!(
+            users,
+            vec![
+                ("alice".into(), "Alice".into()),
+                ("bob.w".into(), "Bob & Co".into())
+            ]
+        );
         assert!(parse_suggested_assignees("<html>登录</html>").is_empty());
     }
 
@@ -1133,18 +1453,27 @@ mod tests {
         let make_detail = |raw: Value| IssueDetail::from_raw(raw).unwrap();
 
         // 标准 Epic / 中文史诗 / hierarchyLevel == 1
-        assert!(make_detail(json!({
-            "id": "1", "key": "PRJ-1",
-            "fields": {"summary": "E", "issuetype": {"name": "Epic"}}
-        })).is_epic);
-        assert!(make_detail(json!({
-            "id": "2", "key": "PRJ-2",
-            "fields": {"summary": "E", "issuetype": {"name": "史诗"}}
-        })).is_epic);
-        assert!(make_detail(json!({
-            "id": "3", "key": "PRJ-3",
-            "fields": {"summary": "E", "issuetype": {"name": "自定义", "hierarchyLevel": 1}}
-        })).is_epic);
+        assert!(
+            make_detail(json!({
+                "id": "1", "key": "PRJ-1",
+                "fields": {"summary": "E", "issuetype": {"name": "Epic"}}
+            }))
+            .is_epic
+        );
+        assert!(
+            make_detail(json!({
+                "id": "2", "key": "PRJ-2",
+                "fields": {"summary": "E", "issuetype": {"name": "史诗"}}
+            }))
+            .is_epic
+        );
+        assert!(
+            make_detail(json!({
+                "id": "3", "key": "PRJ-3",
+                "fields": {"summary": "E", "issuetype": {"name": "自定义", "hierarchyLevel": 1}}
+            }))
+            .is_epic
+        );
 
         // 自定义名称（如「项目」）但带有 gh-epic-label 字段值
         assert!(make_detail(json!({
@@ -1162,19 +1491,22 @@ mod tests {
         })).is_epic);
 
         // 普通任务：即使引用了 Epic 链接且 schema 含 null 的 gh-epic-label，也不应判定为 Epic
-        assert!(!make_detail(json!({
-            "id": "6", "key": "PRJ-6",
-            "fields": {
-                "summary": "子需求",
-                "issuetype": {"name": "任务"},
-                "customfield_10008": "PRJ-4",
-                "customfield_10011": null
-            },
-            "schema": {
-                "customfield_10008": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
-                "customfield_10011": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"}
-            }
-        })).is_epic);
+        assert!(
+            !make_detail(json!({
+                "id": "6", "key": "PRJ-6",
+                "fields": {
+                    "summary": "子需求",
+                    "issuetype": {"name": "任务"},
+                    "customfield_10008": "PRJ-4",
+                    "customfield_10011": null
+                },
+                "schema": {
+                    "customfield_10008": {"custom": "com.pyxis.greenhopper.jira:gh-epic-link"},
+                    "customfield_10011": {"custom": "com.pyxis.greenhopper.jira:gh-epic-label"}
+                }
+            }))
+            .is_epic
+        );
     }
 
     async fn spawn_mock_jira<F>(handler: F) -> (String, tokio::task::JoinHandle<()>)
@@ -1234,7 +1566,10 @@ mod tests {
         .await;
         let http = || Client::builder().no_proxy().build().unwrap();
         let client = JiraClient::new(http(), base, "pat");
-        let res = client.epic_issues("prj-10", Some("customfield_10008"), 0, 50).await.unwrap();
+        let res = client
+            .epic_issues("prj-10", Some("customfield_10008"), 0, 50)
+            .await
+            .unwrap();
         assert_eq!(res.total, 1);
         assert_eq!(res.issues.len(), 1);
         assert_eq!(res.issues[0].key, "PRJ-20");
@@ -1254,7 +1589,10 @@ mod tests {
         })
         .await;
         let client = JiraClient::new(http(), base, "pat");
-        let res = client.epic_issues("PRJ-10", Some("customfield_10008"), 0, 50).await.unwrap();
+        let res = client
+            .epic_issues("PRJ-10", Some("customfield_10008"), 0, 50)
+            .await
+            .unwrap();
         assert_eq!(res.total, 1);
         assert_eq!(res.issues[0].key, "PRJ-20");
         assert_eq!(res.jql, r#"cf[10008] = "PRJ-10" ORDER BY updated DESC"#);
@@ -1268,7 +1606,10 @@ mod tests {
             } else if line.starts_with("GET /rest/api/2/search") && line.contains("parent") {
                 (200, json!({"total": 1, "issues": [sample_3]}).to_string())
             } else {
-                (400, json!({"errorMessages": ["Field does not exist"]}).to_string())
+                (
+                    400,
+                    json!({"errorMessages": ["Field does not exist"]}).to_string(),
+                )
             }
         })
         .await;

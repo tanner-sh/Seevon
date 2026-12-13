@@ -1,9 +1,9 @@
 //! GitLab 适配器（REST API v4，PRIVATE-TOKEN 认证）。
 
 use base64::Engine;
+use reqwest::{Client, Method, RequestBuilder, Url};
 use seevon_core::http::check;
 use seevon_core::{ConnectionInfo, Error, Result, Service};
-use reqwest::{Client, Method, RequestBuilder, Url};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -311,7 +311,13 @@ pub fn my_event(e: &serde_json::Value) -> Option<MyEvent> {
         ("commented on", _) => {
             let note = &e["note"];
             event.kind = "comment".into();
-            event.detail = text(&note["body"]).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+            event.detail = text(&note["body"])
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(120)
+                .collect();
             if note["noteable_type"] == "MergeRequest" {
                 event.iid = note["noteable_iid"].as_u64();
             }
@@ -323,7 +329,11 @@ pub fn my_event(e: &serde_json::Value) -> Option<MyEvent> {
 
 impl GitlabClient {
     pub fn new(http: Client, base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self { http, base_url: base_url.into(), token: token.into() }
+        Self {
+            http,
+            base_url: base_url.into(),
+            token: token.into(),
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -332,7 +342,8 @@ impl GitlabClient {
 
     /// 组装 API 地址；每个段单独编码，因此项目路径、文件路径中的 `/` 会被转义为 `%2F`。
     fn api_url(&self, segments: &[&str]) -> Result<Url> {
-        let mut url = Url::parse(&self.base_url).map_err(|_| Error::InvalidUrl(self.base_url.clone()))?;
+        let mut url =
+            Url::parse(&self.base_url).map_err(|_| Error::InvalidUrl(self.base_url.clone()))?;
         url.path_segments_mut()
             .map_err(|_| Error::InvalidUrl(self.base_url.clone()))?
             .pop_if_empty()
@@ -342,7 +353,10 @@ impl GitlabClient {
     }
 
     fn request(&self, method: Method, segments: &[&str]) -> Result<RequestBuilder> {
-        Ok(self.http.request(method, self.api_url(segments)?).header("PRIVATE-TOKEN", &self.token))
+        Ok(self
+            .http
+            .request(method, self.api_url(segments)?)
+            .header("PRIVATE-TOKEN", &self.token))
     }
 
     fn get(&self, segments: &[&str]) -> Result<RequestBuilder> {
@@ -354,14 +368,23 @@ impl GitlabClient {
     }
 
     /// 按 `X-Next-Page` 分页拉取，最多 `limit` 条；内置已访问页集合防止异常服务死循环。
-    async fn all_pages<T: DeserializeOwned>(&self, segments: &[&str], query: &[(&str, &str)], limit: usize) -> Result<Vec<T>> {
+    async fn all_pages<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        limit: usize,
+    ) -> Result<Vec<T>> {
         let mut items = Vec::new();
         let mut page = "1".to_string();
         let mut seen = std::collections::HashSet::new();
         let per_page = limit.clamp(1, 100).to_string();
         while seen.insert(page.clone()) {
             let response = check(
-                self.get(segments)?.query(query).query(&[("per_page", per_page.as_str()), ("page", page.as_str())]).send().await?,
+                self.get(segments)?
+                    .query(query)
+                    .query(&[("per_page", per_page.as_str()), ("page", page.as_str())])
+                    .send()
+                    .await?,
             )
             .await?;
             let next = response
@@ -393,12 +416,20 @@ impl GitlabClient {
 
     pub async fn current_user(&self) -> Result<User> {
         let u: RawUser = self.json(self.get(&["user"])?).await?;
-        Ok(User { id: u.id, username: u.username, name: u.name })
+        Ok(User {
+            id: u.id,
+            username: u.username,
+            name: u.name,
+        })
     }
 
     /// 自己参与的项目，按最近活动排序；`search` 用于按名称过滤。
     pub async fn projects(&self, search: Option<&str>, limit: usize) -> Result<Vec<Project>> {
-        let mut query = vec![("membership", "true"), ("simple", "true"), ("order_by", "last_activity_at")];
+        let mut query = vec![
+            ("membership", "true"),
+            ("simple", "true"),
+            ("order_by", "last_activity_at"),
+        ];
         if let Some(s) = search.filter(|s| !s.trim().is_empty()) {
             query.push(("search", s));
         }
@@ -420,12 +451,21 @@ impl GitlabClient {
     /// 一个分支；不存在时返回 `None`。
     pub async fn branch(&self, project: u64, name: &str) -> Result<Option<Branch>> {
         let id = project.to_string();
-        let response = self.get(&["projects", &id, "repository", "branches", name])?.send().await?;
+        let response = self
+            .get(&["projects", &id, "repository", "branches", name])?
+            .send()
+            .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         let b: RawBranch = check(response).await?.json().await?;
-        Ok(Some(Branch { name: b.name, default: b.default, protected: b.protected, merged: b.merged, commit: b.commit.into() }))
+        Ok(Some(Branch {
+            name: b.name,
+            default: b.default,
+            protected: b.protected,
+            merged: b.merged,
+            commit: b.commit.into(),
+        }))
     }
 
     pub async fn branches(&self, project: u64, search: Option<&str>) -> Result<Vec<Branch>> {
@@ -434,13 +474,25 @@ impl GitlabClient {
         if let Some(s) = search.filter(|s| !s.trim().is_empty()) {
             query.push(("search", s));
         }
-        let raw: Vec<RawBranch> = self.all_pages(&["projects", &id, "repository", "branches"], &query, 500).await?;
+        let raw: Vec<RawBranch> = self
+            .all_pages(&["projects", &id, "repository", "branches"], &query, 500)
+            .await?;
         let mut branches: Vec<Branch> = raw
             .into_iter()
-            .map(|b| Branch { name: b.name, default: b.default, protected: b.protected, merged: b.merged, commit: b.commit.into() })
+            .map(|b| Branch {
+                name: b.name,
+                default: b.default,
+                protected: b.protected,
+                merged: b.merged,
+                commit: b.commit.into(),
+            })
             .collect();
         // 默认分支在前，其余按最近提交时间倒序
-        branches.sort_by(|a, b| b.default.cmp(&a.default).then_with(|| b.commit.authored_date.cmp(&a.commit.authored_date)));
+        branches.sort_by(|a, b| {
+            b.default
+                .cmp(&a.default)
+                .then_with(|| b.commit.authored_date.cmp(&a.commit.authored_date))
+        });
         Ok(branches)
     }
 
@@ -451,11 +503,26 @@ impl GitlabClient {
         if !path.is_empty() {
             query.push(("path", path));
         }
-        let raw: Vec<RawTreeEntry> =
-            self.all_pages(&["projects", &id, "repository", "tree"], &query, MAX_TREE_ENTRIES).await?;
-        let mut entries: Vec<TreeEntry> =
-            raw.into_iter().map(|e| TreeEntry { name: e.name, path: e.path, kind: e.kind }).collect();
-        entries.sort_by(|a, b| (a.kind != "tree").cmp(&(b.kind != "tree")).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        let raw: Vec<RawTreeEntry> = self
+            .all_pages(
+                &["projects", &id, "repository", "tree"],
+                &query,
+                MAX_TREE_ENTRIES,
+            )
+            .await?;
+        let mut entries: Vec<TreeEntry> = raw
+            .into_iter()
+            .map(|e| TreeEntry {
+                name: e.name,
+                path: e.path,
+                kind: e.kind,
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            (a.kind != "tree")
+                .cmp(&(b.kind != "tree"))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
         Ok(entries)
     }
 
@@ -477,14 +544,25 @@ impl GitlabClient {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
-        let mut file = FileContent { path: path.to_string(), size, text: None, image_data_url: None, too_large: false, binary: false };
+        let mut file = FileContent {
+            path: path.to_string(),
+            size,
+            text: None,
+            image_data_url: None,
+            too_large: false,
+            binary: false,
+        };
         if size > MAX_FILE_BYTES {
             file.too_large = true;
             return Ok(file);
         }
 
-        let raw: RawFile =
-            self.json(self.get(&["projects", &id, "repository", "files", path])?.query(&[("ref", git_ref)])).await?;
+        let raw: RawFile = self
+            .json(
+                self.get(&["projects", &id, "repository", "files", path])?
+                    .query(&[("ref", git_ref)]),
+            )
+            .await?;
         file.size = raw.size;
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(raw.content.replace('\n', ""))
@@ -503,22 +581,48 @@ impl GitlabClient {
         Ok(file)
     }
 
-    pub async fn commits(&self, project: u64, git_ref: &str, path: Option<&str>, page: u32) -> Result<Vec<Commit>> {
+    pub async fn commits(
+        &self,
+        project: u64,
+        git_ref: &str,
+        path: Option<&str>,
+        page: u32,
+    ) -> Result<Vec<Commit>> {
         let id = project.to_string();
         let page = page.to_string();
-        let mut query = vec![("ref_name", git_ref), ("per_page", "50"), ("page", page.as_str())];
+        let mut query = vec![
+            ("ref_name", git_ref),
+            ("per_page", "50"),
+            ("page", page.as_str()),
+        ];
         if let Some(p) = path.filter(|p| !p.is_empty()) {
             query.push(("path", p));
         }
-        let raw: Vec<RawCommit> = self.json(self.get(&["projects", &id, "repository", "commits"])?.query(&query)).await?;
+        let raw: Vec<RawCommit> = self
+            .json(
+                self.get(&["projects", &id, "repository", "commits"])?
+                    .query(&query),
+            )
+            .await?;
         Ok(raw.into_iter().map(Commit::from).collect())
     }
 
     /// 分支在一段时间内（`since`、`until` 为 ISO 8601）的提交，新的在前。
-    pub async fn commits_between(&self, project: u64, git_ref: &str, since: &str, until: &str, limit: usize) -> Result<Vec<Commit>> {
+    pub async fn commits_between(
+        &self,
+        project: u64,
+        git_ref: &str,
+        since: &str,
+        until: &str,
+        limit: usize,
+    ) -> Result<Vec<Commit>> {
         let id = project.to_string();
         let raw: Vec<RawCommit> = self
-            .all_pages(&["projects", &id, "repository", "commits"], &[("ref_name", git_ref), ("since", since), ("until", until)], limit)
+            .all_pages(
+                &["projects", &id, "repository", "commits"],
+                &[("ref_name", git_ref), ("since", since), ("until", until)],
+                limit,
+            )
             .await?;
         Ok(raw.into_iter().map(Commit::from).collect())
     }
@@ -526,29 +630,55 @@ impl GitlabClient {
     /// 一个提交（不含改动）。
     pub async fn commit_info(&self, project: u64, sha: &str) -> Result<Commit> {
         let id = project.to_string();
-        let raw: RawCommit = self.json(self.get(&["projects", &id, "repository", "commits", sha])?).await?;
+        let raw: RawCommit = self
+            .json(self.get(&["projects", &id, "repository", "commits", sha])?)
+            .await?;
         Ok(raw.into())
     }
 
     /// 在项目中按提交说明搜索（GitLab 只搜索默认分支）。
-    pub async fn search_commits(&self, project: u64, text: &str, limit: usize) -> Result<Vec<Commit>> {
+    pub async fn search_commits(
+        &self,
+        project: u64,
+        text: &str,
+        limit: usize,
+    ) -> Result<Vec<Commit>> {
         let id = project.to_string();
-        let raw: Vec<RawCommit> = self.all_pages(&["projects", &id, "search"], &[("scope", "commits"), ("search", text)], limit).await?;
+        let raw: Vec<RawCommit> = self
+            .all_pages(
+                &["projects", &id, "search"],
+                &[("scope", "commits"), ("search", text)],
+                limit,
+            )
+            .await?;
         Ok(raw.into_iter().map(Commit::from).collect())
     }
 
     pub async fn commit(&self, project: u64, sha: &str) -> Result<CommitDetail> {
         let id = project.to_string();
-        let commit: RawCommit = self.json(self.get(&["projects", &id, "repository", "commits", sha])?).await?;
-        let diffs: Vec<RawDiff> =
-            self.all_pages(&["projects", &id, "repository", "commits", sha, "diff"], &[], 500).await?;
-        Ok(CommitDetail { commit: commit.into(), diffs: diffs.into_iter().map(FileDiff::from).collect() })
+        let commit: RawCommit = self
+            .json(self.get(&["projects", &id, "repository", "commits", sha])?)
+            .await?;
+        let diffs: Vec<RawDiff> = self
+            .all_pages(
+                &["projects", &id, "repository", "commits", sha, "diff"],
+                &[],
+                500,
+            )
+            .await?;
+        Ok(CommitDetail {
+            commit: commit.into(),
+            diffs: diffs.into_iter().map(FileDiff::from).collect(),
+        })
     }
 
     pub async fn compare(&self, project: u64, from: &str, to: &str) -> Result<Comparison> {
         let id = project.to_string();
         let raw: RawCompare = self
-            .json(self.get(&["projects", &id, "repository", "compare"])?.query(&[("from", from), ("to", to)]))
+            .json(
+                self.get(&["projects", &id, "repository", "compare"])?
+                    .query(&[("from", from), ("to", to)]),
+            )
             .await?;
         Ok(Comparison {
             commits: raw.commits.into_iter().rev().map(Commit::from).collect(),
@@ -559,15 +689,18 @@ impl GitlabClient {
     /// 自己在 `after`（YYYY-MM-DD，不含当天）之后的推送记录。
     /// 自己在 `(after, before)` 两个日期之间（都不含）的操作，按时间先后排列。
     pub async fn my_events(&self, after: &str, before: &str) -> Result<Vec<MyEvent>> {
-        let raw: Vec<serde_json::Value> = self.all_pages(&["events"], &[("after", after), ("before", before)], 500).await?;
+        let raw: Vec<serde_json::Value> = self
+            .all_pages(&["events"], &[("after", after), ("before", before)], 500)
+            .await?;
         let mut events: Vec<MyEvent> = raw.iter().filter_map(my_event).collect();
         events.sort_by(|a, b| a.at.cmp(&b.at));
         Ok(events)
     }
 
     pub async fn my_pushes(&self, after: &str) -> Result<Vec<PushEvent>> {
-        let raw: Vec<serde_json::Value> =
-            self.all_pages(&["events"], &[("action", "pushed"), ("after", after)], 500).await?;
+        let raw: Vec<serde_json::Value> = self
+            .all_pages(&["events"], &[("action", "pushed"), ("after", after)], 500)
+            .await?;
         Ok(raw
             .into_iter()
             .filter_map(|e| {
@@ -575,7 +708,10 @@ impl GitlabClient {
                 Some(PushEvent {
                     project_id: e["project_id"].as_u64()?,
                     branch: push["ref"].as_str().unwrap_or_default().to_string(),
-                    commit_title: push["commit_title"].as_str().unwrap_or_default().to_string(),
+                    commit_title: push["commit_title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
                     commit_count: push["commit_count"].as_u64().unwrap_or(0),
                     created_at: e["created_at"].as_str().unwrap_or_default().to_string(),
                 })
@@ -608,7 +744,15 @@ mod tests {
         let push = json!({ "action_name": "pushed to", "project_id": 7, "created_at": "2026-10-22T03:00:00.000Z",
             "push_data": { "ref": "feature-x", "commit_title": "修复导入", "commit_count": 2 } });
         let e = my_event(&push).unwrap();
-        assert_eq!((e.kind.as_str(), e.title.as_str(), e.detail.as_str(), e.commit_count), ("push", "feature-x", "修复导入", 2));
+        assert_eq!(
+            (
+                e.kind.as_str(),
+                e.title.as_str(),
+                e.detail.as_str(),
+                e.commit_count
+            ),
+            ("push", "feature-x", "修复导入", 2)
+        );
 
         let merged = json!({ "action_name": "accepted", "target_type": "MergeRequest", "target_iid": 12, "target_title": "jira=ABC-1 修复", "project_id": 7, "created_at": "x" });
         let e = my_event(&merged).unwrap();
@@ -617,7 +761,10 @@ mod tests {
         let note = json!({ "action_name": "commented on", "target_type": "Note", "target_title": "jira=ABC-1 修复", "project_id": 7, "created_at": "x",
             "note": { "body": "看起来\n没问题", "noteable_type": "MergeRequest", "noteable_iid": 12 } });
         let e = my_event(&note).unwrap();
-        assert_eq!((e.kind.as_str(), e.detail.as_str(), e.iid), ("comment", "看起来 没问题", Some(12)));
+        assert_eq!(
+            (e.kind.as_str(), e.detail.as_str(), e.iid),
+            ("comment", "看起来 没问题", Some(12))
+        );
 
         assert!(my_event(&json!({ "action_name": "joined", "project_id": 7 })).is_none());
         assert!(my_event(&json!({ "action_name": "deleted", "project_id": 7, "push_data": { "commit_count": 0 } })).is_none());

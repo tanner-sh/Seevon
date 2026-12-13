@@ -14,10 +14,23 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
     // 1. 创建待办并关联 Jira 单号
     let add = Command::new(bin())
         .env("SEEVON_HOME", home.path())
-        .args(["--json", "todo", "add", "验证登录限流", "--priority", "3", "--jira", "AUTH-42"])
+        .args([
+            "--json",
+            "todo",
+            "add",
+            "验证登录限流",
+            "--priority",
+            "3",
+            "--jira",
+            "AUTH-42",
+        ])
         .output()
         .unwrap();
-    assert!(add.status.success(), "stderr: {}", String::from_utf8_lossy(&add.stderr));
+    assert!(
+        add.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
     let todo: Value = serde_json::from_slice(&add.stdout).unwrap();
     let todo_id = todo["id"].as_str().unwrap().to_string();
     assert_eq!(todo["refKey"], "AUTH-42");
@@ -51,8 +64,16 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
         let links: Value = serde_json::from_slice(&links_out.stdout).unwrap();
         let link_arr = links.as_array().unwrap();
         assert_eq!(link_arr.len(), 2);
-        assert!(link_arr.iter().any(|l| l["relation"] == "delegated_to" && l["targetType"] == "task"));
-        assert!(link_arr.iter().any(|l| l["targetType"] == "jira" && l["targetId"] == "AUTH-42"));
+        assert!(
+            link_arr
+                .iter()
+                .any(|l| l["relation"] == "delegated_to" && l["targetType"] == "task")
+        );
+        assert!(
+            link_arr
+                .iter()
+                .any(|l| l["targetType"] == "jira" && l["targetId"] == "AUTH-42")
+        );
     }
 
     // 3. --read-only 模式下执行写入应返回退出码 5（POLICY_DENIED），且 stderr 为合法错误 JSON
@@ -88,7 +109,13 @@ fn cli_mcp_serve_stdio_subprocess_roundtrip_and_readonly_audit() {
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(bin())
         .env("SEEVON_HOME", home.path())
-        .args(["mcp", "serve", "--read-only", "--toolsets", "core,workspace,wiki"])
+        .args([
+            "mcp",
+            "serve",
+            "--read-only",
+            "--toolsets",
+            "core,workspace,wiki",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -191,7 +218,15 @@ fn cli_note_kb_trash_restore_and_backup_restore_roundtrip() {
     // 1. 新建笔记与知识库页面
     let note_create = Command::new(bin())
         .env("SEEVON_HOME", home.path())
-        .args(["--json", "note", "create", "--title", "排障复盘笔记", "--body", "记录网关超时原因"])
+        .args([
+            "--json",
+            "note",
+            "create",
+            "--title",
+            "排障复盘笔记",
+            "--body",
+            "记录网关超时原因",
+        ])
         .output()
         .unwrap();
     assert!(note_create.status.success());
@@ -200,7 +235,15 @@ fn cli_note_kb_trash_restore_and_backup_restore_roundtrip() {
 
     let kb_create = Command::new(bin())
         .env("SEEVON_HOME", home.path())
-        .args(["--json", "kb", "create", "--title", "限流设计规范", "--body", "# 令牌桶方案"])
+        .args([
+            "--json",
+            "kb",
+            "create",
+            "--title",
+            "限流设计规范",
+            "--body",
+            "# 令牌桶方案",
+        ])
         .output()
         .unwrap();
     assert!(kb_create.status.success());
@@ -213,7 +256,11 @@ fn cli_note_kb_trash_restore_and_backup_restore_roundtrip() {
         .args(["--json", "backup", backup_file.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(backup_out.status.success(), "stderr: {}", String::from_utf8_lossy(&backup_out.stderr));
+    assert!(
+        backup_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&backup_out.stderr)
+    );
     let backup_info: Value = serde_json::from_slice(&backup_out.stdout).unwrap();
     assert_eq!(backup_info["docCount"], 2);
     assert!(backup_info["sizeBytes"].as_u64().unwrap() > 0);
@@ -302,7 +349,11 @@ fn cli_note_kb_trash_restore_and_backup_restore_roundtrip() {
         .args(["--json", "restore", backup_file.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(restore_out.status.success(), "stderr: {}", String::from_utf8_lossy(&restore_out.stderr));
+    assert!(
+        restore_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&restore_out.stderr)
+    );
     let restore_info: Value = serde_json::from_slice(&restore_out.stdout).unwrap();
     assert_eq!(restore_info["docCount"], 2);
     assert_eq!(restore_info["todoCount"], 0);
@@ -333,7 +384,11 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
         .args(["--json", "doctor", "--offline"])
         .output()
         .unwrap();
-    assert!(doc_out.status.success(), "stderr: {}", String::from_utf8_lossy(&doc_out.stderr));
+    assert!(
+        doc_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&doc_out.stderr)
+    );
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
     #[cfg(feature = "intelligence")]
     assert_eq!(doc_json["edition"], "beta");
@@ -355,12 +410,26 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
     let set_tok = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .env("SEEVON_CREDENTIALS_FILE", &creds_file)
-        .args(["--json", "auth", "set-token", "jira", "--token", "secret-pat-xyz"])
+        .args([
+            "--json",
+            "auth",
+            "set-token",
+            "jira",
+            "--token",
+            "secret-pat-xyz",
+        ])
         .output()
         .unwrap();
-    assert!(set_tok.status.success(), "stderr: {}", String::from_utf8_lossy(&set_tok.stderr));
+    assert!(
+        set_tok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&set_tok.stderr)
+    );
     let set_tok_stdout = String::from_utf8_lossy(&set_tok.stdout);
-    assert!(!set_tok_stdout.contains("secret-pat-xyz"), "不得回显明文 Token");
+    assert!(
+        !set_tok_stdout.contains("secret-pat-xyz"),
+        "不得回显明文 Token"
+    );
     let set_tok_json: Value = serde_json::from_slice(&set_tok.stdout).unwrap();
     assert_eq!(set_tok_json["ok"], true);
     assert_eq!(set_tok_json["service"], "jira");
@@ -372,7 +441,10 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
         .args(["--json", "auth", "test", "jira"])
         .output()
         .unwrap();
-    assert!(!auth_test.status.success(), "连接失败时 auth test 必须返回非零退出码");
+    assert!(
+        !auth_test.status.success(),
+        "连接失败时 auth test 必须返回非零退出码"
+    );
     let auth_test_json: Value = serde_json::from_slice(&auth_test.stdout).unwrap();
     assert_eq!(auth_test_json["ok"], false);
     assert_eq!(auth_test_json["results"][0]["service"], "jira");
@@ -393,7 +465,14 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
     for target in ["snippet", "claude-code", "codex"] {
         let inst = Command::new(bin())
             .env("SEEVON_HOME", home.path())
-            .args(["--json", "mcp", "install", "--target", target, "--read-only"])
+            .args([
+                "--json",
+                "mcp",
+                "install",
+                "--target",
+                target,
+                "--read-only",
+            ])
             .output()
             .unwrap();
         assert!(inst.status.success(), "target={target} failed");
@@ -426,7 +505,10 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
     assert_eq!(inst_path_json["method"], "copy");
     let installed_bin = std::path::PathBuf::from(inst_path_json["installedPath"].as_str().unwrap());
     let meta = std::fs::symlink_metadata(&installed_bin).unwrap();
-    assert!(meta.is_file() && !meta.file_type().is_symlink(), "AppImage 环境必须复制实体二进制而非软链");
+    assert!(
+        meta.is_file() && !meta.file_type().is_symlink(),
+        "AppImage 环境必须复制实体二进制而非软链"
+    );
 }
 
 #[cfg(feature = "intelligence")]
@@ -548,7 +630,11 @@ fn cli_daemon_full_fast_thread_worktree_checkpoint_validation_and_delivery_e2e()
             .current_dir(repo_dir.path())
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
     run_git(&["init", "-b", "main"]);
     run_git(&["config", "user.name", "Seevon E2E"]);
@@ -671,8 +757,7 @@ for raw in sys.stdin:
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(
-        final_wb["task"]["status"],
-        "AWAITING_APPROVAL",
+        final_wb["task"]["status"], "AWAITING_APPROVAL",
         "unexpected workbench state: {final_wb}"
     );
     assert!(
@@ -680,7 +765,9 @@ for raw in sys.stdin:
         "expected turn checkpoint"
     );
     assert!(
-        final_wb["latestValidation"]["candidateHash"].as_str().is_some(),
+        final_wb["latestValidation"]["candidateHash"]
+            .as_str()
+            .is_some(),
         "expected D-10 validation result"
     );
 
@@ -716,7 +803,10 @@ for raw in sys.stdin:
         .unwrap()
         .stdout;
     let events_str = String::from_utf8_lossy(&events_raw);
-    assert!(!events_str.contains("sk-ant-e2e-secret-999"), "API key must never leak into events");
+    assert!(
+        !events_str.contains("sk-ant-e2e-secret-999"),
+        "API key must never leak into events"
+    );
 
     let stopped = run_cli(&["--json", "daemon", "stop"]);
     assert_eq!(stopped["online"], false);

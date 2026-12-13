@@ -34,7 +34,11 @@ pub struct AcpAdapter {
 }
 
 impl AcpAdapter {
-    pub fn new(provider_type: ProviderType, binary_path: PathBuf, custom_args: Vec<String>) -> Self {
+    pub fn new(
+        provider_type: ProviderType,
+        binary_path: PathBuf,
+        custom_args: Vec<String>,
+    ) -> Self {
         Self {
             provider_type,
             binary_path,
@@ -78,9 +82,13 @@ impl AgentAdapter for AcpAdapter {
         Ok(capabilities_for(self.provider_type, false))
     }
 
-    async fn open_session(&self, request: SessionOpenRequest) -> GatewayResult<Box<dyn AgentSession>> {
+    async fn open_session(
+        &self,
+        request: SessionOpenRequest,
+    ) -> GatewayResult<Box<dyn AgentSession>> {
         let args = self.default_acp_subcommand_args();
-        let sess = AcpSession::spawn(self.provider_type, &self.binary_path, &args, request, None).await?;
+        let sess =
+            AcpSession::spawn(self.provider_type, &self.binary_path, &args, request, None).await?;
         Ok(Box::new(sess))
     }
 
@@ -108,12 +116,21 @@ struct PendingAcpPermission {
     reject_option: String,
 }
 
+type PendingRpc = Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
+
+struct RpcGuard(PendingRpc, String);
+impl Drop for RpcGuard {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
 struct AcpSession {
     session_id: String,
     stdin: Arc<Mutex<ChildStdin>>,
     next_id: AtomicU64,
     turn_counter: AtomicU64,
-    pending_rpc: Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>,
+    pending_rpc: PendingRpc,
     pending_perms: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
     active_turn: Arc<StdMutex<Option<String>>>,
     turn_accumulated: Arc<StdMutex<String>>,
@@ -136,14 +153,20 @@ impl AcpSession {
             ProcessGroupSupervisor::new(&req.app_paths.cache_dir, &format!("acp-{}", req.task_id))
                 .map_err(|e| GatewayError::Other(e.to_string()))?,
         );
-        let mut policy = SandboxPolicy::for_workspace(req.app_paths.clone(), req.workspace_root.clone());
+        let mut policy =
+            SandboxPolicy::for_workspace(req.app_paths.clone(), req.workspace_root.clone());
         policy.git_common_dir = req.git_common_dir.clone();
         policy.allow_network = req.allow_network;
         let read_only = req.read_only_workspace || req.interaction_mode == InteractionMode::Plan;
         policy.read_only_workspace = read_only;
 
         if let Some(home) = dirs::home_dir() {
-            for rel in [".gemini", ".config/opencode", ".local/share/opencode", ".dsh"] {
+            for rel in [
+                ".gemini",
+                ".config/opencode",
+                ".local/share/opencode",
+                ".dsh",
+            ] {
                 let d = home.join(rel);
                 if d.exists() {
                     policy.extra_write_paths.push(d);
@@ -158,7 +181,9 @@ impl AcpSession {
                 ProviderType::DeepseekHarness => "DEEPSEEK_API_KEY",
                 _ => "OPENAI_API_KEY",
             };
-            policy.env_overrides.insert(env_name.into(), key.trim().to_string());
+            policy
+                .env_overrides
+                .insert(env_name.into(), key.trim().to_string());
         }
 
         let mut args = base_args.to_vec();
@@ -177,8 +202,7 @@ impl AcpSession {
             .ok_or_else(|| GatewayError::ProcessExited("无法获取 ACP Agent stdout".into()))?;
 
         let stdin_arc = Arc::new(Mutex::new(stdin));
-        let pending_rpc: Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(StdMutex::new(HashMap::new()));
+        let pending_rpc: PendingRpc = Arc::new(StdMutex::new(HashMap::new()));
         let pending_perms: Arc<StdMutex<HashMap<String, PendingAcpPermission>>> =
             Arc::new(StdMutex::new(HashMap::new()));
         let active_turn: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
@@ -220,16 +244,15 @@ impl AcpSession {
                                 .unwrap_or("ACP JSON-RPC error");
                             let _ = waiter.send(Err(reader_redactor.redact(msg)));
                         } else {
-                            let _ = waiter.send(Ok(frame.get("result").cloned().unwrap_or(Value::Null)));
+                            let _ = waiter
+                                .send(Ok(frame.get("result").cloned().unwrap_or(Value::Null)));
                         }
                     }
                     continue;
                 }
 
                 // 2. Agent-to-Client Reverse Request (`session/request_permission`, `fs/*`)
-                if has_id
-                    && let Some(method) = frame.get("method").and_then(Value::as_str)
-                {
+                if has_id && let Some(method) = frame.get("method").and_then(Value::as_str) {
                     let raw_id = frame["id"].clone();
                     let req_key = id_str(&raw_id);
                     let params = frame.get("params").cloned().unwrap_or(Value::Null);
@@ -290,24 +313,33 @@ impl AcpSession {
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
                             match resolve_jailed_workspace_path(&ws_root, path_str, false) {
-                                Ok(full_path) => match tokio::fs::read_to_string(&full_path).await {
-                                    Ok(content) => {
-                                        let _ = write_acp_line(
-                                            &reader_stdin,
-                                            &json!({
-                                                "jsonrpc": "2.0",
-                                                "id": raw_id,
-                                                "result": { "content": content }
-                                            }),
-                                        )
-                                        .await;
+                                Ok(full_path) => {
+                                    match tokio::fs::read_to_string(&full_path).await {
+                                        Ok(content) => {
+                                            let _ = write_acp_line(
+                                                &reader_stdin,
+                                                &json!({
+                                                    "jsonrpc": "2.0",
+                                                    "id": raw_id,
+                                                    "result": { "content": content }
+                                                }),
+                                            )
+                                            .await;
+                                        }
+                                        Err(e) => {
+                                            let _ = write_acp_error(
+                                                &reader_stdin,
+                                                raw_id,
+                                                -32001,
+                                                &e.to_string(),
+                                            )
+                                            .await;
+                                        }
                                     }
-                                    Err(e) => {
-                                        let _ = write_acp_error(&reader_stdin, raw_id, -32001, &e.to_string()).await;
-                                    }
-                                },
+                                }
                                 Err(msg) => {
-                                    let _ = write_acp_error(&reader_stdin, raw_id, -32002, &msg).await;
+                                    let _ =
+                                        write_acp_error(&reader_stdin, raw_id, -32002, &msg).await;
                                 }
                             }
                         }
@@ -348,17 +380,30 @@ impl AcpSession {
                                             .await;
                                         }
                                         Err(e) => {
-                                            let _ = write_acp_error(&reader_stdin, raw_id, -32001, &e.to_string()).await;
+                                            let _ = write_acp_error(
+                                                &reader_stdin,
+                                                raw_id,
+                                                -32001,
+                                                &e.to_string(),
+                                            )
+                                            .await;
                                         }
                                     }
                                 }
                                 Err(msg) => {
-                                    let _ = write_acp_error(&reader_stdin, raw_id, -32002, &msg).await;
+                                    let _ =
+                                        write_acp_error(&reader_stdin, raw_id, -32002, &msg).await;
                                 }
                             }
                         }
                         _ => {
-                            let _ = write_acp_error(&reader_stdin, raw_id, -32601, "Method not supported by Seevon ACP host").await;
+                            let _ = write_acp_error(
+                                &reader_stdin,
+                                raw_id,
+                                -32601,
+                                "Method not supported by Seevon ACP host",
+                            )
+                            .await;
                         }
                     }
                     continue;
@@ -366,7 +411,10 @@ impl AcpSession {
 
                 // 3. Streaming Notification (`session/update`)
                 if frame.get("method").and_then(Value::as_str) == Some("session/update") {
-                    let update = frame.pointer("/params/update").cloned().unwrap_or(Value::Null);
+                    let update = frame
+                        .pointer("/params/update")
+                        .cloned()
+                        .unwrap_or(Value::Null);
                     let cur_tid = reader_turn.lock().unwrap().clone();
                     match update
                         .get("sessionUpdate")
@@ -374,7 +422,8 @@ impl AcpSession {
                         .unwrap_or("")
                     {
                         "agent_message_chunk" => {
-                            if let Some(txt) = update.pointer("/content/text").and_then(Value::as_str)
+                            if let Some(txt) =
+                                update.pointer("/content/text").and_then(Value::as_str)
                                 && !txt.is_empty()
                             {
                                 let clean = reader_redactor.redact(txt);
@@ -390,7 +439,8 @@ impl AcpSession {
                             }
                         }
                         "agent_thought_chunk" => {
-                            if let Some(txt) = update.pointer("/content/text").and_then(Value::as_str)
+                            if let Some(txt) =
+                                update.pointer("/content/text").and_then(Value::as_str)
                                 && !txt.is_empty()
                             {
                                 let _ = reader_ev
@@ -457,6 +507,7 @@ impl AcpSession {
                     }
                 }
             }
+            reader_rpc.lock().unwrap().clear();
         });
 
         let mut sess = Self {
@@ -526,7 +577,9 @@ impl AcpSession {
                     .await?;
                 res.get("sessionId")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| GatewayError::Protocol("ACP session/new 未返回 sessionId".into()))?
+                    .ok_or_else(|| {
+                        GatewayError::Protocol("ACP session/new 未返回 sessionId".into())
+                    })?
                     .to_string()
             }
         };
@@ -550,7 +603,7 @@ impl AcpSession {
         params: Value,
         timeout: Duration,
     ) -> GatewayResult<Value> {
-        let rx = self.send_rpc_request(method, params).await?;
+        let (rx, _guard) = self.send_rpc_request(method, params).await?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(v))) => Ok(v),
             Ok(Ok(Err(msg))) => Err(GatewayError::Protocol(msg)),
@@ -565,12 +618,13 @@ impl AcpSession {
         &self,
         method: &str,
         params: Value,
-    ) -> GatewayResult<oneshot::Receiver<Result<Value, String>>> {
+    ) -> GatewayResult<(oneshot::Receiver<Result<Value, String>>, RpcGuard)> {
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let id_key = id_num.to_string();
         let (tx, rx) = oneshot::channel();
         self.pending_rpc.lock().unwrap().insert(id_key.clone(), tx);
 
+        let guard = RpcGuard(self.pending_rpc.clone(), id_key.clone());
         if let Err(e) = write_acp_line(
             &self.stdin,
             &json!({
@@ -585,7 +639,7 @@ impl AcpSession {
             self.pending_rpc.lock().unwrap().remove(&id_key);
             return Err(e);
         }
-        Ok(rx)
+        Ok((rx, guard))
     }
 }
 
@@ -602,7 +656,7 @@ impl AgentSession for AcpSession {
         self.turn_accumulated.lock().unwrap().clear();
 
         let text = format_prompt_with_annotations(&turn.prompt, &turn.line_annotations);
-        let rx = self
+        let (rx, guard) = self
             .send_rpc_request(
                 "session/prompt",
                 json!({
@@ -624,6 +678,7 @@ impl AgentSession for AcpSession {
                     turn_id: tid_clone.clone(),
                 })
                 .await;
+            let _guard = guard;
             match rx.await {
                 Ok(Ok(res)) => {
                     *active_slot.lock().unwrap() = None;
@@ -713,7 +768,10 @@ impl AgentSession for AcpSession {
             .unwrap()
             .remove(&decision.request_id)
             .ok_or_else(|| {
-                GatewayError::Protocol(format!("未找到待响应的 ACP 权限请求：{}", decision.request_id))
+                GatewayError::Protocol(format!(
+                    "未找到待响应的 ACP 权限请求：{}",
+                    decision.request_id
+                ))
             })?;
         let chosen = if decision.approved {
             if decision.allow_for_session {
@@ -781,8 +839,8 @@ pub fn resolve_jailed_workspace_path(
     requested: &str,
     for_write: bool,
 ) -> Result<PathBuf, String> {
-    let canon_root = std::fs::canonicalize(workspace_root)
-        .map_err(|e| format!("工作区根目录不可用：{e}"))?;
+    let canon_root =
+        std::fs::canonicalize(workspace_root).map_err(|e| format!("工作区根目录不可用：{e}"))?;
     let raw = Path::new(requested);
     let candidate = if raw.is_absolute() {
         raw.to_path_buf()
@@ -815,8 +873,8 @@ pub fn resolve_jailed_workspace_path(
     }
 
     if normalized.exists() {
-        let canon_target = std::fs::canonicalize(&normalized)
-            .map_err(|e| format!("无法解析目标路径：{e}"))?;
+        let canon_target =
+            std::fs::canonicalize(&normalized).map_err(|e| format!("无法解析目标路径：{e}"))?;
         if !canon_target.starts_with(&canon_root) {
             return Err("拦截通过符号链接逃逸出工作区的访问".into());
         }
@@ -824,8 +882,8 @@ pub fn resolve_jailed_workspace_path(
     } else if let Some(parent) = normalized.parent()
         && parent.exists()
     {
-        let canon_parent = std::fs::canonicalize(parent)
-            .map_err(|e| format!("无法解析父目录：{e}"))?;
+        let canon_parent =
+            std::fs::canonicalize(parent).map_err(|e| format!("无法解析父目录：{e}"))?;
         if !canon_parent.starts_with(&canon_root) {
             return Err("拦截通过父目录符号链接逃逸出工作区的写入".into());
         }
@@ -872,4 +930,13 @@ async fn write_acp_line(stdin: &Mutex<ChildStdin>, val: &Value) -> GatewayResult
         .await
         .map_err(|e| GatewayError::ProcessExited(format!("刷新 ACP stdio 失败：{e}")))?;
     Ok(())
+}
+
+#[test]
+fn cancelled_request_removes_waiter() {
+    let pending = PendingRpc::default();
+    let (tx, _rx) = oneshot::channel();
+    pending.lock().unwrap().insert("42".into(), tx);
+    drop(RpcGuard(pending.clone(), "42".into()));
+    assert!(pending.lock().unwrap().is_empty());
 }

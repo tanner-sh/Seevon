@@ -55,7 +55,9 @@ impl<'a> Doc<'a> {
         let mut stack: Vec<usize> = Vec::new();
         loop {
             let start = reader.buffer_position() as usize;
-            let event = reader.read_event().map_err(|e| ScanError(format!("{e}（位置 {start}）")))?;
+            let event = reader
+                .read_event()
+                .map_err(|e| ScanError(format!("{e}（位置 {start}）")))?;
             let end = reader.buffer_position() as usize;
             let depth = stack.len();
             let (kind, name) = match &event {
@@ -69,7 +71,13 @@ impl<'a> Doc<'a> {
             let index = toks.len();
             match kind {
                 TokKind::Start => {
-                    toks.push(Tok { kind, name, span: start..end, depth, close: None });
+                    toks.push(Tok {
+                        kind,
+                        name,
+                        span: start..end,
+                        depth,
+                        close: None,
+                    });
                     stack.push(index);
                 }
                 TokKind::End => {
@@ -77,12 +85,30 @@ impl<'a> Doc<'a> {
                         let open = stack[pos];
                         stack.truncate(pos);
                         toks[open].close = Some(index);
-                        toks.push(Tok { kind, name, span: start..end, depth: pos, close: None });
+                        toks.push(Tok {
+                            kind,
+                            name,
+                            span: start..end,
+                            depth: pos,
+                            close: None,
+                        });
                     } else {
-                        toks.push(Tok { kind: TokKind::Other, name, span: start..end, depth, close: None });
+                        toks.push(Tok {
+                            kind: TokKind::Other,
+                            name,
+                            span: start..end,
+                            depth,
+                            close: None,
+                        });
                     }
                 }
-                _ => toks.push(Tok { kind, name, span: start..end, depth, close: None }),
+                _ => toks.push(Tok {
+                    kind,
+                    name,
+                    span: start..end,
+                    depth,
+                    close: None,
+                }),
             }
         }
         Ok(Doc { src, toks })
@@ -148,7 +174,12 @@ pub fn decode_entities(raw: &str) -> String {
     while let Some(pos) = rest.find('&') {
         out.push_str(&rest[..pos]);
         rest = &rest[pos..];
-        let Some(end) = rest.char_indices().take(12).find(|&(_, c)| c == ';').map(|(i, _)| i) else {
+        let Some(end) = rest
+            .char_indices()
+            .take(12)
+            .find(|&(_, c)| c == ';')
+            .map(|(i, _)| i)
+        else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -271,7 +302,11 @@ pub fn normalize_entities(storage: &str) -> String {
     while let Some(pos) = rest.find('&') {
         out.push_str(&rest[..pos]);
         rest = &rest[pos..];
-        let end = rest.char_indices().take(12).find(|&(_, c)| c == ';').map(|(i, _)| i);
+        let end = rest
+            .char_indices()
+            .take(12)
+            .find(|&(_, c)| c == ';')
+            .map(|(i, _)| i);
         match end.map(|e| (e, &rest[1..e])) {
             Some((e, name)) if !matches!(name, "amp" | "lt" | "gt") => {
                 let decoded = decode_entities(&rest[..=e]);
@@ -294,7 +329,9 @@ pub fn normalize_entities(storage: &str) -> String {
 }
 
 pub fn escape_text(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -315,7 +352,10 @@ mod tests {
 
     #[test]
     fn decodes_entities_and_splits_cdata() {
-        assert_eq!(decode_entities("a&nbsp;&ndash;&#65;&#x42;&unknown;&"), "a –AB&unknown;&");
+        assert_eq!(
+            decode_entities("a&nbsp;&ndash;&#65;&#x42;&unknown;&"),
+            "a –AB&unknown;&"
+        );
         assert_eq!(decode_entities("A&B；中文"), "A&B；中文");
         assert_eq!(decode_entities("1.14&rarr;1.30 &ne;"), "1.14→1.30 ≠");
         assert_eq!(

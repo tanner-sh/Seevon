@@ -29,7 +29,9 @@ pub struct WorkLog {
 }
 
 fn local_ms(day: NaiveDate) -> Result<i64> {
-    let start = day.and_hms_opt(0, 0, 0).ok_or_else(|| Error::Other("日期无效".into()))?;
+    let start = day
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| Error::Other("日期无效".into()))?;
     Local
         .from_local_datetime(&start)
         .single()
@@ -72,7 +74,9 @@ pub async fn daily_worklog(ctx: &AppContext, day: &str) -> Result<WorkLog> {
                 system: "todo".into(),
                 kind: "done".into(),
                 title: todo.title,
-                key: todo.ref_key.filter(|_| todo.ref_system.as_deref() == Some("jira")),
+                key: todo
+                    .ref_key
+                    .filter(|_| todo.ref_system.as_deref() == Some("jira")),
                 detail: String::new(),
                 project_id: None,
             });
@@ -99,11 +103,17 @@ pub async fn daily_worklog(ctx: &AppContext, day: &str) -> Result<WorkLog> {
     }
 
     events.sort_by_key(|e| e.at);
-    Ok(WorkLog { day: day.to_string(), events, notes })
+    Ok(WorkLog {
+        day: day.to_string(),
+        events,
+        notes,
+    })
 }
 
 async fn jira_events(ctx: &AppContext, date: NaiveDate) -> Result<Vec<WorkEvent>> {
-    let Ok(jira) = ctx.jira() else { return Ok(Vec::new()) };
+    let Ok(jira) = ctx.jira() else {
+        return Ok(Vec::new());
+    };
     let me = ctx.jira_username().await?;
     let zone = |d: NaiveDate| -> Result<DateTime<FixedOffset>> {
         Ok(Local
@@ -114,7 +124,13 @@ async fn jira_events(ctx: &AppContext, date: NaiveDate) -> Result<Vec<WorkEvent>
     };
     let next = date + Duration::days(1);
     let actions = jira
-        .my_actions(&me, &date.to_string(), &next.to_string(), zone(date)?, zone(next)?)
+        .my_actions(
+            &me,
+            &date.to_string(),
+            &next.to_string(),
+            zone(date)?,
+            zone(next)?,
+        )
         .await?;
     Ok(actions
         .into_iter()
@@ -133,7 +149,9 @@ async fn jira_events(ctx: &AppContext, date: NaiveDate) -> Result<Vec<WorkEvent>
 }
 
 async fn gitlab_events(ctx: &AppContext, date: NaiveDate) -> Result<Vec<WorkEvent>> {
-    let Ok(gitlab) = ctx.gitlab() else { return Ok(Vec::new()) };
+    let Ok(gitlab) = ctx.gitlab() else {
+        return Ok(Vec::new());
+    };
     let found = gitlab
         .my_events(
             &(date - Duration::days(2)).to_string(),
@@ -200,7 +218,9 @@ pub(crate) async fn project_names(
 }
 
 async fn wiki_events(ctx: &AppContext, date: NaiveDate) -> Result<Vec<WorkEvent>> {
-    let Ok(confluence) = ctx.confluence() else { return Ok(Vec::new()) };
+    let Ok(confluence) = ctx.confluence() else {
+        return Ok(Vec::new());
+    };
     let found = confluence
         .my_work(&date.to_string(), &(date + Duration::days(1)).to_string())
         .await?;

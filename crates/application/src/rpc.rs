@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use seevon_confluence::browse::CqlQuery;
 use seevon_confluence::index::WikiQuery;
-use seevon_core::config::{JiraToolsConfig, WikiToolsConfig};
 #[cfg(feature = "intelligence")]
 use seevon_core::IntelligenceConfig;
+use seevon_core::config::{JiraToolsConfig, WikiToolsConfig};
 use seevon_core::{Error, McpAccessConfig, Result, Service, WebhookSettingsConfig};
 #[cfg(feature = "intelligence")]
 use seevon_domain::{
@@ -26,9 +26,9 @@ use seevon_gitlab::{MergeOptions, MrQuery, MrScope, MrUpdate, NewMergeRequest, N
 use seevon_jira::CommentVisibility;
 use seevon_jira::WorklogInput;
 use seevon_jira::index::IndexQuery;
-use seevon_workspace::{DocInput, DocPatch, TodoInput, TodoPatch};
 #[cfg(feature = "intelligence")]
 use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
+use seevon_workspace::{DocInput, DocPatch, TodoInput, TodoPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -39,8 +39,7 @@ use crate::context::{
     WORKSPACE_SYNCED_EVENT,
 };
 use crate::policy::{
-    CallerInfo, Channel, RiskLevel, enforce_and_audit, enforce_privileged_read,
-    record_denied_audit,
+    CallerInfo, Channel, RiskLevel, enforce_and_audit, enforce_privileged_read, record_denied_audit,
 };
 use crate::{
     activity, attention, code_refs, gitlab_ops, jira_ops, search, settings_ops, webhook, weekly,
@@ -96,10 +95,7 @@ fn req_str(params: &Value, key: &str) -> Result<String> {
 }
 
 fn opt_str(params: &Value, key: &str) -> Option<String> {
-    params
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    params.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 fn req_u64(params: &Value, key: &str) -> Result<u64> {
@@ -134,7 +130,10 @@ fn target_page_id_param(params: &Value) -> Option<String> {
 
 fn apply_jira_fields_markdown(mut fields: Value, markdown: bool) -> Value {
     if markdown
-        && let Some(desc) = fields.get("description").and_then(Value::as_str).map(str::to_string)
+        && let Some(desc) = fields
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     {
         fields["description"] = Value::String(seevon_document::markdown_to_jira_markup(&desc));
     }
@@ -181,7 +180,9 @@ async fn dispatch_inner(
         // ==================== 系统诊断与设置 ====================
         "ping" => {
             guard(RiskLevel::ReadOnly, "system", "")?;
-            out(json!({ "ok": true, "pid": std::process::id(), "deviceId": ctx.workspace.device_id() }))
+            out(
+                json!({ "ok": true, "pid": std::process::id(), "deviceId": ctx.workspace.device_id() }),
+            )
         }
         "doctor" => {
             guard(RiskLevel::ReadOnly, "system", "")?;
@@ -194,7 +195,11 @@ async fn dispatch_inner(
         }
         "save_settings" => {
             let input: settings_ops::SettingsInput = parse_field(&params, "input")?;
-            guard(RiskLevel::PrivilegedAdmin, "settings", "更新连接器设置与凭据")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "settings",
+                "更新连接器设置与凭据",
+            )?;
             out(settings_ops::save_settings(ctx, input)?)
         }
         "clear_token" => {
@@ -234,7 +239,11 @@ async fn dispatch_inner(
         }
         "webhook_settings_save" => {
             let settings: WebhookSettingsConfig = parse_field(&params, "settings")?;
-            guard(RiskLevel::PrivilegedAdmin, "webhooks", "更新 Webhook 全局轮询设置")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "webhooks",
+                "更新 Webhook 全局轮询设置",
+            )?;
             out(webhook::save_webhook_settings(ctx, settings)?)
         }
         "webhook_endpoints_list" => {
@@ -292,9 +301,12 @@ async fn dispatch_inner(
                 "立即执行增量事件检查与出站 Webhook 投递",
             )?;
             #[cfg(feature = "intelligence")]
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "webhook_poll_now", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "webhook_poll_now",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -312,7 +324,15 @@ async fn dispatch_inner(
                 .unwrap_or_else(|| RiskLevel::PrivilegedAdmin.label().into());
             let detail = opt_str(&params, "detail").unwrap_or_default();
             let error = opt_str(&params, "error").unwrap_or_default();
-            record_denied_audit(ctx, caller, &action, &resource, &risk_level, &detail, &error);
+            record_denied_audit(
+                ctx,
+                caller,
+                &action,
+                &resource,
+                &risk_level,
+                &detail,
+                &error,
+            );
             out(json!({ "recorded": caller.channel != Channel::Desktop }))
         }
 
@@ -370,7 +390,11 @@ async fn dispatch_inner(
         "ws_save_todo" => {
             let input: TodoInput = parse_field(&params, "input")?;
             let res_id = input.id.clone().unwrap_or_else(|| "new".into());
-            guard(RiskLevel::WorkspaceWrite, &format!("todo:{res_id}"), &input.title)?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("todo:{res_id}"),
+                &input.title,
+            )?;
             let saved = ctx.run_ws(move |ws| ws.save_todo(input)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             ctx.emit_empty(ATTENTION_EVENT);
@@ -389,10 +413,16 @@ async fn dispatch_inner(
         "ws_set_todo_done" => {
             let id = req_str(&params, "id")?;
             let done = opt_bool(&params, "done", true);
-            let action_desc = if done { "完成待办" } else { "取消完成待办" };
+            let action_desc = if done {
+                "完成待办"
+            } else {
+                "取消完成待办"
+            };
             let lookup = id.clone();
             let existing = ctx.run_ws(move |ws| ws.todo(&lookup)).await?;
-            if let Some(todo) = existing.as_ref().filter(|t| workspace_ops::is_wiki_inline_todo(t))
+            if let Some(todo) = existing
+                .as_ref()
+                .filter(|t| workspace_ops::is_wiki_inline_todo(t))
                 && let Some(page) = todo.ref_key.as_deref()
             {
                 guard(
@@ -401,9 +431,14 @@ async fn dispatch_inner(
                     &format!("{action_desc}（同步 Confluence 页面内联任务）"),
                 )?;
             } else {
-                guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), action_desc)?;
+                guard(
+                    RiskLevel::WorkspaceWrite,
+                    &format!("todo:{id}"),
+                    action_desc,
+                )?;
             }
-            let updated = workspace_ops::set_todo_done_with_loaded(ctx, &id, existing, done).await?;
+            let updated =
+                workspace_ops::set_todo_done_with_loaded(ctx, &id, existing, done).await?;
             out(updated)
         }
         "ws_move_todo" => {
@@ -416,7 +451,11 @@ async fn dispatch_inner(
         }
         "ws_delete_todo" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), "软删除待办")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("todo:{id}"),
+                "软删除待办",
+            )?;
             ctx.run_ws(move |ws| ws.delete_todo(&id)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             ctx.emit_empty(ATTENTION_EVENT);
@@ -424,7 +463,11 @@ async fn dispatch_inner(
         }
         "ws_restore_todo" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("todo:{id}"), "恢复已删待办")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("todo:{id}"),
+                "恢复已删待办",
+            )?;
             let restored = ctx.run_ws(move |ws| ws.restore_todo(&id)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             ctx.emit_empty(ATTENTION_EVENT);
@@ -437,7 +480,11 @@ async fn dispatch_inner(
             out(ctx.run_ws(move |ws| ws.deleted_todos(since)).await?)
         }
         "ws_refresh_jira_todos" => {
-            guard(RiskLevel::WorkspaceWrite, "todos:jira", "从 Jira 同步未解决待办")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                "todos:jira",
+                "从 Jira 同步未解决待办",
+            )?;
             out(workspace_ops::refresh_jira_todos(ctx).await?)
         }
         "ws_docs" => {
@@ -453,12 +500,18 @@ async fn dispatch_inner(
         "ws_doc" => {
             guard(RiskLevel::ReadOnly, "docs", "")?;
             let id = req_str(&params, "id")?;
-            out(ctx.run_ws(move |ws| ws.doc(&id).map(|d| d.filter(|d| !d.deleted))).await?)
+            out(ctx
+                .run_ws(move |ws| ws.doc(&id).map(|d| d.filter(|d| !d.deleted)))
+                .await?)
         }
         "ws_save_doc" => {
             let input: DocInput = parse_field(&params, "input")?;
             let res_id = input.id.clone().unwrap_or_else(|| "new".into());
-            guard(RiskLevel::WorkspaceWrite, &format!("doc:{res_id}"), &format!("[{}] {}", input.kind, input.title))?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("doc:{res_id}"),
+                &format!("[{}] {}", input.kind, input.title),
+            )?;
             let doc = ctx.run_ws(move |ws| ws.save_doc(input)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             out(doc)
@@ -476,14 +529,24 @@ async fn dispatch_inner(
             let id = req_str(&params, "id")?;
             let parent_id = opt_str(&params, "parentId");
             let sort = params.get("sort").and_then(Value::as_f64).unwrap_or(0.0);
-            guard(RiskLevel::WorkspaceWrite, &format!("doc:{id}"), "移动文档位置")?;
-            let doc = ctx.run_ws(move |ws| ws.move_doc(&id, parent_id.as_deref(), sort)).await?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("doc:{id}"),
+                "移动文档位置",
+            )?;
+            let doc = ctx
+                .run_ws(move |ws| ws.move_doc(&id, parent_id.as_deref(), sort))
+                .await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             out(doc)
         }
         "ws_delete_doc" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("doc:{id}"), "软删除文档")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("doc:{id}"),
+                "软删除文档",
+            )?;
             let n = ctx.run_ws(move |ws| ws.delete_doc(&id)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             out(n)
@@ -493,11 +556,17 @@ async fn dispatch_inner(
             let kind = opt_str(&params, "kind");
             let days = params.get("days").and_then(Value::as_i64).unwrap_or(30);
             let since = chrono::Utc::now().timestamp_millis() - days * 86_400_000;
-            out(ctx.run_ws(move |ws| ws.deleted_docs(kind.as_deref(), since)).await?)
+            out(ctx
+                .run_ws(move |ws| ws.deleted_docs(kind.as_deref(), since))
+                .await?)
         }
         "ws_restore_doc" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("doc:{id}"), "恢复已删文档")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("doc:{id}"),
+                "恢复已删文档",
+            )?;
             let n = ctx.run_ws(move |ws| ws.restore_doc(&id)).await?;
             ctx.emit_empty(WORKSPACE_SYNCED_EVENT);
             out(n)
@@ -525,7 +594,11 @@ async fn dispatch_inner(
         "ws_save_asset" => {
             let data = req_str(&params, "data")?;
             let mime = req_str(&params, "mime")?;
-            guard(RiskLevel::WorkspaceWrite, "asset:new", &format!("保存本地资源 ({mime})"))?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                "asset:new",
+                &format!("保存本地资源 ({mime})"),
+            )?;
             out(workspace_ops::save_asset_base64(ctx, &data, mime).await?)
         }
         "ws_preview_asset" => {
@@ -546,42 +619,67 @@ async fn dispatch_inner(
                 "workspace:settings",
                 &format!("更新工作空间设置 (jiraTodos={jira_todos})"),
             )?;
-            let updated = workspace_ops::save_workspace_settings(ctx, &sync_dir, jira_todos, None).await?;
+            let updated =
+                workspace_ops::save_workspace_settings(ctx, &sync_dir, jira_todos, None).await?;
             ctx.emit_empty(SETTINGS_CHANGED_EVENT);
             out(updated)
         }
         "ws_sync" => {
-            guard(RiskLevel::WorkspaceWrite, "workspace:sync", "触发 Seevon/v1 同步")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                "workspace:sync",
+                "触发 Seevon/v1 同步",
+            )?;
             out(workspace_ops::sync_now(ctx).await?)
         }
         "ws_backup" => {
             let path = req_str(&params, "path")?;
-            guard(RiskLevel::PrivilegedAdmin, "workspace:backup", &format!("备份工作空间至 {path}"))?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "workspace:backup",
+                &format!("备份工作空间至 {path}"),
+            )?;
             out(workspace_ops::backup_workspace(ctx, std::path::PathBuf::from(path)).await?)
         }
         "ws_restore" => {
             let path = req_str(&params, "path")?;
-            guard(RiskLevel::PrivilegedAdmin, "workspace:restore", &format!("从 {path} 恢复工作空间"))?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "workspace:restore",
+                &format!("从 {path} 恢复工作空间"),
+            )?;
             out(workspace_ops::restore_workspace(ctx, std::path::PathBuf::from(path)).await?)
         }
         "kb_clip_jira" => {
             let key = req_str(&params, "key")?;
             let parent_id = opt_str(&params, "parentId");
-            guard(RiskLevel::WorkspaceWrite, &format!("jira:{key}"), "沉淀 Jira 问题到知识库")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("jira:{key}"),
+                "沉淀 Jira 问题到知识库",
+            )?;
             out(wiki_ops::clip_jira_to_kb(ctx, &key, parent_id).await?)
         }
         "kb_clip_wiki" => {
             let page = req_str(&params, "page")?;
             let parent_id = opt_str(&params, "parentId");
             let reclip_doc_id = opt_str(&params, "reclipDocId");
-            guard(RiskLevel::WorkspaceWrite, &format!("wiki:{page}"), "剪藏 Wiki 页面到知识库")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("wiki:{page}"),
+                "剪藏 Wiki 页面到知识库",
+            )?;
             out(wiki_ops::clip_wiki_to_kb(ctx, &page, parent_id, reclip_doc_id).await?)
         }
         "kb_publish_to_wiki" => {
             let doc_id = req_str(&params, "docId")?;
             let mode = opt_str(&params, "mode").unwrap_or_else(|| "create".into());
             let parent = opt_str(&params, "parent");
-            guard(RiskLevel::ExternalWrite(Service::Confluence), &format!("doc:{doc_id}"), &format!("发布知识库文档到 Wiki ({mode})"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                &format!("doc:{doc_id}"),
+                &format!("发布知识库文档到 Wiki ({mode})"),
+            )?;
             out(wiki_ops::publish_kb_doc_to_wiki(ctx, &doc_id, &mode, parent.as_deref()).await?)
         }
 
@@ -597,12 +695,20 @@ async fn dispatch_inner(
             out(weekly::weekly_draft(ctx, section).await?)
         }
         "weekly_create_week" => {
-            guard(RiskLevel::ExternalWrite(Service::Confluence), "weekly", "创建本周周报小节")?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                "weekly",
+                "创建本周周报小节",
+            )?;
             out(weekly::weekly_create_week(ctx).await?)
         }
         "weekly_save" => {
             let input: weekly::SaveWeeklyInput = parse_field(&params, "input")?;
-            guard(RiskLevel::ExternalWrite(Service::Confluence), "weekly", &format!("保存周报小节 {}", input.section))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                "weekly",
+                &format!("保存周报小节 {}", input.section),
+            )?;
             out(weekly::weekly_save(ctx, input).await?)
         }
 
@@ -668,7 +774,11 @@ async fn dispatch_inner(
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("流转状态 -> {transition_id}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("流转状态 -> {transition_id}"),
+            )?;
             let issue = jira_ops::transition_issue(
                 ctx,
                 &key,
@@ -695,8 +805,15 @@ async fn dispatch_inner(
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, "添加 Jira 评论")?;
-            let c = ctx.jira()?.add_comment(&key, &body, visibility.as_ref()).await?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                "添加 Jira 评论",
+            )?;
+            let c = ctx
+                .jira()?
+                .add_comment(&key, &body, visibility.as_ref())
+                .await?;
             let marked = jira_ops::mark_comment_mine(ctx, c).await;
             ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
             out(marked)
@@ -716,8 +833,15 @@ async fn dispatch_inner(
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("修改评论 {id}"))?;
-            let c = ctx.jira()?.update_comment(&key, &id, &body, visibility.as_ref()).await?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("修改评论 {id}"),
+            )?;
+            let c = ctx
+                .jira()?
+                .update_comment(&key, &id, &body, visibility.as_ref())
+                .await?;
             let marked = jira_ops::mark_comment_mine(ctx, c).await;
             ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
             out(marked)
@@ -725,7 +849,11 @@ async fn dispatch_inner(
         "jira_delete_comment" => {
             let key = req_str(&params, "key")?;
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("删除评论 {id}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("删除评论 {id}"),
+            )?;
             ctx.jira()?.delete_comment(&key, &id).await?;
             ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
             out(Value::Null)
@@ -733,7 +861,11 @@ async fn dispatch_inner(
         "jira_assign" => {
             let key = req_str(&params, "key")?;
             let assignee = opt_str(&params, "assignee");
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("分配经办人 {:?}", assignee))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("分配经办人 {:?}", assignee),
+            )?;
             let jira = ctx.jira()?;
             jira.assign(&key, assignee.as_deref()).await?;
             let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
@@ -747,9 +879,14 @@ async fn dispatch_inner(
         "jira_set_priority" => {
             let key = req_str(&params, "key")?;
             let priority_id = req_str(&params, "priorityId")?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("设置优先级 {priority_id}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("设置优先级 {priority_id}"),
+            )?;
             let jira = ctx.jira()?;
-            jira.update_issue(&key, json!({ "priority": { "id": priority_id } })).await?;
+            jira.update_issue(&key, json!({ "priority": { "id": priority_id } }))
+                .await?;
             let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
             ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
             out(issue)
@@ -762,7 +899,10 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "jira", "")?;
             let project_key = req_str(&params, "projectKey")?;
             let issue_type_id = req_str(&params, "issueTypeId")?;
-            out(ctx.jira()?.create_fields(&project_key, &issue_type_id).await?)
+            out(ctx
+                .jira()?
+                .create_fields(&project_key, &issue_type_id)
+                .await?)
         }
         "jira_edit_fields" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -770,8 +910,12 @@ async fn dispatch_inner(
             out(ctx.jira()?.edit_fields(&key).await?)
         }
         "jira_create_issue" => {
-            let raw_fields = params.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
-            let fields = apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
+            let raw_fields = params
+                .get("fields")
+                .cloned()
+                .ok_or_else(|| Error::Other("缺少 fields".into()))?;
+            let fields =
+                apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
             let attachments: Vec<String> = params
                 .get("attachments")
                 .filter(|v| !v.is_null())
@@ -779,14 +923,26 @@ async fn dispatch_inner(
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default();
-            guard(RiskLevel::ExternalWrite(Service::Jira), "jira:new", "创建 Jira 问题")?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                "jira:new",
+                "创建 Jira 问题",
+            )?;
             out(jira_ops::create_issue(ctx, fields, &attachments).await?)
         }
         "jira_update_issue" => {
             let key = req_str(&params, "key")?;
-            let raw_fields = params.get("fields").cloned().ok_or_else(|| Error::Other("缺少 fields".into()))?;
-            let fields = apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, "更新 Jira 问题字段")?;
+            let raw_fields = params
+                .get("fields")
+                .cloned()
+                .ok_or_else(|| Error::Other("缺少 fields".into()))?;
+            let fields =
+                apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                "更新 Jira 问题字段",
+            )?;
             let jira = ctx.jira()?;
             jira.update_issue(&key, fields).await?;
             let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
@@ -802,7 +958,11 @@ async fn dispatch_inner(
             let type_id = req_str(&params, "typeId")?;
             let other = req_str(&params, "other")?;
             let outward = opt_bool(&params, "outward", true);
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("关联问题 {other}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("关联问题 {other}"),
+            )?;
             let jira = ctx.jira()?;
             jira.add_link(&key, &type_id, &other, outward).await?;
             let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
@@ -813,7 +973,11 @@ async fn dispatch_inner(
             let key = opt_str(&params, "key").filter(|k| !k.trim().is_empty());
             let link_id = req_str(&params, "linkId")?;
             let resource = key.as_deref().unwrap_or(&link_id);
-            guard(RiskLevel::ExternalWrite(Service::Jira), resource, &format!("删除关联 {link_id}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                resource,
+                &format!("删除关联 {link_id}"),
+            )?;
             let jira = ctx.jira()?;
             jira.delete_link(&link_id).await?;
             if let Some(ref k) = key {
@@ -846,7 +1010,11 @@ async fn dispatch_inner(
                 opt_str(&params, "id")
             };
             let input: WorklogInput = parse_field(&params, "input")?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("登记/修改工时 {}", input.time_spent))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("登记/修改工时 {}", input.time_spent),
+            )?;
             let jira = ctx.jira()?;
             match id {
                 Some(id) => jira.update_worklog(&key, &id, &input).await?,
@@ -859,7 +1027,11 @@ async fn dispatch_inner(
         "jira_delete_worklog" => {
             let key = req_str(&params, "key")?;
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("删除工时 {id}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("删除工时 {id}"),
+            )?;
             let jira = ctx.jira()?;
             jira.delete_worklog(&key, &id).await?;
             let logs = jira.worklogs(&key).await?;
@@ -877,7 +1049,10 @@ async fn dispatch_inner(
             let field = opt_str(&params, "field").unwrap_or_default();
             let issue_key = opt_str(&params, "issueKey");
             let project_key = opt_str(&params, "projectKey");
-            out(ctx.jira()?.find_users(&query, &field, issue_key.as_deref(), project_key.as_deref()).await?)
+            out(ctx
+                .jira()?
+                .find_users(&query, &field, issue_key.as_deref(), project_key.as_deref())
+                .await?)
         }
         "jira_reminders" => {
             guard(RiskLevel::ReadOnly, "jira", "")?;
@@ -903,7 +1078,8 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "attachment", "")?;
             let url = req_str(&params, "url")?;
             let filename = req_str(&params, "filename")?;
-            let mime = opt_str(&params, "mime").unwrap_or_else(|| "application/octet-stream".into());
+            let mime =
+                opt_str(&params, "mime").unwrap_or_else(|| "application/octet-stream".into());
             let service: Service = params
                 .get("service")
                 .filter(|v| !v.is_null())
@@ -928,12 +1104,19 @@ async fn dispatch_inner(
                 .map(std::path::PathBuf::from)
                 .or_else(dirs::download_dir)
                 .unwrap_or_else(std::env::temp_dir);
-            out(jira_ops::download_attachment_to_dir(ctx, &url, &filename, service, &out_dir, None).await?)
+            out(
+                jira_ops::download_attachment_to_dir(ctx, &url, &filename, service, &out_dir, None)
+                    .await?,
+            )
         }
         "jira_upload_attachments" => {
             let key = req_str(&params, "key")?;
             let paths: Vec<String> = parse_field(&params, "paths")?;
-            guard(RiskLevel::ExternalWrite(Service::Jira), &key, &format!("上传 {} 个附件", paths.len()))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Jira),
+                &key,
+                &format!("上传 {} 个附件", paths.len()),
+            )?;
             let uploaded = jira_ops::upload_attachments(ctx, &key, paths, None).await?;
             ctx.emit(JIRA_ISSUE_CHANGED_EVENT, &key);
             out(uploaded)
@@ -947,7 +1130,9 @@ async fn dispatch_inner(
             let wait = opt_bool(&params, "wait", true);
             if wait {
                 let changed = jira_ops::sync_jira_index_once(ctx).await?;
-                out(json!({ "changed": changed, "status": jira_ops::jira_index_status(ctx).await? }))
+                out(
+                    json!({ "changed": changed, "status": jira_ops::jira_index_status(ctx).await? }),
+                )
             } else {
                 jira_ops::wake_jira_index(ctx);
                 out(json!({ "scheduled": true }))
@@ -968,7 +1153,11 @@ async fn dispatch_inner(
         }
         "jira_save_tools_settings" => {
             let settings: JiraToolsConfig = parse_field(&params, "settings")?;
-            guard(RiskLevel::PrivilegedAdmin, "jira-tools", "修改 Jira 增强配置")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "jira-tools",
+                "修改 Jira 增强配置",
+            )?;
             out(jira_ops::save_jira_tools_settings(ctx, settings).await?)
         }
 
@@ -1047,7 +1236,11 @@ async fn dispatch_inner(
             let id = wiki_ops::resolve_page_id(ctx, &page).await?;
             let parent = opt_str(&params, "parent");
             let text = req_str(&params, "text")?;
-            guard(RiskLevel::ExternalWrite(Service::Confluence), &id, "发表 Wiki 评论")?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                &id,
+                "发表 Wiki 评论",
+            )?;
             out(wiki_ops::wiki_add_comment(ctx, &id, parent.as_deref(), &text).await?)
         }
         "wiki_set_task" => {
@@ -1055,7 +1248,11 @@ async fn dispatch_inner(
             let id = wiki_ops::resolve_page_id(ctx, &page).await?;
             let task = req_str(&params, "task")?;
             let done = opt_bool(&params, "done", true);
-            guard(RiskLevel::ExternalWrite(Service::Confluence), &id, &format!("更新内联任务 #{task} -> {done}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                &id,
+                &format!("更新内联任务 #{task} -> {done}"),
+            )?;
             wiki_ops::wiki_set_task(ctx, &id, &task, done).await?;
             out(Value::Null)
         }
@@ -1069,7 +1266,11 @@ async fn dispatch_inner(
         "wiki_cql" => {
             guard(RiskLevel::ReadOnly, "wiki", "")?;
             let cql: CqlQuery = parse_field(&params, "query")?;
-            let me = ctx.wiki_me().await.map(|(_, name)| name).unwrap_or_default();
+            let me = ctx
+                .wiki_me()
+                .await
+                .map(|(_, name)| name)
+                .unwrap_or_default();
             let (total, hits) = ctx.confluence()?.cql_search(&cql, &me).await?;
             out(json!({ "total": total, "hits": hits }))
         }
@@ -1088,7 +1289,11 @@ async fn dispatch_inner(
             let page = req_str(&params, "page")?;
             let id = wiki_ops::resolve_page_id(ctx, &page).await?;
             let path = req_str(&params, "path")?;
-            guard(RiskLevel::ExternalWrite(Service::Confluence), &id, &format!("上传附件 {path}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                &id,
+                &format!("上传附件 {path}"),
+            )?;
             wiki_ops::upload_attachment(ctx, &id, &path).await?;
             out(Value::Null)
         }
@@ -1158,18 +1363,40 @@ async fn dispatch_inner(
             let base_version = req_u64(&params, "baseVersion")?;
             let minor_edit = opt_bool(&params, "minorEdit", false);
             let message = opt_str(&params, "message").unwrap_or_default();
-            guard(RiskLevel::ExternalWrite(Service::Confluence), &id, &format!("保存页面《{title}》基准 v{base_version}"))?;
-            out(wiki_ops::wiki_save(ctx, &id, &title, &xhtml, &fragments, base_version, minor_edit, &message, None).await?)
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                &id,
+                &format!("保存页面《{title}》基准 v{base_version}"),
+            )?;
+            out(wiki_ops::wiki_save(
+                ctx,
+                &id,
+                &title,
+                &xhtml,
+                &fragments,
+                base_version,
+                minor_edit,
+                &message,
+                None,
+            )
+            .await?)
         }
         "wiki_create_markdown" => {
             let space = req_str(&params, "space")?;
             let parent = opt_str(&params, "parent");
             let title = req_str(&params, "title")?;
             let markdown = req_str(&params, "markdown")?;
-            guard(RiskLevel::ExternalWrite(Service::Confluence), &format!("space:{space}"), &format!("新建页面《{title}》"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Confluence),
+                &format!("space:{space}"),
+                &format!("新建页面《{title}》"),
+            )?;
             let (raw_storage, _) = seevon_document::convert::markdown_to_storage(&markdown);
             let (storage, _) = seevon_document::strip_ws_asset_placeholders(&raw_storage);
-            let id = ctx.confluence()?.create_in(&space, parent.as_deref(), title.trim(), &storage).await?;
+            let id = ctx
+                .confluence()?
+                .create_in(&space, parent.as_deref(), title.trim(), &storage)
+                .await?;
             wiki_ops::wake_wiki_index(ctx);
             out(json!({ "id": id, "url": ctx.confluence()?.page_url(&id) }))
         }
@@ -1196,27 +1423,50 @@ async fn dispatch_inner(
             if dry_run {
                 guard(RiskLevel::ReadOnly, "wiki", "")?;
             } else {
-                guard(RiskLevel::ExternalWrite(Service::Confluence), &format!("token:{edit_token}"), "Agent 无损提交 Wiki 页面修改")?;
+                guard(
+                    RiskLevel::ExternalWrite(Service::Confluence),
+                    &format!("token:{edit_token}"),
+                    "Agent 无损提交 Wiki 页面修改",
+                )?;
             }
-            out(wiki_ops::wiki_agent_commit_edit(ctx, &edit_token, title.as_deref(), &editable_xhtml, minor_edit, &message, dry_run).await?)
+            out(wiki_ops::wiki_agent_commit_edit(
+                ctx,
+                &edit_token,
+                title.as_deref(),
+                &editable_xhtml,
+                minor_edit,
+                &message,
+                dry_run,
+            )
+            .await?)
         }
         "wiki_index_status" => {
             guard(RiskLevel::ReadOnly, "wiki-index", "")?;
             out(wiki_ops::wiki_index_status(ctx).await?)
         }
         "wiki_index_sync" => {
-            guard(RiskLevel::WorkspaceWrite, "wiki-index", "同步本机 Wiki 索引")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                "wiki-index",
+                "同步本机 Wiki 索引",
+            )?;
             let wait = opt_bool(&params, "wait", true);
             if wait {
                 let changed = wiki_ops::sync_wiki_index_once(ctx).await?;
-                out(json!({ "changed": changed, "status": wiki_ops::wiki_index_status(ctx).await? }))
+                out(
+                    json!({ "changed": changed, "status": wiki_ops::wiki_index_status(ctx).await? }),
+                )
             } else {
                 wiki_ops::wake_wiki_index(ctx);
                 out(json!({ "scheduled": true }))
             }
         }
         "wiki_index_rebuild" => {
-            guard(RiskLevel::WorkspaceWrite, "wiki-index", "重建本机 Wiki 索引")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                "wiki-index",
+                "重建本机 Wiki 索引",
+            )?;
             out(wiki_ops::wiki_index_rebuild(ctx).await?)
         }
         "wiki_tools_settings" => {
@@ -1225,7 +1475,11 @@ async fn dispatch_inner(
         }
         "wiki_save_tools_settings" => {
             let settings: WikiToolsConfig = parse_field(&params, "settings")?;
-            guard(RiskLevel::PrivilegedAdmin, "wiki-tools", "修改 Wiki 增强配置")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "wiki-tools",
+                "修改 Wiki 增强配置",
+            )?;
             out(wiki_ops::save_wiki_tools_settings(ctx, settings).await?)
         }
 
@@ -1238,13 +1492,22 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
             let action = req_str(&params, "action")?;
             let operation = gitlab_ops::find_operation(&action, false)?;
-            ctx.gitlab()?.management(operation, &params["arguments"]).await
+            ctx.gitlab()?
+                .management(operation, &params["arguments"])
+                .await
         }
         "gl_write" => {
             let action = req_str(&params, "action")?;
             let operation = gitlab_ops::find_operation(&action, true)?;
             let args = &params["arguments"];
-            enforce_and_audit(ctx, caller, &format!("gl_{action}"), &operation.resource(args), RiskLevel::ExternalWrite(Service::Gitlab), operation.description)?;
+            enforce_and_audit(
+                ctx,
+                caller,
+                &format!("gl_{action}"),
+                &operation.resource(args),
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                operation.description,
+            )?;
             ctx.gitlab()?.management(operation, args).await
         }
         "gl_projects" => {
@@ -1287,7 +1550,10 @@ async fn dispatch_inner(
             let git_ref = req_str(&params, "gitRef")?;
             let path = opt_str(&params, "path");
             let page = opt_u64(&params, "page").unwrap_or(1) as u32;
-            out(ctx.gitlab()?.commits(project, &git_ref, path.as_deref(), page).await?)
+            out(ctx
+                .gitlab()?
+                .commits(project, &git_ref, path.as_deref(), page)
+                .await?)
         }
         "gl_commit" => {
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
@@ -1309,7 +1575,10 @@ async fn dispatch_inner(
                 .ok_or_else(|| Error::Other("缺少必填整数参数：projectId".into()))?;
             let ref_name = opt_str(&params, "refName");
             let per_page = opt_u64(&params, "perPage").unwrap_or(20) as u32;
-            out(ctx.gitlab()?.pipelines(project_id, ref_name.as_deref(), per_page).await?)
+            out(ctx
+                .gitlab()?
+                .pipelines(project_id, ref_name.as_deref(), per_page)
+                .await?)
         }
         "gl_pipeline_jobs" => {
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
@@ -1341,7 +1610,10 @@ async fn dispatch_inner(
                 .map(serde_json::from_value)
                 .transpose()?
                 .unwrap_or_default();
-            out(ctx.gitlab()?.project_merge_requests(&project, &query).await?)
+            out(ctx
+                .gitlab()?
+                .project_merge_requests(&project, &query)
+                .await?)
         }
         "gl_merge_request" => {
             guard(RiskLevel::ReadOnly, "gitlab", "")?;
@@ -1389,7 +1661,11 @@ async fn dispatch_inner(
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()?;
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), "发表 MR 审查评论")?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                "发表 MR 审查评论",
+            )?;
             let gitlab = ctx.gitlab()?;
             match position {
                 Some(pos) => out(gitlab.mr_add_diff_note(&project, iid, &body, &pos).await?),
@@ -1401,22 +1677,40 @@ async fn dispatch_inner(
             let iid = req_u64(&params, "iid")?;
             let discussion = req_str(&params, "discussion")?;
             let body = req_str(&params, "body")?;
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), &format!("回复讨论 {discussion}"))?;
-            out(ctx.gitlab()?.mr_reply(&project, iid, &discussion, &body).await?)
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                &format!("回复讨论 {discussion}"),
+            )?;
+            out(ctx
+                .gitlab()?
+                .mr_reply(&project, iid, &discussion, &body)
+                .await?)
         }
         "gl_mr_edit_note" => {
             let project = req_str(&params, "project")?;
             let iid = req_u64(&params, "iid")?;
             let note = req_u64(&params, "note")?;
             let body = req_str(&params, "body")?;
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), &format!("编辑评论 {note}"))?;
-            out(ctx.gitlab()?.mr_edit_note(&project, iid, note, &body).await?)
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                &format!("编辑评论 {note}"),
+            )?;
+            out(ctx
+                .gitlab()?
+                .mr_edit_note(&project, iid, note, &body)
+                .await?)
         }
         "gl_mr_delete_note" => {
             let project = req_str(&params, "project")?;
             let iid = req_u64(&params, "iid")?;
             let note = req_u64(&params, "note")?;
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), &format!("删除评论 {note}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                &format!("删除评论 {note}"),
+            )?;
             ctx.gitlab()?.mr_delete_note(&project, iid, note).await?;
             out(Value::Null)
         }
@@ -1425,27 +1719,46 @@ async fn dispatch_inner(
             let iid = req_u64(&params, "iid")?;
             let discussion = req_str(&params, "discussion")?;
             let resolved = opt_bool(&params, "resolved", true);
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), &format!("解决讨论 {discussion}={resolved}"))?;
-            out(ctx.gitlab()?.mr_resolve(&project, iid, &discussion, resolved).await?)
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                &format!("解决讨论 {discussion}={resolved}"),
+            )?;
+            out(ctx
+                .gitlab()?
+                .mr_resolve(&project, iid, &discussion, resolved)
+                .await?)
         }
         "gl_mr_approve" => {
             let project = req_str(&params, "project")?;
             let iid = req_u64(&params, "iid")?;
             let approve = opt_bool(&params, "approve", true);
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), &format!("Approve MR={approve}"))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                &format!("Approve MR={approve}"),
+            )?;
             out(ctx.gitlab()?.mr_approve(&project, iid, approve).await?)
         }
         "gl_mr_create" => {
             let project = req_str(&params, "project")?;
             let mr: NewMergeRequest = parse_field(&params, "mr")?;
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &project, &format!("创建 MR {} -> {}", mr.source_branch, mr.target_branch))?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &project,
+                &format!("创建 MR {} -> {}", mr.source_branch, mr.target_branch),
+            )?;
             out(ctx.gitlab()?.mr_create(&project, &mr).await?)
         }
         "gl_mr_update" => {
             let project = req_str(&params, "project")?;
             let iid = req_u64(&params, "iid")?;
             let update: MrUpdate = parse_field(&params, "update")?;
-            guard(RiskLevel::ExternalWrite(Service::Gitlab), &format!("{project}!{iid}"), "更新 MR 元数据")?;
+            guard(
+                RiskLevel::ExternalWrite(Service::Gitlab),
+                &format!("{project}!{iid}"),
+                "更新 MR 元数据",
+            )?;
             out(ctx.gitlab()?.mr_update(&project, iid, &update).await?)
         }
         "gl_mr_merge" => {
@@ -1453,7 +1766,11 @@ async fn dispatch_inner(
             let iid = req_u64(&params, "iid")?;
             let options: MergeOptions = parse_field(&params, "options")?;
             // PRD D-10：合并 MR 属于 L3 特权动作，MCP 一律拦截，仅限桌面端或 CLI 人工确认触发
-            guard(RiskLevel::PrivilegedAdmin, &format!("{project}!{iid}"), "合并 Merge Request")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                &format!("{project}!{iid}"),
+                "合并 Merge Request",
+            )?;
             out(ctx.gitlab()?.mr_merge(&project, iid, &options).await?)
         }
 
@@ -1461,13 +1778,14 @@ async fn dispatch_inner(
         "issue_code_refs" => {
             guard(RiskLevel::ReadOnly, "coderef", "")?;
             let key = req_str(&params, "key")?;
-            let texts: Vec<code_refs::IssueText> = match params.get("texts").filter(|v| !v.is_null()) {
-                Some(v) => serde_json::from_value(v.clone())?,
-                None => {
-                    let issue = ctx.jira()?.issue(&key).await?;
-                    code_refs::texts_from_issue(&issue)
-                }
-            };
+            let texts: Vec<code_refs::IssueText> =
+                match params.get("texts").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone())?,
+                    None => {
+                        let issue = ctx.jira()?.issue(&key).await?;
+                        code_refs::texts_from_issue(&issue)
+                    }
+                };
             out(code_refs::issue_code_refs(ctx, &key, &texts).await?)
         }
         "code_related_issues" => {
@@ -1499,7 +1817,9 @@ async fn dispatch_inner(
             let task_id = opt_str(&params, "taskId");
             let after_seq = opt_u64(&params, "afterSeq").unwrap_or(0);
             let limit = opt_u64(&params, "limit").unwrap_or(500) as usize;
-            out(ctx.run_ws(move |ws| ws.list_task_events(task_id.as_deref(), after_seq, limit)).await?)
+            out(ctx
+                .run_ws(move |ws| ws.list_task_events(task_id.as_deref(), after_seq, limit))
+                .await?)
         }
         #[cfg(feature = "intelligence")]
         "task_diff" => {
@@ -1515,76 +1835,124 @@ async fn dispatch_inner(
         #[cfg(feature = "intelligence")]
         "task_update_draft" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "更新自主任务草稿")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "更新自主任务草稿",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_submit" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "提交自主任务开始编排")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "提交自主任务开始编排",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_transition_status" => {
             let id = req_str(&params, "id")?;
             let status: TaskStatus = parse_field(&params, "status")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("任务状态 -> {}", status.as_str()))?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                &format!("任务状态 -> {}", status.as_str()),
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_steer" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "向任务注入实时引导指令或代码行批注")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "向任务注入实时引导指令或代码行批注",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_queue_input" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "追加持久化排队追问")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "追加持久化排队追问",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_queue_update" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "编辑排队追问")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "编辑排队追问",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_queue_remove" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "移除排队追问")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "移除排队追问",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_interrupt" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "中断当前执行轮次")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "中断当前执行轮次",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_revert_checkpoint" => {
             let id = req_str(&params, "id")?;
             let turn_seq = req_u64(&params, "turnSeq")? as u32;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("回退工作区至 Turn #{turn_seq}"))?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                &format!("回退工作区至 Turn #{turn_seq}"),
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_switch_modes" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "切换任务交互与权限模式")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "切换任务交互与权限模式",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_switch_profile" => {
             let id = req_str(&params, "id")?;
             let profile_id = req_str(&params, "profileId")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("热切换任务 Profile -> {profile_id}"))?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                &format!("热切换任务 Profile -> {profile_id}"),
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_provide_input" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "提交任务澄清问题回答")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "提交任务澄清问题回答",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
@@ -1595,61 +1963,101 @@ async fn dispatch_inner(
                 .get("approved")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| Error::Other("缺少布尔参数 approved".into()))?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), &format!("审批决策 {approval_id}={approved}"))?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                &format!("审批决策 {approval_id}={approved}"),
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_pause" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "暂停自主任务")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "暂停自主任务",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_resume" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "恢复自主任务")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "恢复自主任务",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_retry" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "重试自主任务")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "重试自主任务",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_cancel" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "取消自主任务")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "取消自主任务",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_delete" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "删除自主任务与隔离工作区")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "删除自主任务与隔离工作区",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_run_validation" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "执行 D-10 非 Agent 独立验收")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "执行 D-10 非 Agent 独立验收",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_land_deliverables" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "幂等落地已验证交付产物")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "幂等落地已验证交付产物",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_apply_patch" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::WorkspaceWrite, &format!("task:{id}"), "应用已验证代码补丁至本地仓库")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "应用已验证代码补丁至本地仓库",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_open_terminal" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::PrivilegedAdmin, &format!("task:{id}"), "在终端中打开隔离工作区人工接管")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                &format!("task:{id}"),
+                "在终端中打开隔离工作区人工接管",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
@@ -1680,26 +2088,38 @@ async fn dispatch_inner(
         #[cfg(feature = "intelligence")]
         "agent_profile_save" => {
             let input: SaveAgentProfileInput = parse_field(&params, "input")?;
-            guard(RiskLevel::PrivilegedAdmin, "profiles", &format!("保存 Agent Profile {}", input.name))?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "profiles",
+                &format!("保存 Agent Profile {}", input.name),
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "agent_profile_delete" => {
             let id = req_str(&params, "id")?;
-            guard(RiskLevel::PrivilegedAdmin, &format!("profile:{id}"), "删除 Agent Profile")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                &format!("profile:{id}"),
+                "删除 Agent Profile",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
         "task_approvals" => {
             guard(RiskLevel::ReadOnly, "approvals", "")?;
             let task_id = opt_str(&params, "taskId");
-            out(ctx.run_ws(move |ws| ws.list_approvals(task_id.as_deref())).await?)
+            out(ctx
+                .run_ws(move |ws| ws.list_approvals(task_id.as_deref()))
+                .await?)
         }
         #[cfg(feature = "intelligence")]
         "artifact_list" => {
             guard(RiskLevel::ReadOnly, "artifacts", "")?;
             let task_id = opt_str(&params, "taskId");
-            out(ctx.run_ws(move |ws| ws.list_artifacts(task_id.as_deref())).await?)
+            out(ctx
+                .run_ws(move |ws| ws.list_artifacts(task_id.as_deref()))
+                .await?)
         }
         #[cfg(feature = "intelligence")]
         "artifact_get" => {
@@ -1714,7 +2134,11 @@ async fn dispatch_inner(
         }
         #[cfg(feature = "intelligence")]
         "intelligence_save_settings" => {
-            guard(RiskLevel::PrivilegedAdmin, "settings:intelligence", "更新智能工作空间与守护进程设置")?;
+            guard(
+                RiskLevel::PrivilegedAdmin,
+                "settings:intelligence",
+                "更新智能工作空间与守护进程设置",
+            )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
@@ -1765,22 +2189,28 @@ async fn dispatch_inner(
         "preview_local_file" => {
             if caller.channel == crate::policy::Channel::Mcp {
                 return Err(Error::PolicyDenied(
-                    "MCP 默认仅允许通过 asset_id 预览工作区已授权资产，禁止直接读取本机文件路径".into(),
+                    "MCP 默认仅允许通过 asset_id 预览工作区已授权资产，禁止直接读取本机文件路径"
+                        .into(),
                 ));
             }
             guard(RiskLevel::ReadOnly, "preview", "")?;
             let path = req_str(&params, "path")?;
-            let max_bytes = opt_u64(&params, "maxBytes").unwrap_or(jira_ops::MAX_PREVIEW_INPUT_BYTES);
+            let max_bytes =
+                opt_u64(&params, "maxBytes").unwrap_or(jira_ops::MAX_PREVIEW_INPUT_BYTES);
             let p = std::path::PathBuf::from(&path);
             let filename = p
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.clone());
-            let mime = mime_guess::from_path(&p).first_or_octet_stream().to_string();
+            let mime = mime_guess::from_path(&p)
+                .first_or_octet_stream()
+                .to_string();
             let bytes = read_local_file_bounded(&p, max_bytes).await?;
-            let res = tokio::task::spawn_blocking(move || seevon_preview::preview(&filename, &mime, &bytes))
-                .await
-                .map_err(|e| Error::Other(e.to_string()))?;
+            let res = tokio::task::spawn_blocking(move || {
+                seevon_preview::preview(&filename, &mime, &bytes)
+            })
+            .await
+            .map_err(|e| Error::Other(e.to_string()))?;
             out(res)
         }
 
@@ -1798,7 +2228,10 @@ fn dispatch_intelligence_exec<'a>(
     match method {
         "task_workbench" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_workbench", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_workbench", &params)
+                    .await
+            {
                 return res;
             }
             out(ctx.intelligence().workbench_view(&id).await?)
@@ -1814,7 +2247,10 @@ fn dispatch_intelligence_exec<'a>(
         }),
         "task_create" => Box::pin(async move {
             let input: CreateTaskInput = parse_field(&params, "input")?;
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_create", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_create", &params)
+                    .await
+            {
                 return res;
             }
             out(ctx.intelligence().create_task(input).await?)
@@ -1823,24 +2259,45 @@ fn dispatch_intelligence_exec<'a>(
             let id = req_str(&params, "id")?;
             let input: CreateTaskInput = parse_field(&params, "input")?;
             let expected_revision = req_u64(&params, "expectedRevision")? as u32;
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_update_draft", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_update_draft",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().update_draft(&id, input, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .update_draft(&id, input, expected_revision)
+                .await?)
         }),
         "task_submit" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_submit", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_submit", &params)
+                    .await
+            {
                 return res;
             }
-            out(ctx.intelligence().submit_task(&id, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .submit_task(&id, expected_revision)
+                .await?)
         }),
         "task_transition_status" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let status: TaskStatus = parse_field(&params, "status")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_transition_status", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_transition_status",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
             let id_for_ws = id.clone();
@@ -1850,59 +2307,100 @@ fn dispatch_intelligence_exec<'a>(
             ctx.emit(TASKS_EVENT, &task.id);
             ctx.emit_empty(ATTENTION_EVENT);
             if task.status == TaskStatus::Queued {
-                ctx.intelligence().spawn_task_execution(task.id.clone()).await;
+                ctx.intelligence()
+                    .spawn_task_execution(task.id.clone())
+                    .await;
             }
             out(task)
         }),
         "task_steer" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let message = opt_str(&params, "message").unwrap_or_default();
-            let line_annotations: Vec<LineAnnotation> = match params.get("lineAnnotations").filter(|v| !v.is_null()) {
-                Some(v) => serde_json::from_value(v.clone())?,
-                None => Vec::new(),
-            };
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_steer", &params).await {
+            let line_annotations: Vec<LineAnnotation> =
+                match params.get("lineAnnotations").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone())?,
+                    None => Vec::new(),
+                };
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_steer", &params)
+                    .await
+            {
                 return res;
             }
-            out(ctx.intelligence().steer_task(&id, message, line_annotations).await?)
+            out(ctx
+                .intelligence()
+                .steer_task(&id, message, line_annotations)
+                .await?)
         }),
         "task_queue_input" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let message = opt_str(&params, "message").unwrap_or_default();
-            let line_annotations: Vec<LineAnnotation> = match params.get("lineAnnotations").filter(|v| !v.is_null()) {
-                Some(v) => serde_json::from_value(v.clone())?,
-                None => Vec::new(),
-            };
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_queue_input", &params).await {
+            let line_annotations: Vec<LineAnnotation> =
+                match params.get("lineAnnotations").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone())?,
+                    None => Vec::new(),
+                };
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_queue_input",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().queue_followup(&id, message, line_annotations).await?)
+            out(ctx
+                .intelligence()
+                .queue_followup(&id, message, line_annotations)
+                .await?)
         }),
         "task_queue_update" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let followup_id = req_str(&params, "followupId")?;
             let message = req_str(&params, "message")?;
-            let line_annotations: Vec<LineAnnotation> = match params.get("lineAnnotations").filter(|v| !v.is_null()) {
-                Some(v) => serde_json::from_value(v.clone())?,
-                None => Vec::new(),
-            };
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_queue_update", &params).await {
+            let line_annotations: Vec<LineAnnotation> =
+                match params.get("lineAnnotations").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone())?,
+                    None => Vec::new(),
+                };
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_queue_update",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().update_queued_followup(&id, followup_id, message, line_annotations).await?)
+            out(ctx
+                .intelligence()
+                .update_queued_followup(&id, followup_id, message, line_annotations)
+                .await?)
         }),
         "task_queue_remove" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let followup_id = req_str(&params, "followupId")?;
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_queue_remove", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_queue_remove",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().remove_queued_followup(&id, followup_id).await?)
+            out(ctx
+                .intelligence()
+                .remove_queued_followup(&id, followup_id)
+                .await?)
         }),
         "task_interrupt" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let reason = opt_str(&params, "reason");
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_interrupt", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_interrupt", &params)
+                    .await
+            {
                 return res;
             }
             out(ctx.intelligence().interrupt_task(&id, reason).await?)
@@ -1911,38 +2409,75 @@ fn dispatch_intelligence_exec<'a>(
             let id = req_str(&params, "id")?;
             let turn_seq = req_u64(&params, "turnSeq")? as u32;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_revert_checkpoint", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_revert_checkpoint",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().revert_checkpoint(&id, turn_seq, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .revert_checkpoint(&id, turn_seq, expected_revision)
+                .await?)
         }),
         "task_switch_modes" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let interaction_mode: InteractionMode = parse_field(&params, "interactionMode")?;
             let permission_mode: PermissionMode = parse_field(&params, "permissionMode")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_switch_modes", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_switch_modes",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().switch_modes(&id, interaction_mode, permission_mode, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .switch_modes(&id, interaction_mode, permission_mode, expected_revision)
+                .await?)
         }),
         "task_switch_profile" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let profile_id = req_str(&params, "profileId")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_switch_profile", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_switch_profile",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().switch_profile(&id, profile_id, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .switch_profile(&id, profile_id, expected_revision)
+                .await?)
         }),
         "task_provide_input" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            let answers: std::collections::HashMap<String, String> = parse_field(&params, "answers")?;
+            let answers: std::collections::HashMap<String, String> =
+                parse_field(&params, "answers")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_provide_input", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_provide_input",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
-            out(ctx.intelligence().provide_input(&id, answers, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .provide_input(&id, answers, expected_revision)
+                .await?)
         }),
         "task_decide_approval" => Box::pin(async move {
             let id = req_str(&params, "id")?;
@@ -1954,49 +2489,90 @@ fn dispatch_intelligence_exec<'a>(
                 .ok_or_else(|| Error::Other("缺少布尔参数 approved".into()))?;
             let note = opt_str(&params, "note");
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_decide_approval", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_decide_approval",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
             out(ctx
                 .intelligence()
-                .decide_approval(caller, &id, approval_id, subject_version, approved, note, expected_revision)
+                .decide_approval(
+                    caller,
+                    &id,
+                    approval_id,
+                    subject_version,
+                    approved,
+                    note,
+                    expected_revision,
+                )
                 .await?)
         }),
         "task_pause" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_pause", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_pause", &params)
+                    .await
+            {
                 return res;
             }
-            out(ctx.intelligence().pause_task(&id, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .pause_task(&id, expected_revision)
+                .await?)
         }),
         "task_resume" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_resume", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_resume", &params)
+                    .await
+            {
                 return res;
             }
-            out(ctx.intelligence().resume_task(&id, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .resume_task(&id, expected_revision)
+                .await?)
         }),
         "task_retry" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_retry", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_retry", &params)
+                    .await
+            {
                 return res;
             }
-            out(ctx.intelligence().retry_task(&id, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .retry_task(&id, expected_revision)
+                .await?)
         }),
         "task_cancel" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_cancel", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_cancel", &params)
+                    .await
+            {
                 return res;
             }
-            out(ctx.intelligence().cancel_task(&id, expected_revision).await?)
+            out(ctx
+                .intelligence()
+                .cancel_task(&id, expected_revision)
+                .await?)
         }),
         "task_delete" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_delete", &params).await {
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_delete", &params)
+                    .await
+            {
                 return res;
             }
             ctx.intelligence().delete_task(&id).await?;
@@ -2004,23 +2580,37 @@ fn dispatch_intelligence_exec<'a>(
         }),
         "task_run_validation" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(ctx, "task_run_validation", &params).await {
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_run_validation",
+                &params,
+            )
+            .await
+            {
                 return res;
             }
             out(ctx.intelligence().run_validation(&id).await?)
         }),
         "task_land_deliverables" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            let input: crate::intelligence::LandDeliverablesInput = match params.get("input").filter(|v| !v.is_null()) {
-                Some(v) => serde_json::from_value(v.clone())?,
-                None => Default::default(),
-            };
-            out(Box::pin(ctx.intelligence().land_task_deliverables(caller, &id, input)).await?)
+            let input: crate::intelligence::LandDeliverablesInput =
+                match params.get("input").filter(|v| !v.is_null()) {
+                    Some(v) => serde_json::from_value(v.clone())?,
+                    None => Default::default(),
+                };
+            out(Box::pin(
+                ctx.intelligence()
+                    .land_task_deliverables(caller, &id, input),
+            )
+            .await?)
         }),
         "task_apply_patch" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let target_repo = opt_str(&params, "targetRepoPath");
-            let applied = ctx.intelligence().apply_task_patch(&id, target_repo.as_deref()).await?;
+            let applied = ctx
+                .intelligence()
+                .apply_task_patch(&id, target_repo.as_deref())
+                .await?;
             out(json!({ "appliedTarget": applied }))
         }),
         "task_open_terminal" => Box::pin(async move {
@@ -2028,12 +2618,10 @@ fn dispatch_intelligence_exec<'a>(
             let path = ctx.intelligence().open_task_terminal(&id).await?;
             out(json!({ "workspacePath": path }))
         }),
-        "agent_providers_discover" => Box::pin(async move {
-            out(ctx.intelligence().discover_providers().await?)
-        }),
-        "agent_profiles" => Box::pin(async move {
-            out(ctx.intelligence().list_profiles().await?)
-        }),
+        "agent_providers_discover" => {
+            Box::pin(async move { out(ctx.intelligence().discover_providers().await?) })
+        }
+        "agent_profiles" => Box::pin(async move { out(ctx.intelligence().list_profiles().await?) }),
         "agent_profile_probe" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             out(ctx.intelligence().probe_profile(&id).await?)
@@ -2047,25 +2635,27 @@ fn dispatch_intelligence_exec<'a>(
             ctx.intelligence().delete_profile(&id).await?;
             out(Value::Null)
         }),
-        "intelligence_get_settings" => Box::pin(async move {
-            out(ctx.intelligence().get_settings().await?)
-        }),
+        "intelligence_get_settings" => {
+            Box::pin(async move { out(ctx.intelligence().get_settings().await?) })
+        }
         "intelligence_save_settings" => Box::pin(async move {
             let config: IntelligenceConfig = parse_field(&params, "config")?;
             out(ctx.intelligence().save_settings(config).await?)
         }),
-        "daemon_status" => Box::pin(async move {
-            out(crate::intelligence::daemon_status(ctx).await?)
-        }),
-        "daemon_start" => Box::pin(async move {
-            out(crate::intelligence::ensure_daemon_started(ctx, None).await?)
-        }),
-        "daemon_stop" => Box::pin(async move {
-            out(crate::intelligence::request_daemon_stop(ctx).await?)
-        }),
-        other => Box::pin(async move {
-            Err(Error::Other(format!("未知的智能工作方法：{other}")))
-        }),
+        "daemon_status" => {
+            Box::pin(async move { out(crate::intelligence::daemon_status(ctx).await?) })
+        }
+        "daemon_start" => {
+            Box::pin(
+                async move { out(crate::intelligence::ensure_daemon_started(ctx, None).await?) },
+            )
+        }
+        "daemon_stop" => {
+            Box::pin(async move { out(crate::intelligence::request_daemon_stop(ctx).await?) })
+        }
+        other => {
+            Box::pin(async move { Err(Error::Other(format!("未知的智能工作方法：{other}"))) })
+        }
     }
 }
 
@@ -2277,8 +2867,13 @@ mod tests {
     /// 从 `dispatch_inner` 的 `match method { ... }` 源码中提取全部方法分支与其代码块，杜绝人工维护白名单漏项。
     fn extract_dispatch_method_arms() -> BTreeMap<String, String> {
         let src = include_str!("rpc.rs");
-        let fn_start = src.find("async fn dispatch_inner(").expect("dispatch_inner exists");
-        let match_start = src[fn_start..].find("match method {").expect("match method exists") + fn_start;
+        let fn_start = src
+            .find("async fn dispatch_inner(")
+            .expect("dispatch_inner exists");
+        let match_start = src[fn_start..]
+            .find("match method {")
+            .expect("match method exists")
+            + fn_start;
         let match_end = src[match_start..]
             .find("other => Err(Error::Other")
             .expect("wildcard arm exists")
@@ -2310,7 +2905,10 @@ mod tests {
                     arms.push((names, line_offset, pending_intelligence_gate));
                 }
                 pending_intelligence_gate = false;
-            } else if !trimmed.is_empty() && !trimmed.starts_with("//") && !trimmed.starts_with("#[") {
+            } else if !trimmed.is_empty()
+                && !trimmed.starts_with("//")
+                && !trimmed.starts_with("#[")
+            {
                 pending_intelligence_gate = false;
             }
         }
@@ -2346,7 +2944,9 @@ mod tests {
         // 1. 已移除的日记方法必须彻底不存在
         for removed in ["ws_daily", "ws_daily_days"] {
             assert!(!is_read_only_method(removed));
-            let err = dispatch(&ctx, &ro_cli, removed, json!({})).await.unwrap_err();
+            let err = dispatch(&ctx, &ro_cli, removed, json!({}))
+                .await
+                .unwrap_err();
             assert!(err.to_string().contains("未知的应用层方法"));
         }
 
@@ -2355,7 +2955,10 @@ mod tests {
         assert!(!arms.is_empty());
         let mut seen = HashSet::new();
         for &method in READ_ONLY_METHODS {
-            assert!(seen.insert(method), "READ_ONLY_METHODS 中存在重复项：{method}");
+            assert!(
+                seen.insert(method),
+                "READ_ONLY_METHODS 中存在重复项：{method}"
+            );
             assert!(
                 arms.contains_key(method),
                 "is_read_only_method 中的 `{method}` 在 dispatch 中不存在！"
@@ -2378,7 +2981,9 @@ mod tests {
 
         // 3. 反向全量扫描 dispatch 的所有分支：确保没有任何无条件只读方法被遗漏
         let conditional_methods: HashSet<&str> =
-            ["wiki_agent_commit_edit", "wiki_prepare_kb_storage"].into_iter().collect();
+            ["wiki_agent_commit_edit", "wiki_prepare_kb_storage"]
+                .into_iter()
+                .collect();
         for (method, arm_code) in &arms {
             if seen.contains(method.as_str()) {
                 assert!(
@@ -2392,9 +2997,9 @@ mod tests {
                         && !arm_code.contains("RiskLevel::PrivilegedAdmin"),
                     "`{method}` 包含写级别门禁，不应列入无条件 READ_ONLY_METHODS"
                 );
-            } else if conditional_methods.contains(method.as_str()) {
-                assert!(!is_read_only_method(method));
-            } else if method == "audit_record_denied" {
+            } else if conditional_methods.contains(method.as_str())
+                || method == "audit_record_denied"
+            {
                 assert!(!is_read_only_method(method));
             } else {
                 assert!(
@@ -2410,13 +3015,28 @@ mod tests {
         }
 
         // 4. 条件只读请求（is_read_only_request）精确性验证
-        assert!(is_read_only_request("wiki_agent_commit_edit", &json!({ "dryRun": true })));
+        assert!(is_read_only_request(
+            "wiki_agent_commit_edit",
+            &json!({ "dryRun": true })
+        ));
         assert!(is_read_only_request("wiki_agent_commit_edit", &json!({})));
-        assert!(!is_read_only_request("wiki_agent_commit_edit", &json!({ "dryRun": false })));
+        assert!(!is_read_only_request(
+            "wiki_agent_commit_edit",
+            &json!({ "dryRun": false })
+        ));
 
-        assert!(is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T" })));
-        assert!(is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T", "pageId": "  " })));
-        assert!(!is_read_only_request("wiki_prepare_kb_storage", &json!({ "markdown": "# T", "pageId": "42" })));
+        assert!(is_read_only_request(
+            "wiki_prepare_kb_storage",
+            &json!({ "markdown": "# T" })
+        ));
+        assert!(is_read_only_request(
+            "wiki_prepare_kb_storage",
+            &json!({ "markdown": "# T", "pageId": "  " })
+        ));
+        assert!(!is_read_only_request(
+            "wiki_prepare_kb_storage",
+            &json!({ "markdown": "# T", "pageId": "42" })
+        ));
 
         // 5. intelligence feature 门禁与共享数据库过滤校验
         let todo = ctx
@@ -2445,7 +3065,9 @@ mod tests {
         #[cfg(feature = "intelligence")]
         {
             assert!(is_read_only_method("task_list"));
-            let tasks = dispatch(&ctx, &ro_cli, "task_list", json!({})).await.unwrap();
+            let tasks = dispatch(&ctx, &ro_cli, "task_list", json!({}))
+                .await
+                .unwrap();
             assert_eq!(tasks.as_array().unwrap().len(), 1);
             let links = dispatch(
                 &ctx,
@@ -2549,12 +3171,13 @@ mod tests {
             let link_arr = links.as_array().unwrap();
             assert_eq!(link_arr.len(), 1);
             assert_eq!(link_arr[0]["targetType"], "jira");
-            assert!(
-                !link_arr
-                    .iter()
-                    .any(|l| matches!(l["sourceType"].as_str(), Some("task" | "artifact"))
-                        || matches!(l["targetType"].as_str(), Some("task" | "artifact")))
-            );
+            assert!(!link_arr.iter().any(|l| matches!(
+                l["sourceType"].as_str(),
+                Some("task" | "artifact")
+            ) || matches!(
+                l["targetType"].as_str(),
+                Some("task" | "artifact")
+            )));
 
             let backlinks = dispatch(
                 &ctx,
@@ -2589,32 +3212,64 @@ mod tests {
         let cli = CallerInfo::cli(false);
 
         // 1. 待办全生命周期事件闭环（save / patch / done / delete / restore）
-        let todo = dispatch(&ctx, &cli, "ws_save_todo", json!({ "input": { "title": "核对备份" } }))
-            .await
-            .unwrap();
+        let todo = dispatch(
+            &ctx,
+            &cli,
+            "ws_save_todo",
+            json!({ "input": { "title": "核对备份" } }),
+        )
+        .await
+        .unwrap();
         let todo_id = todo["id"].as_str().unwrap().to_string();
         events.0.lock().unwrap().clear();
-        dispatch(&ctx, &cli, "ws_delete_todo", json!({ "id": todo_id })).await.unwrap();
+        dispatch(&ctx, &cli, "ws_delete_todo", json!({ "id": todo_id }))
+            .await
+            .unwrap();
         events.0.lock().unwrap().clear();
-        dispatch(&ctx, &cli, "ws_restore_todo", json!({ "id": todo_id })).await.unwrap();
+        dispatch(&ctx, &cli, "ws_restore_todo", json!({ "id": todo_id }))
+            .await
+            .unwrap();
         {
-            let recorded: Vec<String> = events.0.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
+            let recorded: Vec<String> = events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(e, _)| e.clone())
+                .collect();
             assert!(recorded.contains(&WORKSPACE_SYNCED_EVENT.to_string()));
             assert!(recorded.contains(&ATTENTION_EVENT.to_string()));
         }
 
         // 2. ws_save_asset + ws_save_settings + mcp_save_settings 事件
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"pngdata");
-        let asset = dispatch(&ctx, &cli, "ws_save_asset", json!({ "data": b64, "mime": "image/png" }))
-            .await
-            .unwrap();
+        let asset = dispatch(
+            &ctx,
+            &cli,
+            "ws_save_asset",
+            json!({ "data": b64, "mime": "image/png" }),
+        )
+        .await
+        .unwrap();
         assert_eq!(asset["mime"], "image/png");
 
         events.0.lock().unwrap().clear();
-        dispatch(&ctx, &cli, "ws_save_settings", json!({ "syncDir": "", "jiraTodos": true }))
-            .await
-            .unwrap();
-        assert!(events.0.lock().unwrap().iter().any(|(e, _)| e == SETTINGS_CHANGED_EVENT));
+        dispatch(
+            &ctx,
+            &cli,
+            "ws_save_settings",
+            json!({ "syncDir": "", "jiraTodos": true }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(e, _)| e == SETTINGS_CHANGED_EVENT)
+        );
 
         events.0.lock().unwrap().clear();
         dispatch(
@@ -2625,33 +3280,69 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(events.0.lock().unwrap().iter().any(|(e, _)| e == SETTINGS_CHANGED_EVENT));
+        assert!(
+            events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(e, _)| e == SETTINGS_CHANGED_EVENT)
+        );
 
         // 3. 动态已读事件闭环
         events.0.lock().unwrap().clear();
-        dispatch(&ctx, &cli, "jira_activity_read", json!({ "ids": null })).await.unwrap();
+        dispatch(&ctx, &cli, "jira_activity_read", json!({ "ids": null }))
+            .await
+            .unwrap();
         {
-            let recorded: Vec<String> = events.0.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
+            let recorded: Vec<String> = events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(e, _)| e.clone())
+                .collect();
             assert!(recorded.contains(&ACTIVITY_CHANGED_EVENT.to_string()));
             assert!(recorded.contains(&ATTENTION_EVENT.to_string()));
         }
 
         // 4. ws_backup & ws_restore（恢复后按序发出 WORKSPACE_SYNCED_EVENT, ATTENTION_EVENT, TASKS_EVENT）
         let backup_path = dir.path().join("snap.db");
-        let binfo = dispatch(&ctx, &cli, "ws_backup", json!({ "path": backup_path.to_string_lossy() }))
-            .await
-            .unwrap();
+        let binfo = dispatch(
+            &ctx,
+            &cli,
+            "ws_backup",
+            json!({ "path": backup_path.to_string_lossy() }),
+        )
+        .await
+        .unwrap();
         assert_eq!(binfo["todoCount"], 1);
 
-        dispatch(&ctx, &cli, "ws_save_todo", json!({ "input": { "title": "临时新增待办" } }))
-            .await
-            .unwrap();
+        dispatch(
+            &ctx,
+            &cli,
+            "ws_save_todo",
+            json!({ "input": { "title": "临时新增待办" } }),
+        )
+        .await
+        .unwrap();
         events.0.lock().unwrap().clear();
-        let rinfo = dispatch(&ctx, &cli, "ws_restore", json!({ "path": backup_path.to_string_lossy() }))
-            .await
-            .unwrap();
+        let rinfo = dispatch(
+            &ctx,
+            &cli,
+            "ws_restore",
+            json!({ "path": backup_path.to_string_lossy() }),
+        )
+        .await
+        .unwrap();
         assert_eq!(rinfo["todoCount"], 1);
-        let restore_events: Vec<String> = events.0.lock().unwrap().iter().map(|(e, _)| e.clone()).collect();
+        let restore_events: Vec<String> = events
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(e, _)| e.clone())
+            .collect();
         assert_eq!(
             restore_events,
             vec![
@@ -2675,7 +3366,9 @@ mod tests {
                 let mut tmp = [0u8; 4096];
                 let mut header_end = None;
                 loop {
-                    let Ok(n) = stream.read(&mut tmp).await else { return };
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
                     if n == 0 {
                         break;
                     }
@@ -2705,7 +3398,10 @@ mod tests {
                 let head = String::from_utf8_lossy(&buf[..hend]).into_owned();
                 let first_line = head.lines().next().unwrap_or("").to_string();
                 let body_str = String::from_utf8_lossy(&buf[hend..]).into_owned();
-                captured_srv.lock().unwrap().push((first_line.clone(), body_str));
+                captured_srv
+                    .lock()
+                    .unwrap()
+                    .push((first_line.clone(), body_str));
 
                 let out_json = if first_line.starts_with("POST /rest/api/2/issue ") {
                     json!({ "key": "SV-100" })
@@ -2752,7 +3448,8 @@ mod tests {
         cfg.gitlab.base_url = base;
         ctx.update_config(cfg).unwrap();
         ctx.set_secret(Service::Jira, Secret::Token, "pat").unwrap();
-        ctx.set_secret(Service::Gitlab, Secret::Token, "glpat").unwrap();
+        ctx.set_secret(Service::Gitlab, Secret::Token, "glpat")
+            .unwrap();
 
         let cli = CallerInfo::cli(false);
 
@@ -2795,21 +3492,42 @@ mod tests {
         let sent = captured_bodies.lock().unwrap().clone();
         let create_body: Value = serde_json::from_str(&sent[0].1).unwrap();
         let desc_markup = create_body["fields"]["description"].as_str().unwrap();
-        assert!(desc_markup.contains("h2. 背景"), "实际 description: {desc_markup}");
-        assert!(desc_markup.contains("{*}核心{*}"), "实际 description: {desc_markup}");
+        assert!(
+            desc_markup.contains("h2. 背景"),
+            "实际 description: {desc_markup}"
+        );
+        assert!(
+            desc_markup.contains("{*}核心{*}"),
+            "实际 description: {desc_markup}"
+        );
 
         let comment_body: Value = serde_json::from_str(&sent[1].1).unwrap();
-        assert!(comment_body["body"].as_str().unwrap().contains("{*}线上{*}"));
+        assert!(
+            comment_body["body"]
+                .as_str()
+                .unwrap()
+                .contains("{*}线上{*}")
+        );
 
         // 3. gl_pipelines & gl_pipeline_jobs
-        let pls = dispatch(&ctx, &cli, "gl_pipelines", json!({ "projectId": 88, "refName": "main", "perPage": 5 }))
-            .await
-            .unwrap();
+        let pls = dispatch(
+            &ctx,
+            &cli,
+            "gl_pipelines",
+            json!({ "projectId": 88, "refName": "main", "perPage": 5 }),
+        )
+        .await
+        .unwrap();
         assert_eq!(pls.as_array().unwrap()[0]["id"], 9);
 
-        let jobs = dispatch(&ctx, &cli, "gl_pipeline_jobs", json!({ "projectId": 88, "pipelineId": 9 }))
-            .await
-            .unwrap();
+        let jobs = dispatch(
+            &ctx,
+            &cli,
+            "gl_pipeline_jobs",
+            json!({ "projectId": 88, "pipelineId": 9 }),
+        )
+        .await
+        .unwrap();
         assert_eq!(jobs.as_array().unwrap()[0]["name"], "clippy");
 
         srv.abort();
@@ -2852,25 +3570,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed.as_array().unwrap().len(), 1);
-        assert!(
-            matches!(
-                dispatch(
-                    &ctx,
-                    &cli_ro,
-                    "webhook_endpoint_delete",
-                    json!({ "id": saved["id"] }),
-                )
-                .await,
-                Err(Error::PolicyDenied(_))
+        assert!(matches!(
+            dispatch(
+                &ctx,
+                &cli_ro,
+                "webhook_endpoint_delete",
+                json!({ "id": saved["id"] }),
             )
-        );
+            .await,
+            Err(Error::PolicyDenied(_))
+        ));
 
         // MCP 通道（即使开启全部外部写授权）读取或写入 Webhook 一律按 L3 硬性拦截并记入拒绝审计
         let mcp = CallerInfo::mcp(
             "external-agent",
             Some(seevon_core::McpPolicyOverride {
                 read_only: Some(false),
-                allow_write_services: Some(vec![Service::Jira, Service::Gitlab, Service::Confluence]),
+                allow_write_services: Some(vec![
+                    Service::Jira,
+                    Service::Gitlab,
+                    Service::Confluence,
+                ]),
                 enabled_toolsets: None,
             }),
         );

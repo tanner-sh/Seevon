@@ -8,10 +8,10 @@ pub mod weekly;
 pub use seevon_document::{diff, edit, storage, text};
 
 use chrono::NaiveDate;
+use reqwest::multipart::{Form, Part};
+use reqwest::{Client, RequestBuilder, StatusCode};
 use seevon_core::http::check;
 use seevon_core::{ConnectionInfo, Error, Result, Service};
-use reqwest::{Client, RequestBuilder, StatusCode};
-use reqwest::multipart::{Form, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -161,7 +161,11 @@ const SAVE_ATTEMPTS: usize = 3;
 
 impl ConfluenceClient {
     pub fn new(http: Client, base_url: impl Into<String>, token: impl Into<String>) -> Self {
-        Self { http, base_url: base_url.into(), token: token.into() }
+        Self {
+            http,
+            base_url: base_url.into(),
+            token: token.into(),
+        }
     }
 
     pub fn base_url(&self) -> &str {
@@ -169,7 +173,9 @@ impl ConfluenceClient {
     }
 
     fn get(&self, path: &str) -> RequestBuilder {
-        self.http.get(format!("{}{}", self.base_url, path)).bearer_auth(&self.token)
+        self.http
+            .get(format!("{}{}", self.base_url, path))
+            .bearer_auth(&self.token)
     }
 
     async fn get_json(&self, request: RequestBuilder) -> Result<serde_json::Value> {
@@ -187,8 +193,10 @@ impl ConfluenceClient {
     }
 
     async fn current_user(&self) -> Result<CurrentUser> {
-        let me: CurrentUser =
-            check(self.get("/rest/api/user/current").send().await?).await?.json().await?;
+        let me: CurrentUser = check(self.get("/rest/api/user/current").send().await?)
+            .await?
+            .json()
+            .await?;
         // Token 无效时 Confluence 可能不报 401，而是把请求当作匿名访问。
         if me.kind == "anonymous" {
             return Err(Error::Unauthorized { status: 401 });
@@ -273,7 +281,10 @@ impl ConfluenceClient {
             title: raw["title"].as_str().unwrap_or_default().to_string(),
             space_key: raw["space"]["key"].as_str().unwrap_or_default().to_string(),
             url: self.page_url(id),
-            html: raw["body"]["view"]["value"].as_str().unwrap_or_default().to_string(),
+            html: raw["body"]["view"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
             version: raw["version"]["number"].as_u64().unwrap_or(0),
         })
     }
@@ -299,30 +310,64 @@ impl ConfluenceClient {
         .await?
         .json()
         .await?;
-        created["id"].as_str().map(str::to_string).ok_or_else(|| Error::Other("创建页面失败：响应中没有页面 id".into()))
+        created["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Other("创建页面失败：响应中没有页面 id".into()))
     }
 
     /// 给页面上传附件（正文中的图片）。
-    pub async fn attach(&self, page_id: &str, filename: &str, mime: &str, bytes: Vec<u8>) -> Result<()> {
-        self.attach_part(page_id, filename, mime, Part::bytes(bytes)).await
+    pub async fn attach(
+        &self,
+        page_id: &str,
+        filename: &str,
+        mime: &str,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        self.attach_part(page_id, filename, mime, Part::bytes(bytes))
+            .await
     }
 
-    pub async fn attach_file(&self, page_id: &str, filename: &str, mime: &str, path: &std::path::Path) -> Result<()> {
+    pub async fn attach_file(
+        &self,
+        page_id: &str,
+        filename: &str,
+        mime: &str,
+        path: &std::path::Path,
+    ) -> Result<()> {
         let metadata = tokio::fs::metadata(path).await?;
         if !metadata.is_file() {
             return Err(Error::Other("请选择文件".into()));
         }
         let file = tokio::fs::File::open(path).await?;
-        self.attach_part(page_id, filename, mime, Part::stream_with_length(file, metadata.len())).await
+        self.attach_part(
+            page_id,
+            filename,
+            mime,
+            Part::stream_with_length(file, metadata.len()),
+        )
+        .await
     }
 
-    async fn attach_part(&self, page_id: &str, filename: &str, mime: &str, part: Part) -> Result<()> {
+    async fn attach_part(
+        &self,
+        page_id: &str,
+        filename: &str,
+        mime: &str,
+        part: Part,
+    ) -> Result<()> {
         seevon_core::http::validate_multipart_filename(filename)?;
-        let part = part.file_name(filename.to_string()).mime_str(mime).map_err(|e| Error::Other(e.to_string()))?;
+        let part = part
+            .file_name(filename.to_string())
+            .mime_str(mime)
+            .map_err(|e| Error::Other(e.to_string()))?;
         let form = Form::new().part("file", part);
         check(
             self.http
-                .post(format!("{}/rest/api/content/{page_id}/child/attachment", self.base_url))
+                .post(format!(
+                    "{}/rest/api/content/{page_id}/child/attachment",
+                    self.base_url
+                ))
                 .query(&[("allowDuplicated", false)])
                 .bearer_auth(&self.token)
                 // Confluence 对附件上传要求关闭 XSRF 校验
@@ -357,7 +402,10 @@ impl ConfluenceClient {
                 Some(SearchHit {
                     id: content["id"].as_str()?.to_string(),
                     title: content["title"].as_str().unwrap_or_default().to_string(),
-                    space: r["resultGlobalContainer"]["title"].as_str().unwrap_or_default().to_string(),
+                    space: r["resultGlobalContainer"]["title"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
                     url: format!("{}{}", self.base_url, r["url"].as_str().unwrap_or_default()),
                     excerpt: strip_highlight(r["excerpt"].as_str().unwrap_or_default()),
                 })
@@ -384,8 +432,12 @@ impl ConfluenceClient {
     ) -> Result<WeeklyView> {
         let page = self.page(page_id).await?;
         let overview = weekly::overview(&page.storage, today)?;
-        let title = section.map(str::to_string).or_else(|| weekly::default_section(&overview));
-        let entry = title.map(|t| weekly::entry(&page.storage, &t, person_name)).transpose()?;
+        let title = section
+            .map(str::to_string)
+            .or_else(|| weekly::default_section(&overview));
+        let entry = title
+            .map(|t| weekly::entry(&page.storage, &t, person_name))
+            .transpose()?;
         Ok(WeeklyView {
             page_url: self.page_url(&page.id),
             page_id: page.id,
@@ -400,7 +452,14 @@ impl ConfluenceClient {
     }
 
     /// `section` 之前（页面上在它下面）的最多 `count` 周中自己那一行，较近的在前；找不到自己那一行的周跳过。
-    pub async fn weekly_history(&self, page_id: &str, person_name: &str, section: &str, today: NaiveDate, count: usize) -> Result<Vec<weekly::WeekEntry>> {
+    pub async fn weekly_history(
+        &self,
+        page_id: &str,
+        person_name: &str,
+        section: &str,
+        today: NaiveDate,
+        count: usize,
+    ) -> Result<Vec<weekly::WeekEntry>> {
         let page = self.page(page_id).await?;
         let overview = weekly::overview(&page.storage, today)?;
         Ok(overview
@@ -426,12 +485,34 @@ impl ConfluenceClient {
     ) -> Result<SaveResult> {
         for _ in 0..SAVE_ATTEMPTS {
             let page = self.page(page_id).await?;
-            let edit = weekly::apply_entry(&page.storage, section, person_name, Some(expected), content, risk)?;
+            let edit = weekly::apply_entry(
+                &page.storage,
+                section,
+                person_name,
+                Some(expected),
+                content,
+                risk,
+            )?;
             if !edit.changed {
-                return Ok(SaveResult { changed: false, version: page.version });
+                return Ok(SaveResult {
+                    changed: false,
+                    version: page.version,
+                });
             }
-            match self.update_page(&page, &edit.storage, &format!("{person_name} 更新周报（Seevon）")).await {
-                Ok(version) => return Ok(SaveResult { changed: true, version }),
+            match self
+                .update_page(
+                    &page,
+                    &edit.storage,
+                    &format!("{person_name} 更新周报（Seevon）"),
+                )
+                .await
+            {
+                Ok(version) => {
+                    return Ok(SaveResult {
+                        changed: true,
+                        version,
+                    });
+                }
                 Err(Error::Conflict(_)) => continue,
                 Err(e) => return Err(e),
             }
@@ -445,7 +526,10 @@ impl ConfluenceClient {
             let page = self.page(page_id).await?;
             let title = weekly::overview(&page.storage, today)?.current_week_title;
             let storage = weekly::insert_week(&page.storage, &title)?;
-            match self.update_page(&page, &storage, &format!("新建 {title} 周报小节（Seevon）")).await {
+            match self
+                .update_page(&page, &storage, &format!("新建 {title} 周报小节（Seevon）"))
+                .await
+            {
                 Ok(_) => return Ok(title),
                 Err(Error::Conflict(_)) => continue,
                 Err(e) => return Err(e),

@@ -40,12 +40,7 @@ pub fn augmented_search_dirs() -> Vec<PathBuf> {
             }
         }
     }
-    for sys in [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-    ] {
+    for sys in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
         let p = PathBuf::from(sys);
         if !dirs.contains(&p) {
             dirs.push(p);
@@ -99,7 +94,10 @@ pub fn default_binary_names(provider: ProviderType) -> &'static [&'static str] {
     }
 }
 
-pub fn capabilities_for(provider: ProviderType, supports_codex_app_server: bool) -> AgentCapabilities {
+pub fn capabilities_for(
+    provider: ProviderType,
+    supports_codex_app_server: bool,
+) -> AgentCapabilities {
     match provider {
         ProviderType::CodexCli if supports_codex_app_server => AgentCapabilities {
             protocol: "codex-app-server".into(),
@@ -184,7 +182,8 @@ pub async fn discover_local_providers(
         ProviderType::DeepseekHarness,
     ] {
         let bin = resolve_binary(None, default_binary_names(provider));
-        let (installed, executable_path, version, auth_kind, auth_detail, app_server_ok) = match bin {
+        let (installed, executable_path, version, auth_kind, auth_detail, app_server_ok) = match bin
+        {
             Some(path) => {
                 let ver = probe_version(&path).await;
                 let (auth, detail) = probe_official_auth(provider, &path, false).await;
@@ -350,7 +349,10 @@ pub async fn enforce_compliance_checkpoint(
             decision: PolicyDecision::Deny,
             policy_version: policy.policy_version,
             allowed: false,
-            reason: format!("未找到 {} 可执行二进制文件", profile.provider_type.display_name()),
+            reason: format!(
+                "未找到 {} 可执行二进制文件",
+                profile.provider_type.display_name()
+            ),
         };
         return Err(GatewayError::ComplianceDenied(rep));
     };
@@ -397,7 +399,10 @@ async fn probe_version(bin: &Path) -> Option<String> {
     } else {
         out.stderr
     };
-    text.lines().next().map(|l| l.trim().to_string()).filter(|s| !s.is_empty())
+    text.lines()
+        .next()
+        .map(|l| l.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 async fn probe_subcommand_help(bin: &Path, args: &[&str]) -> bool {
@@ -425,7 +430,10 @@ async fn probe_official_auth(
             if let Some(res) = run_probe_cmd(bin, &["login", "status"]).await {
                 let combined = format!("{}\n{}", res.stdout, res.stderr).to_lowercase();
                 if combined.contains("api key") || combined.contains("apikey") {
-                    return (AuthKind::OfficialApiKey, "Codex 官方 CLI 报告使用 API Key 认证".into());
+                    return (
+                        AuthKind::OfficialApiKey,
+                        "Codex 官方 CLI 报告使用 API Key 认证".into(),
+                    );
                 }
                 if combined.contains("chatgpt")
                     || combined.contains("logged in")
@@ -451,7 +459,10 @@ async fn probe_official_auth(
                 );
             }
             if has_non_empty_env("ANTHROPIC_API_KEY") {
-                return (AuthKind::OfficialApiKey, "检测到 ANTHROPIC_API_KEY 环境变量".into());
+                return (
+                    AuthKind::OfficialApiKey,
+                    "检测到 ANTHROPIC_API_KEY 环境变量".into(),
+                );
             }
             if let Some(res) = run_probe_cmd(bin, &["auth", "status", "--json"]).await
                 && let Ok(val) = serde_json::from_str::<serde_json::Value>(&res.stdout)
@@ -468,14 +479,20 @@ async fn probe_official_auth(
                     .to_lowercase();
                 if logged_in {
                     if method.contains("api") || method.contains("key") {
-                        return (AuthKind::OfficialApiKey, "Claude Code 报告使用官方 API Key".into());
+                        return (
+                            AuthKind::OfficialApiKey,
+                            "Claude Code 报告使用官方 API Key".into(),
+                        );
                     }
                     if method.contains("bedrock")
                         || method.contains("vertex")
                         || method.contains("foundry")
                         || method.contains("enterprise")
                     {
-                        return (AuthKind::EnterpriseCredentials, format!("Claude Code 企业认证（{method}）"));
+                        return (
+                            AuthKind::EnterpriseCredentials,
+                            format!("Claude Code 企业认证（{method}）"),
+                        );
                     }
                     return (
                         AuthKind::ConsumerOauth,
@@ -483,7 +500,10 @@ async fn probe_official_auth(
                     );
                 }
             }
-            (AuthKind::Unknown, "未检测到活跃认证或 ANTHROPIC_API_KEY".into())
+            (
+                AuthKind::Unknown,
+                "未检测到活跃认证或 ANTHROPIC_API_KEY".into(),
+            )
         }
         ProviderType::Antigravity => {
             // Antigravity 官方 CLI 支持通过 `agy acp` 复用本机已授权会话（PRD D-09 / §8.1）
@@ -493,21 +513,36 @@ async fn probe_official_auth(
                     "通过官方 `agy acp` 协议调用本机原版 CLI 会话（PRD D-09 允许）".into(),
                 );
             }
-            (AuthKind::Unknown, "当前版本不支持官方 `agy acp` 子命令".into())
+            (
+                AuthKind::Unknown,
+                "当前版本不支持官方 `agy acp` 子命令".into(),
+            )
         }
         ProviderType::GeminiCli => {
             if has_non_empty_env("GOOGLE_GENAI_USE_VERTEXAI") {
-                return (AuthKind::EnterpriseCredentials, "检测到 Vertex AI 企业凭据配置".into());
+                return (
+                    AuthKind::EnterpriseCredentials,
+                    "检测到 Vertex AI 企业凭据配置".into(),
+                );
             }
             if has_non_empty_env("GEMINI_API_KEY") || has_non_empty_env("GOOGLE_API_KEY") {
-                return (AuthKind::OfficialApiKey, "检测到 GEMINI_API_KEY 环境变量".into());
+                return (
+                    AuthKind::OfficialApiKey,
+                    "检测到 GEMINI_API_KEY 环境变量".into(),
+                );
             }
-            (AuthKind::Unknown, "需配置合规 API Key 或企业 Vertex 凭据".into())
+            (
+                AuthKind::Unknown,
+                "需配置合规 API Key 或企业 Vertex 凭据".into(),
+            )
         }
         ProviderType::DeepseekHarness => {
             // dsh 按 process.env > ~/.dsh/.credentials.yaml > .env 的顺序读取模型密钥；此处仅检测环境变量，不读取凭据文件
             if has_non_empty_env("DEEPSEEK_API_KEY") {
-                return (AuthKind::OfficialApiKey, "检测到 DEEPSEEK_API_KEY 环境变量（`dsh --profile acp`）".into());
+                return (
+                    AuthKind::OfficialApiKey,
+                    "检测到 DEEPSEEK_API_KEY 环境变量（`dsh --profile acp`）".into(),
+                );
             }
             (
                 AuthKind::Unknown,
@@ -519,7 +554,10 @@ async fn probe_official_auth(
                 || has_non_empty_env("ANTHROPIC_API_KEY")
                 || has_non_empty_env("GEMINI_API_KEY")
             {
-                return (AuthKind::OfficialApiKey, "检测到模型供应商 API Key 环境变量".into());
+                return (
+                    AuthKind::OfficialApiKey,
+                    "检测到模型供应商 API Key 环境变量".into(),
+                );
             }
             (
                 AuthKind::Unknown,
@@ -530,7 +568,9 @@ async fn probe_official_auth(
 }
 
 fn has_non_empty_env(name: &str) -> bool {
-    std::env::var(name).ok().is_some_and(|v| !v.trim().is_empty())
+    std::env::var(name)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 struct ProbeCmdOut {

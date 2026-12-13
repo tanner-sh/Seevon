@@ -37,7 +37,11 @@ pub struct MrContextBundle {
 }
 
 /// 面向 Code Review Agent 的单次聚合上下文：MR 详情 + 审批状态 + 讨论 + 提交 + 文件 Diff + 关联 Jira 问题。
-pub async fn gitlab_mr_context(ctx: &AppContext, project: &str, iid: u64) -> Result<MrContextBundle> {
+pub async fn gitlab_mr_context(
+    ctx: &AppContext,
+    project: &str,
+    iid: u64,
+) -> Result<MrContextBundle> {
     let gitlab = ctx.gitlab()?;
     let mr = gitlab.merge_request(project, iid).await?;
     let base = gitlab.base_url().trim_end_matches('/').to_string();
@@ -54,10 +58,19 @@ pub async fn gitlab_mr_context(ctx: &AppContext, project: &str, iid: u64) -> Res
 
     let (approvals, discussions, commits, changes, related_issues) = tokio::join!(
         async { gitlab.mr_approvals(project, iid).await.ok() },
-        async { gitlab.mr_discussions(project, iid).await.unwrap_or_default() },
+        async {
+            gitlab
+                .mr_discussions(project, iid)
+                .await
+                .unwrap_or_default()
+        },
         async { gitlab.mr_commits(project, iid).await.unwrap_or_default() },
         gitlab.mr_changes(project, iid),
-        async { code_refs::code_related_issues(ctx, target).await.unwrap_or_default() },
+        async {
+            code_refs::code_related_issues(ctx, target)
+                .await
+                .unwrap_or_default()
+        },
     );
 
     Ok(MrContextBundle {

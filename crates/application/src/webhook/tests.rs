@@ -9,7 +9,7 @@ use seevon_workspace::{
     WebhookDeliveryStatus, WebhookFilters, WebhookLocalAction, WebhookPayloadFormat,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
 use crate::context::{AppContext, NoopEventSink};
@@ -19,40 +19,7 @@ use crate::webhook::{
     poll_and_dispatch_now, retry_delivery, save_endpoint, test_endpoint,
 };
 
-async fn read_full_http_request(stream: &mut tokio::net::TcpStream) -> (String, String) {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.unwrap_or(0);
-        if n == 0 {
-            return (String::new(), String::new());
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos + 4;
-        }
-    };
-    let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let content_len: usize = headers
-        .lines()
-        .find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse().ok())
-                .flatten()
-        })
-        .unwrap_or(0);
-    while buf.len() < header_end + content_len {
-        let n = stream.read(&mut tmp).await.unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-    let body = String::from_utf8_lossy(&buf[header_end..]).into_owned();
-    (headers, body)
-}
+use crate::read_full_http_request;
 
 #[tokio::test]
 async fn delivers_signed_json_bypasses_app_proxy_for_loopback_and_retries_5xx() {
@@ -72,7 +39,10 @@ async fn delivers_signed_json_bypasses_app_proxy_for_loopback_and_retries_5xx() 
     ctx.update_config(cfg).unwrap();
 
     let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let hook_url = format!("http://{}/hooks/seevon", hook_listener.local_addr().unwrap());
+    let hook_url = format!(
+        "http://{}/hooks/seevon",
+        hook_listener.local_addr().unwrap()
+    );
     let received: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let hit_count = Arc::new(AtomicUsize::new(0));
     let recv_clone = received.clone();
@@ -85,7 +55,10 @@ async fn delivers_signed_json_bypasses_app_proxy_for_loopback_and_retries_5xx() 
             recv_clone.lock().await.push((headers, body));
             // 第 1 次（test_endpoint）返回 200；第 2 次（模拟业务事件首次投递）返回 502；第 3 次（重试）返回 200
             let (status, resp_body) = if n == 1 {
-                ("502 Bad Gateway", r#"{"error":"upstream temporary failure"}"#)
+                (
+                    "502 Bad Gateway",
+                    r#"{"error":"upstream temporary failure"}"#,
+                )
             } else {
                 ("200 OK", r#"{"code":0,"msg":"ok"}"#)
             };
@@ -152,7 +125,10 @@ async fn delivers_signed_json_bypasses_app_proxy_for_loopback_and_retries_5xx() 
                     .then(|| v.trim().to_string())
             })
             .unwrap();
-        assert_eq!(sig, seevon_signature_256("whsec_unit_test", ts, body.as_bytes()));
+        assert_eq!(
+            sig,
+            seevon_signature_256("whsec_unit_test", ts, body.as_bytes())
+        );
 
         let hdr_delivery_id = hdrs
             .lines()
@@ -186,17 +162,25 @@ async fn delivers_signed_json_bypasses_app_proxy_for_loopback_and_retries_5xx() 
     let (ok_cnt, fail_cnt) = deliver_due_outbox(&ctx).await.unwrap();
     assert_eq!((ok_cnt, fail_cnt), (0, 1));
 
-    let delivs = list_deliveries(&ctx, Some(ep.id.clone()), 10).await.unwrap();
+    let delivs = list_deliveries(&ctx, Some(ep.id.clone()), 10)
+        .await
+        .unwrap();
     let retrying = delivs
         .iter()
         .find(|d| d.dedup_key == sample.dedup_key)
         .unwrap();
     assert_eq!(retrying.status, WebhookDeliveryStatus::Retrying);
-    assert_eq!(list_endpoints(&ctx).await.unwrap()[0].consecutive_failures, 1);
+    assert_eq!(
+        list_endpoints(&ctx).await.unwrap()[0].consecutive_failures,
+        1
+    );
 
     let replayed = retry_delivery(&ctx, &retrying.id).await.unwrap();
     assert_eq!(replayed.status, WebhookDeliveryStatus::Delivered);
-    assert_eq!(list_endpoints(&ctx).await.unwrap()[0].consecutive_failures, 0);
+    assert_eq!(
+        list_endpoints(&ctx).await.unwrap()[0].consecutive_failures,
+        0
+    );
 
     {
         let logs = received.lock().await;
@@ -224,7 +208,8 @@ async fn delivers_signed_json_bypasses_app_proxy_for_loopback_and_retries_5xx() 
 }
 
 #[tokio::test]
-async fn gitlab_mr_tracker_establishes_silent_baseline_and_fires_incremental_events_with_local_actions() {
+async fn gitlab_mr_tracker_establishes_silent_baseline_and_fires_incremental_events_with_local_actions()
+ {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_home(dir.path());
     let ctx = AppContext::open(
@@ -367,7 +352,8 @@ async fn gitlab_mr_tracker_establishes_silent_baseline_and_fires_incremental_eve
     let mut cfg = ctx.config();
     cfg.gitlab.base_url = gl_base;
     ctx.update_config(cfg).unwrap();
-    ctx.set_secret(Service::Gitlab, Secret::Token, "glpat-unit").unwrap();
+    ctx.set_secret(Service::Gitlab, Secret::Token, "glpat-unit")
+        .unwrap();
 
     save_endpoint(
         &ctx,
@@ -420,7 +406,11 @@ async fn gitlab_mr_tracker_establishes_silent_baseline_and_fires_incremental_eve
 
     // 验证本机联动：已自动为新事件建立去重待办；测试版同时创建了 Draft 任务（且 delivery_required = true）
     let todos = ctx.workspace.todos().unwrap();
-    assert!(todos.iter().any(|t| t.ref_key.as_deref() == Some("team/core!12")));
+    assert!(
+        todos
+            .iter()
+            .any(|t| t.ref_key.as_deref() == Some("team/core!12"))
+    );
 
     #[cfg(feature = "intelligence")]
     {
@@ -540,7 +530,42 @@ async fn task_event_bus_transitions_trigger_realtime_outbound_webhook() {
     assert_eq!(payloads.len(), 1);
     assert_eq!(payloads[0]["eventType"], "task.awaiting_approval");
     assert_eq!(payloads[0]["object"]["key"], task.id);
+    assert!(payloads[0]["taskEventSeq"].as_u64().unwrap() > 0);
 
     let _ = stop_tx.send(true);
     hook_srv.abort();
+}
+
+#[cfg(feature = "intelligence")]
+#[tokio::test]
+async fn replay_consumes_multiple_pages_without_broadcast() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(dir.path());
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    assert_eq!(ctx.workspace.webhook_task_cursor().unwrap(), 0);
+    for _ in 0..350 {
+        ctx.workspace
+            .create_task_with_events(seevon_workspace::CreateTaskInput {
+                title: Some("离线任务".to_string()),
+                spec: serde_json::from_value(
+                    json!({"objective":"回放","workflowId":"software-delivery-v1"}),
+                )
+                .unwrap(),
+                submit: true,
+            })
+            .unwrap();
+    }
+    let latest = ctx.workspace.latest_task_event_seq().unwrap();
+    assert!(latest > 256);
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    assert!(super::replay_task_events(&ctx, &rx).await.unwrap());
+    while super::replay_task_events(&ctx, &rx).await.unwrap() {}
+    assert_eq!(ctx.workspace.webhook_task_cursor().unwrap(), latest);
+    assert!(!super::replay_task_events(&ctx, &rx).await.unwrap());
 }

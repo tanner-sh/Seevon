@@ -14,13 +14,21 @@ use crate::fields::value_text;
 use crate::model::{FieldMeta, FieldOption};
 
 /// 由界面上的其他部分单独处理的字段：创建时的项目和问题类型、附件、评论等。
-const SEPARATELY_HANDLED: &[&str] =
-    &["project", "issuetype", "attachment", "comment", "issuelinks", "worklog"];
+const SEPARATELY_HANDLED: &[&str] = &[
+    "project",
+    "issuetype",
+    "attachment",
+    "comment",
+    "issuelinks",
+    "worklog",
+];
 
 /// Jira 自带的自定义字段类型（`com.atlassian.jira.plugin.system.customfieldtypes:*`）对应的控件。
 /// 第三方插件的字段类型无法通用地编辑（多为自动计算的字段），归为 `unsupported`。
 fn custom_kind(custom: &str) -> &'static str {
-    let Some((plugin, name)) = custom.split_once(':') else { return "unsupported" };
+    let Some((plugin, name)) = custom.split_once(':') else {
+        return "unsupported";
+    };
     match (plugin, name) {
         ("com.atlassian.jira.plugin.system.customfieldtypes", name) => match name {
             "textfield" | "url" => "text",
@@ -52,7 +60,13 @@ fn system_kind(key: &str, schema_type: &str, has_options: bool) -> &'static str 
         "parent" => "parent",
         "duedate" => "date",
         "assignee" | "reporter" => "user",
-        _ if has_options => if schema_type == "array" { "multiselect" } else { "select" },
+        _ if has_options => {
+            if schema_type == "array" {
+                "multiselect"
+            } else {
+                "select"
+            }
+        }
         _ => match schema_type {
             "string" => "text",
             "number" => "number",
@@ -78,7 +92,11 @@ pub(crate) fn parse_field(key: &str, meta: &Value) -> Option<FieldMeta> {
         .collect();
     let kind = match schema["custom"].as_str() {
         Some(custom) => custom_kind(custom),
-        None => system_kind(key, schema["type"].as_str().unwrap_or_default(), !options.is_empty()),
+        None => system_kind(
+            key,
+            schema["type"].as_str().unwrap_or_default(),
+            !options.is_empty(),
+        ),
     };
     // 选择类字段却没有可选项时无法填写
     let kind = if matches!(kind, "select" | "multiselect" | "cascading") && options.is_empty() {
@@ -109,9 +127,15 @@ fn parse_option(v: &Value) -> FieldOption {
             .find_map(|k| v[*k].as_str())
             .unwrap_or_default()
             .to_string(),
-        children: v["children"].as_array().into_iter().flatten().map(parse_option).collect(),
+        children: v["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(parse_option)
+            .collect(),
         // 已停用的选项、已归档的版本不能再选，但仍可能是字段的当前值
-        disabled: v["disabled"].as_bool().unwrap_or(false) || v["archived"].as_bool().unwrap_or(false),
+        disabled: v["disabled"].as_bool().unwrap_or(false)
+            || v["archived"].as_bool().unwrap_or(false),
     }
 }
 
@@ -148,7 +172,10 @@ pub(crate) fn form_value(kind: &str, raw: &Value) -> Value {
         }
         "user" => user(raw),
         "multiuser" => items().iter().map(user).collect(),
-        "labels" => items().iter().map(|v| Value::String(value_text(v))).collect(),
+        "labels" => items()
+            .iter()
+            .map(|v| Value::String(value_text(v)))
+            .collect(),
         "timetracking" => {
             let mut obj = Map::new();
             for k in ["originalEstimate", "remainingEstimate"] {
@@ -160,7 +187,9 @@ pub(crate) fn form_value(kind: &str, raw: &Value) -> Value {
         }
         // Epic 链接的值是 Epic 的问题键
         "epic" => json!({ "key": value_text(raw), "summary": "" }),
-        "parent" => json!({ "key": value_text(&raw["key"]), "summary": value_text(&raw["fields"]["summary"]) }),
+        "parent" => {
+            json!({ "key": value_text(&raw["key"]), "summary": value_text(&raw["fields"]["summary"]) })
+        }
         _ => Value::Null,
     };
     let empty = match &value {
@@ -195,7 +224,10 @@ mod tests {
                          "allowedValues": [{"id": "3", "name": "中"}], "schema": {"type": "priority", "system": "priority"}}
         });
         let fields = parse_fields(&meta);
-        let kinds: Vec<(&str, &str)> = fields.iter().map(|f| (f.key.as_str(), f.kind.as_str())).collect();
+        let kinds: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|f| (f.key.as_str(), f.kind.as_str()))
+            .collect();
         assert_eq!(
             kinds,
             [
@@ -213,14 +245,35 @@ mod tests {
 
     #[test]
     fn converts_current_values() {
-        assert_eq!(form_value("cascading", &json!({"id": "1", "value": "上海", "child": {"id": "2", "value": "浦东"}})), json!(["1", "2"]));
-        assert_eq!(form_value("multiselect", &json!([{"id": "5"}, {"id": "6"}])), json!(["5", "6"]));
-        assert_eq!(form_value("user", &json!({"name": "zs", "displayName": "张三"})), json!({"name": "zs", "displayName": "张三"}));
-        assert_eq!(form_value("datetime", &json!("2026-09-21T15:00:00.000+0800")), json!("2026-09-21T15:00"));
+        assert_eq!(
+            form_value(
+                "cascading",
+                &json!({"id": "1", "value": "上海", "child": {"id": "2", "value": "浦东"}})
+            ),
+            json!(["1", "2"])
+        );
+        assert_eq!(
+            form_value("multiselect", &json!([{"id": "5"}, {"id": "6"}])),
+            json!(["5", "6"])
+        );
+        assert_eq!(
+            form_value("user", &json!({"name": "zs", "displayName": "张三"})),
+            json!({"name": "zs", "displayName": "张三"})
+        );
+        assert_eq!(
+            form_value("datetime", &json!("2026-09-21T15:00:00.000+0800")),
+            json!("2026-09-21T15:00")
+        );
         assert_eq!(form_value("number", &json!(3.5)), json!("3.5"));
         assert_eq!(form_value("labels", &json!([])), Value::Null);
-        assert_eq!(form_value("epic", &json!("ABC-1")), json!({"key": "ABC-1", "summary": ""}));
-        assert_eq!(form_value("timetracking", &json!({"originalEstimate": "2d"})), json!({"originalEstimate": "2d"}));
+        assert_eq!(
+            form_value("epic", &json!("ABC-1")),
+            json!({"key": "ABC-1", "summary": ""})
+        );
+        assert_eq!(
+            form_value("timetracking", &json!({"originalEstimate": "2d"})),
+            json!({"originalEstimate": "2d"})
+        );
         assert_eq!(form_value("text", &json!(null)), Value::Null);
     }
 }
