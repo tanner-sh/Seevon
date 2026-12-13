@@ -19,5 +19,8 @@ rusqlite.workspace = true
 similar = "2.7"
 tokio.workspace = true
 
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = "0.3"
+
 [dev-dependencies]
 tempfile = "3.27"

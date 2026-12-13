@@ -1,3 +1,4 @@
+import { enqueueUploads, useUploaded } from "../../lib/transfers";
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, CircleDot, FilePlus2, FileText, History, MoreHorizontal, Paperclip, Pencil, RefreshCw, Star, Upload, WifiOff } from "lucide-react";
@@ -5,7 +6,7 @@ import { api, errorMessage, WIKI_PAGE_CHANGED_EVENT, type Attachment, type Issue
 import { useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
 import { FILE_DROP_EVENT } from "../../components/FileDropLayer";
 import type { MenuInput } from "../../components/ContextMenu";
-import { attachmentMenu, openAttachmentPreview } from "../../components/AttachmentViewer";
+import { DownloadButton, attachmentMenu, openAttachmentPreview } from "../../components/AttachmentViewer";
 import { contributeMenu, useMenus } from "../../components/MenuHost";
 import { ErrorBox, Skeleton, StatusPill, useNetworkRetry, WebLoginHint } from "../../components/common";
 import { RichHtml } from "../../components/RichHtml";
@@ -358,33 +359,21 @@ function WikiAttachments({ pageId, canUpload }: { pageId: string; canUpload: boo
     return () => { request.current++; };
   }, [load]);
 
+  useUploaded("confluence", pageId, load);
   const upload = useCallback(async (paths: string[]) => {
     if (!canUpload || busy.current || paths.length === 0 || !section.current) return;
     busy.current = true;
     setUploading(true);
     setUploadError(null);
-    const failures: string[] = [];
-    let uploaded = 0;
     try {
-      for (const path of paths) {
-        try {
-          await api.wikiUploadAttachment(pageId, path);
-          uploaded++;
-        } catch (e) {
-          failures.push(`${path.split(/[\\/]/).pop()}：${errorMessage(e)}`);
-        }
-      }
-      if (!section.current) return;
-      if (failures.length) setUploadError(failures.join("\n"));
-      if (uploaded) {
-        toast(`已上传 ${uploaded} 个附件`);
-        await load();
-      }
+      await enqueueUploads("confluence", pageId, paths);
+    } catch (e) {
+      if (section.current) setUploadError(errorMessage(e));
     } finally {
       busy.current = false;
       if (section.current) setUploading(false);
     }
-  }, [canUpload, load, pageId]);
+  }, [canUpload, pageId]);
 
   useEffect(() => {
     const target = section.current;
@@ -423,9 +412,10 @@ function WikiAttachments({ pageId, canUpload }: { pageId: string; canUpload: boo
       {list?.length === 0 && <p className="muted small">暂无附件。</p>}
       <ul className="links">
         {sorted.map((a, i) => (
-          <li key={a.id} className={`clickable${menus.target === a.id ? " menu-target" : ""}`} onClick={() => openAttachmentPreview("confluence", sorted, i)} onContextMenu={(e) => menus.open(e, attachmentMenu(a, () => openAttachmentPreview("confluence", sorted, i), openExternal, { service: "confluence" }), a.id)} title="在独立窗口预览">
+          <li key={a.id} className={`clickable${menus.target === a.id ? " menu-target" : ""}`} onClick={() => openAttachmentPreview("confluence", sorted, i, pageId)} onContextMenu={(e) => menus.open(e, attachmentMenu(a, () => openAttachmentPreview("confluence", sorted, i, pageId), openExternal, { service: "confluence", source: pageId }), a.id)} title="在独立窗口预览">
             <Paperclip size={13} className="muted" />
             <span className="ellipsis grow">{a.filename}</span>
+            <DownloadButton file={a} service="confluence" source={pageId} />
             <span className="muted small nowrap">
               {formatSize(a.size)} · {a.author} · <Time value={a.created} />
             </span>

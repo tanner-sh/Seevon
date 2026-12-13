@@ -30,6 +30,7 @@ import { useWorkspaceRefresh, workspaceChanged } from "./lib/workspace";
 import { HomePage } from "./pages/HomePage";
 import { QuickTodo } from "./pages/workspace/QuickTodo";
 import { DelegateTaskGate } from "./components/DelegateTaskGate";
+import { TransferPanel } from "./components/TransferPanel";
 import { Toasts } from "./components/Toast";
 import { WebLoginNotice } from "./components/WebLoginNotice";
 import { FileDropLayer } from "./components/FileDropLayer";
@@ -293,6 +294,7 @@ function Shell() {
           <div className="toolbar-title">{pageTitle(current.page)}</div>
           <div className="toolbar-slot" ref={setToolbarSlot} />
           <WebLoginNotice />
+          <TransferPanel />
         </div>
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>

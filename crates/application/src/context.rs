@@ -747,58 +747,27 @@ impl AppContext {
             .await
     }
 
-    pub async fn fetch_web_with_progress(
+    /// Use the same authentication, redirect and session handling for previews and streamed saves.
+    pub async fn attachment_response(
         &self,
+        ctx: ServiceContext,
         service: Service,
         url: &str,
-        max_bytes: Option<u64>,
-        mut on_progress: impl FnMut(u64, u64),
-    ) -> Result<(Vec<u8>, Option<String>)> {
-        let ctx = self.context(service)?;
-        let transfer = ctx.transfer_http;
-        if service == Service::Gitlab {
-            let mut response = http::check(
-                transfer
-                    .get(url)
-                    .header("PRIVATE-TOKEN", ctx.token)
-                    .send()
-                    .await?,
-            )
-            .await?;
-            let content_type = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let total = response.content_length().unwrap_or(0);
-            if let Some(limit) = max_bytes
-                && total > limit
-            {
-                return Err(Error::Other(format!(
-                    "文件过大（超过 {} MB）",
-                    limit / (1024 * 1024)
-                )));
-            }
-            let mut buf = Vec::with_capacity(total.min(8 * 1024 * 1024) as usize);
-            while let Some(chunk) = response.chunk().await? {
-                if let Some(limit) = max_bytes
-                    && buf.len() as u64 + chunk.len() as u64 > limit
-                {
-                    return Err(Error::Other(format!(
-                        "文件过大（超过 {} MB）",
-                        limit / (1024 * 1024)
-                    )));
-                }
-                buf.extend_from_slice(&chunk);
-                on_progress(buf.len() as u64, total);
-            }
-            return Ok((buf, content_type));
+        resume: Option<(u64, &str)>,
+    ) -> Result<Response> {
+        let mut request = ctx.transfer_http.get(url);
+        if let Some((offset, validator)) = resume {
+            request = request
+                .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+                .header(reqwest::header::IF_RANGE, validator);
         }
-
+        if service == Service::Gitlab {
+            return http::check(request.header("PRIVATE-TOKEN", ctx.token).send().await?).await;
+        }
         let cookie = ctx.session_cookie;
         let request = match &cookie {
-            Some(cookie) => transfer.get(url).header(reqwest::header::COOKIE, cookie),
-            None => transfer.get(url).bearer_auth(&ctx.token),
+            Some(cookie) => request.header(reqwest::header::COOKIE, cookie),
+            None => request.bearer_auth(&ctx.token),
         };
         let response = request.send().await?;
         if confirms_login_required(&response, &ctx.base_url) {
@@ -807,12 +776,25 @@ impl AppContext {
             }
             return Err(Error::SessionRequired(service));
         }
-        let mut response = http::check(response).await?;
+        let response = http::check(response).await?;
         if let Some(cookie) = cookie.as_deref()
             && let Some(updated) = http::merge_set_cookies(cookie, &response)
         {
             self.replace_web_session_for_base(service, &ctx.base_url, cookie, Some(&updated))?;
         }
+        Ok(response)
+    }
+
+    pub async fn fetch_web_with_progress(
+        &self,
+        service: Service,
+        url: &str,
+        max_bytes: Option<u64>,
+        mut on_progress: impl FnMut(u64, u64),
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        let mut response = self
+            .attachment_response(self.context(service)?, service, url, None)
+            .await?;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -890,4 +872,52 @@ pub fn confirms_login_required(response: &Response, base: &str) -> bool {
     !status.is_server_error()
         && status != StatusCode::TOO_MANY_REQUESTS
         && (status == StatusCode::UNAUTHORIZED || http::response_requires_login(response, base))
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+    use crate::NoopEventSink;
+    use tokio::io::AsyncWriteExt;
+
+    #[tokio::test]
+    async fn resumed_request_sends_validator_and_streams_partial_response() {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = socket.accept().await.unwrap();
+            let (headers, _) = crate::read_full_http_request(&mut stream).await;
+            assert!(headers.to_lowercase().contains("range: bytes=5-"));
+            assert!(headers.to_lowercase().contains("if-range: \"v1\""));
+            stream.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nContent-Range: bytes 5-9/10\r\nETag: \"v1\"\r\nConnection: close\r\n\r\nworld").await.unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let c = ServiceContext {
+            http: http::build_client(None).unwrap(),
+            transfer_http: http::build_transfer_client(None).unwrap(),
+            base_url: base.clone(),
+            token: "test".into(),
+            session_cookie: None,
+        };
+        let response = ctx
+            .attachment_response(
+                c,
+                Service::Jira,
+                &format!("{base}/file"),
+                Some((5, "\"v1\"")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"world");
+        server.await.unwrap();
+    }
 }

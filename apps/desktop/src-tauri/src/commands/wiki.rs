@@ -184,6 +184,7 @@ pub async fn wiki_preview_save(
     reason = "维持现有 Wiki 保存接口的命名参数兼容性"
 )]
 pub async fn wiki_save(
+    app: AppHandle,
     state: State<'_, AppState>,
     page: String,
     title: String,
@@ -194,6 +195,31 @@ pub async fn wiki_save(
     message: String,
     attachment_ids: Option<Vec<String>>,
 ) -> Result<u64> {
+    if let Some(ids) = attachment_ids.as_deref().filter(|v| !v.is_empty()) {
+        if title.trim().is_empty() {
+            return Err(seevon_core::Error::Other("页面标题不能为空".into()));
+        }
+        seevon_confluence::edit::from_editable(&xhtml, &fragments)?;
+        let client = state.ctx.confluence_transfer()?;
+        let pending =
+            wiki_ops::pending_staged(&state.ctx, &client, &page, base_version, ids).await?;
+        let files = pending
+            .into_iter()
+            .map(|(path, file)| crate::transfers::FileInput {
+                path: path.to_string_lossy().into_owned(),
+                name: file.filename,
+                mime: file.mime_type,
+            })
+            .collect();
+        crate::transfers::uploads(
+            &app,
+            seevon_core::Service::Confluence,
+            &page,
+            files,
+            crate::transfers::UploadMode::Editor,
+        )
+        .await?;
+    }
     wiki_ops::wiki_save(
         &state.ctx,
         &page,
@@ -203,7 +229,7 @@ pub async fn wiki_save(
         base_version,
         minor_edit,
         &message,
-        attachment_ids.as_deref(),
+        None,
     )
     .await
 }

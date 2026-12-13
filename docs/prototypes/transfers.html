@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Seevon · 文件传输交互原型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf0f6;color:#191b25;font:14px/1.55 system-ui,sans-serif;--a:#4f46e5;--line:#e8e9ef}
+main{max-width:1140px;margin:5vh auto;padding:0 16px}header,footer,section,.row{display:flex;align-items:center;gap:10px}header,footer{padding:14px 0}small,footer,.meta{font-size:12px;color:#686b78}button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;border-radius:7px;padding:6px 10px}button:hover,.sel{background:#e6e6fc;color:var(--a)}.right{margin-left:auto}article{position:relative;background:white;min-height:640px;border-radius:15px;box-shadow:0 16px 60px #25335619,0 0 0 1px #12152710;overflow:hidden}nav{position:absolute;background:#eaeaf0;height:100%;width:174px;padding:16px 12px}nav button{display:block;text-align:left;width:100%;margin:3px 0}nav small{display:block;margin:25px 10px 6px}section,#body{margin-left:174px}section{padding:10px 18px;border-bottom:1px solid var(--line)}#body{padding:34px}h2{margin:8px 0 22px;font-size:22px}.file{padding:15px 0;border-top:1px solid var(--line)}.link{color:var(--a);font-size:13px}.warn{color:#bf4705}.ok{color:#1f813e}
+aside{position:absolute;top:54px;right:14px;width:min(404px,95%);background:white;border:1px solid var(--line);box-shadow:0 10px 38px #19214322;border-radius:14px;max-height:570px;overflow:auto}aside header{padding:14px 17px 8px;font-size:16px}#tabs{padding:0 12px 10px;font-size:13px}.task{padding:15px 18px;border-top:1px solid var(--line)}.task button{padding:3px 7px;font-size:12px;color:var(--a)}.meta{margin:4px 0}.icon{color:var(--a);background:#efeffe;border-radius:8px;padding:2px 8px;font-size:17px}progress{display:block;width:100%;height:6px;accent-color:var(--a);margin:9px 0}#notice{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);background:#252638;color:white;border-radius:9px;padding:8px 16px}#notice:empty{display:none}#toggle{font-size:13px;background:#f1f1fa;color:var(--a)}@media(max-width:720px){nav{display:none}section,#body{margin:0}main{margin:0 auto}footer{flex-wrap:wrap}}
+</style>
+<main><header><b>Seevon　/　文件传输</b><small>交互原型 · 模拟数据</small><button class="right" onclick="location.reload()">重置演示</button></header>
+<article><nav id="nav"></nav><section><b id="title"></b><button onclick="go(page==='Jira'?'待办':'Jira')" class="right">切换页面</button><button id="toggle" onclick="panel.hidden=!panel.hidden;render()"></button></section>
+<div id="body"></div>
+<aside id="panel"><header><b>文件传输</b><button class="right link" onclick="clearDone()">清除已完成</button><button aria-label="关闭" onclick="panel.hidden=true">×</button></header><div id="tabs"></div><div id="list"></div></aside>
+<div id="notice" role="status"></div></article>
+<footer>试一试　切换到待办，收起面板，再从右上角查看进度。<button class="right" onclick="finish()">模拟传输完成</button><button onclick="add(1)">模拟批量上传</button></footer></main>
+<script>
+const $=id=>document.getElementById(id),panel=$('panel'),names=['现场日志.zip','复现录像.mov','排查清单.pdf','接口说明.pdf'],sizes=[1200,320,14,8]
+let page='Jira',filter=0,timer,tasks=[{i:0,p:456},{i:1,p:108,up:true},{i:2,p:0,up:true,fail:true},{i:3,p:8}]
+const active=t=>!t.fail&&t.p<sizes[t.i],done=t=>t.p===sizes[t.i]
+function say(s){$('notice').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('notice').textContent='',2300)}
+function go(p){page=p;$('title').textContent=p;$('nav').innerHTML='<b>　Seevon</b><small>工作空间</small>'+['待办','笔记','Jira','Confluence'].map(n=>(n==='Jira'?'<small>企业系统</small>':'')+'<button class="'+(p===n?'sel':'')+'" onclick="go(\''+n+'\')">'+n+'</button>').join('')
+$('body').innerHTML=p==='Jira'?'<small>Jira　/　APP-248</small><h2>导出大文件时客户端无响应</h2><div class="row"><b>附件</b><button class="link" onclick="add(1)">↑ 上传附件</button></div>'+[0,3].map(i=>'<div class="file row">'+names[i]+' <small>'+sizes[i]+' MB</small><button class="link" onclick="add(0,'+i+')">↓ 下载</button></div>').join(''):'<small>Seevon　/　'+p+'</small><h2>'+p+'</h2><div class="file">核对导出结果</div><div class="file">整理问题复现步骤</div>'}
+function add(up,i=0){let count=0;for(let n of up?[1,2]:[i])if(!tasks.some(t=>t.i===n&&!done(t))){tasks.unshift({i:n,p:0,up});count++}filter=0;if(!count)panel.hidden=false;render();say(count?'已加入传输列表':'任务已存在，请查看传输列表')}
+function clearDone(){tasks=tasks.filter(t=>!done(t));render();say('已清除完成记录，文件保留')}
+function retry(k){tasks[k].fail=false;render()}
+function finish(){for(let t of tasks)if(active(t))t.p=sizes[t.i];render();say('进行中的传输已完成')}
+function render(){
+let a=tasks.filter(active),f=tasks.filter(t=>t.fail)
+$('toggle').innerHTML='⇅ 传输 '+(a.length===1?Math.floor(a[0].p/sizes[a[0].i]*100)+'%':a.length||'')+(f.length?' <span class="warn">●</span>':'')
+$('tabs').innerHTML=['全部','下载','上传','需处理 '+f.length].map((s,i)=>'<button class="'+(filter===i?'sel':'')+'" onclick="filter='+i+';render()">'+s+'</button>').join('')
+$('list').innerHTML=tasks.map((t,k)=>({t,k})).filter(({t})=>[true,!t.up,t.up,t.fail][filter]).sort((a,b)=>Number(done(a.t))-Number(done(b.t))).map(({t,k})=>{
+let s=sizes[t.i],pct=Math.floor(t.p/s*100)
+return '<div class="task"><div class="row"><span class="icon">'+(t.up?'↑':'↓')+'</span><b>'+names[t.i]+'</b><small class="right">'+(t.up?'上传':'下载')+'</small></div><div class="meta">Jira · APP-248</div>'+
+(t.fail?'<div class="row warn">登录已过期<button class="right" onclick="retry('+k+')">模拟重新登录并重试</button></div>':done(t)?'<div class="row ok">已完成 · '+s+' MB<button class="right" onclick="'+(t.up?"go('Jira');panel.hidden=true":"say('模拟定位到下载文件夹')")+'">'+(t.up?'查看问题':'在文件夹中显示')+'</button></div>':'<progress max="'+s+'" value="'+t.p+'"></progress><div class="row meta">'+t.p+' / '+s+' MB　·　'+(t.up?2:6)+' MB/s<b class="right">'+pct+'%</b></div>')+'</div>'}).join('')||'<div class="task meta">暂无相关传输</div>'}
+document.addEventListener('click',e=>{if(!e.target.closest('aside,#toggle,button'))panel.hidden=true});document.addEventListener('keydown',e=>{if(e.key==='Escape')panel.hidden=true})
+go(page);render();setInterval(()=>{for(let t of tasks)if(active(t)){t.p=Math.min(sizes[t.i],t.p+(t.up?2:6));if(done(t))say(names[t.i]+' 已完成')}render()},1000)
+</script></html>

@@ -335,17 +335,33 @@ impl ConfluenceClient {
         mime: &str,
         path: &std::path::Path,
     ) -> Result<()> {
+        self.attach_file_with_progress(page_id, filename, mime, path, |_, _| {})
+            .await
+    }
+
+    pub async fn attach_file_with_progress(
+        &self,
+        page_id: &str,
+        filename: &str,
+        mime: &str,
+        path: &std::path::Path,
+        progress: impl Fn(u64, u64) + Send + Sync + 'static,
+    ) -> Result<()> {
+        use futures_util::TryStreamExt;
         let metadata = tokio::fs::metadata(path).await?;
         if !metadata.is_file() {
             return Err(Error::Other("请选择文件".into()));
         }
         let file = tokio::fs::File::open(path).await?;
-        self.attach_part(
-            page_id,
-            filename,
-            mime,
-            Part::stream_with_length(file, metadata.len()),
-        )
+        self.attach_part(page_id, filename, mime, {
+            let total = metadata.len();
+            let mut sent = 0;
+            let stream = tokio_util::io::ReaderStream::new(file).inspect_ok(move |chunk| {
+                sent += chunk.len() as u64;
+                progress(sent, total);
+            });
+            Part::stream_with_length(reqwest::Body::wrap_stream(stream), total)
+        })
         .await
     }
 

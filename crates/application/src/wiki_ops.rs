@@ -993,6 +993,23 @@ pub async fn discard_attachments(ctx: &AppContext, ids: &[String]) -> Result<()>
     Ok(())
 }
 
+pub async fn pending_staged(
+    ctx: &AppContext,
+    client: &ConfluenceClient,
+    page: &str,
+    base_version: u64,
+    ids: &[String],
+) -> Result<Vec<(PathBuf, StagedAttachment)>> {
+    client.page_at_version(page, base_version).await?;
+    let mut pending = Vec::with_capacity(ids.len());
+    for id in ids {
+        pending.push(staged(ctx, id).await?);
+    }
+    let mut existing: HashSet<_> = client.attachment_names(page).await?.into_iter().collect();
+    pending.retain(|(_, file)| existing.insert(file.filename.clone()));
+    Ok(pending)
+}
+
 pub async fn upload_staged(
     ctx: &AppContext,
     client: &ConfluenceClient,
@@ -1000,21 +1017,13 @@ pub async fn upload_staged(
     base_version: u64,
     ids: &[String],
 ) -> Result<()> {
-    client.page_at_version(page, base_version).await?;
-    let mut pending = Vec::with_capacity(ids.len());
-    for id in ids {
-        pending.push(staged(ctx, id).await?);
-    }
-    let mut existing: HashSet<_> = client.attachment_names(page).await?.into_iter().collect();
-    for (path, file) in pending {
-        if existing.insert(file.filename.clone()) {
-            client
-                .attach_file(page, &file.filename, &file.mime_type, &path)
-                .await
-                .map_err(|error| {
-                    Error::Other(format!("上传「{}」失败：{error}", file.original_name))
-                })?;
-        }
+    for (path, file) in pending_staged(ctx, client, page, base_version, ids).await? {
+        client
+            .attach_file(page, &file.filename, &file.mime_type, &path)
+            .await
+            .map_err(|error| {
+                Error::Other(format!("上传「{}」失败：{error}", file.original_name))
+            })?;
     }
     Ok(())
 }

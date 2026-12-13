@@ -4316,6 +4316,7 @@ version = "0.1.9"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "futures-util",
  "quick-xml 0.42.0",
  "regex",
  "reqwest",
@@ -4327,6 +4328,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tokio",
+ "tokio-util",
  "url",
 ]
 
@@ -4368,6 +4370,7 @@ dependencies = [
  "seevon-workspace",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",

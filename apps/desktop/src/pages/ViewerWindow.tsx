@@ -71,6 +71,7 @@ function Preview({ target }: { target: ViewerWindowTarget }) {
     return (
       <AttachmentViewer
         attachments={target.attachments}
+        source={target.source}
         index={index}
         service={service}
         onClose={close}

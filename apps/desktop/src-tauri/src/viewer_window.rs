@@ -27,6 +27,7 @@ pub enum ViewerTarget {
         index: usize,
     },
     Attachments {
+        source:Option<String>,
         service: Service,
         attachments: Vec<Attachment>,
         index: usize,

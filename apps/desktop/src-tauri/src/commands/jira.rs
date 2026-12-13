@@ -242,12 +242,23 @@ pub async fn jira_favourite_filters(state: State<'_, AppState>) -> Result<Vec<Fi
 
 #[tauri::command]
 pub async fn jira_upload_attachments(
+    app: AppHandle,
     state: State<'_, AppState>,
     key: String,
     paths: Vec<String>,
     transfer_id: Option<String>,
 ) -> Result<Vec<Attachment>> {
-    jira_ops::upload_attachments(&state.ctx, &key, paths, transfer_id).await
+    if transfer_id.is_some() {
+        return jira_ops::upload_attachments(&state.ctx, &key, paths, transfer_id).await;
+    }
+    crate::transfers::uploads(
+        &app,
+        Service::Jira,
+        &key,
+        paths.into_iter().map(Into::into).collect(),
+        crate::transfers::UploadMode::Editor,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -297,11 +308,25 @@ pub async fn jira_create_fields(
 
 #[tauri::command]
 pub async fn jira_create_issue(
+    app: AppHandle,
     state: State<'_, AppState>,
     fields: Value,
     attachments: Vec<String>,
 ) -> Result<CreatedIssue> {
-    jira_ops::create_issue(&state.ctx, fields, &attachments).await
+    let mut issue = jira_ops::create_issue(&state.ctx, fields, &[]).await?;
+    if !attachments.is_empty() {
+        issue.attachment_error = crate::transfers::uploads(
+            &app,
+            Service::Jira,
+            &issue.key,
+            attachments.into_iter().map(Into::into).collect(),
+            crate::transfers::UploadMode::CreatedIssue,
+        )
+        .await
+        .err()
+        .map(|e| e.to_string());
+    }
+    Ok(issue)
 }
 
 #[tauri::command]

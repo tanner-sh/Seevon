@@ -8,6 +8,7 @@ mod devbridge;
 mod shortcuts;
 mod state;
 mod tray;
+mod transfers;
 mod viewer_window;
 
 #[cfg(feature = "intelligence")]
@@ -22,6 +23,11 @@ use tauri::Manager;
 macro_rules! app_invoke_handler {
     ($($extra:path),* $(,)?) => {
         tauri::generate_handler![
+            transfers::transfer_list,
+            transfers::transfer_download,
+            transfers::transfer_upload,
+            transfers::transfer_action,
+            transfers::transfer_show,
             appearance::ui_glass,
             detail_window::ui_open_detail_window,
             viewer_window::ui_open_viewer_window,
@@ -262,6 +268,7 @@ pub fn run() {
                 base_paths.data_dir,
                 store,
             )?);
+            app.manage(transfers::Transfers::load(app.handle()));
             app.manage(viewer_window::ViewerWindows::default());
             appearance::setup(app.handle());
             {

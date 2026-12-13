@@ -169,7 +169,7 @@ export type DetailWindowTarget =
 
 export type ViewerWindowTarget =
   | { kind: "images"; service: Service; images: { source: string; title: string; filename?: string }[]; index: number }
-  | { kind: "attachments"; service: Service; attachments: Attachment[]; index: number };
+  | { kind: "attachments"; source?: string; service: Service; attachments: Attachment[]; index: number };
 
 export function createSeevonClient(transport: SeevonTransport) {
   const call = <T>(cmd: string, args?: Record<string, unknown>) => transport.request<T>(cmd, args);

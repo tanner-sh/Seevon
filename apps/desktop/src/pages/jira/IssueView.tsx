@@ -1,3 +1,4 @@
+import { enqueueUploads, useUploaded } from "../../lib/transfers";
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -12,7 +13,7 @@ import { contributeMenu, useMenus } from "../../components/MenuHost";
 import { guarded, toast } from "../../components/Toast";
 import { AssignDialog, buildIssueDelegateSeed } from "./issueMenu";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
-import { attachmentMenu as attachmentItems, copyAttachmentFile, openAttachmentPreview } from "../../components/AttachmentViewer";
+import { DownloadButton, attachmentMenu as attachmentItems, copyAttachmentFile, openAttachmentPreview } from "../../components/AttachmentViewer";
 import { Avatar, ErrorBox, Modal, Skeleton, StatusPill, SysImg, WebLoginHint } from "../../components/common";
 import { assetUrl } from "../../lib/asset";
 import { formatSize, formatTime, parseTime } from "../../lib/format";
@@ -150,6 +151,13 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
     api.jiraTransitions(issueKey).then(setTransitions, () => setTransitions([]));
   };
 
+  const attachmentRequest = useRef(0);
+  useUploaded("jira", issueKey, () => {
+    const request = ++attachmentRequest.current;
+    void api.jiraIssue(issueKey).then((fresh) => {
+      if (request === attachmentRequest.current) setIssue((cur) => cur?.key === fresh.key ? { ...cur, attachments: fresh.attachments } : cur);
+    }, () => {});
+  });
   /** 工作日志变化后刷新耗费时间、剩余估算。 */
   const reloadIssue = () => {
     api.jiraIssue(issueKey).then(applyUpdate, () => {});
@@ -502,7 +510,6 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
         issueKey={issue.key}
         attachments={issue.attachments}
         pickRef={pickUploadRef}
-        onUploaded={(added) => setIssue((cur) => (cur ? { ...cur, attachments: [...cur.attachments, ...added] } : cur))}
         onDeleted={(id) => setIssue((cur) => (cur ? { ...cur, attachments: cur.attachments.filter((a) => a.id !== id) } : cur))}
       />
 
@@ -953,13 +960,11 @@ function Attachments({
   issueKey,
   attachments,
   pickRef,
-  onUploaded,
   onDeleted,
 }: {
   issueKey: string;
   attachments: Attachment[];
   pickRef?: React.MutableRefObject<(() => void) | null>;
-  onUploaded: (added: Attachment[]) => void;
   onDeleted: (id: string) => void;
 }) {
   const { sessionVersion } = useSettings();
@@ -975,35 +980,15 @@ function Attachments({
     async (paths: string[]) => {
       if (paths.length === 0) return;
       setError(null);
-      const label = `正在上传 ${paths.length} 个文件到 ${issueKey}`;
-      setBusy({ label, fraction: 0 });
-      // 拖放时附件区可能不在视野内，滚动过去并用底部进度条告知实时进度
-      block.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       try {
-        const added = await runWithTransferProgress(
-          {
-            prefix: "upload-att",
-            label,
-            onProgress: (p) => {
-              const detail = p.currentFile ? `${p.currentFile}${p.total > 0 ? ` · ${formatSize(p.sent)} / ${formatSize(p.total)}` : ""}` : undefined;
-              setBusy({ label, fraction: p.total > 0 ? p.fraction : null, detail });
-            },
-          },
-          (transferId) => api.jiraUploadAttachments(issueKey, paths, transferId),
-        );
-        onUploaded(added);
-        toast(`已上传 ${added.length} 个附件到 ${issueKey}`);
+        await enqueueUploads("jira", issueKey, paths);
       } catch (e) {
         setError(errorMessage(e));
-        toast(`上传失败：${errorMessage(e)}`, true);
-      } finally {
-        setBusy(null);
       }
     },
-    [issueKey, onUploaded],
+    [issueKey],
   );
 
-  // 把文件拖进窗口（不是拖到评论等编辑区）即可上传到当前问题
   useDropTarget(`上传到 ${issueKey} 的附件`, upload);
 
   const pick = useCallback(async () => {
@@ -1098,8 +1083,8 @@ function Attachments({
             onContextMenu={(e) =>
               attachmentMenu.open(
                 e,
-                attachmentItems(a, () => openAttachmentPreview("jira", attachments, idx), openAttachment, {
-                  service: "jira",
+                attachmentItems(a, () => openAttachmentPreview("jira", attachments, idx, issueKey), openAttachment, {
+                  service: "jira", source: issueKey,
                   busy: busy !== null,
                   onDelete: (item) => void deleteAttachment(item, false),
                 }),
@@ -1109,7 +1094,7 @@ function Attachments({
           >
             <button
               className="attachment"
-              onClick={() => openAttachmentPreview("jira", attachments, idx)}
+              onClick={() => openAttachmentPreview("jira", attachments, idx, issueKey)}
               title={`${a.filename}\n${a.author} · ${formatTime(a.created)}\n点击预览，右键更多操作`}
             >
               {a.thumbnailUrl && !failedThumbs.includes(a.id) ? (
@@ -1125,6 +1110,7 @@ function Attachments({
             </button>
             {busy === null && (
               <div className="attachment-hover-actions">
+                <DownloadButton file={a} service="jira" source={issueKey} className="attachment-action-btn transfer-card-btn" />
                 <button
                   type="button"
                   className="attachment-action-btn"

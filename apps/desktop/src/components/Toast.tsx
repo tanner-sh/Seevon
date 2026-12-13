@@ -13,8 +13,9 @@ interface ProgressEventDetail {
 }
 
 /** 在窗口底部短暂显示一条提示（复制成功、已添加待办等）。 */
-export function toast(message: string, error = false) {
-  window.dispatchEvent(new CustomEvent(TOAST_EVENT, { detail: { message, error } }));
+type ToastAction = { label: string; run: () => unknown };
+export function toast(message: string, error = false, action?: ToastAction) {
+  window.dispatchEvent(new CustomEvent(TOAST_EVENT, { detail: { message, error, action } }));
 }
 
 /** 在窗口底部显示可更新的持久进度提示条（附件上传、大文件下载/复制）。 */
@@ -37,15 +38,15 @@ export const guarded = (action: () => unknown) => () =>
     .catch((e) => toast(`操作失败：${errorMessage(e)}`, true));
 
 export function Toasts() {
-  const [items, setItems] = useState<{ id: number; message: string; error: boolean }[]>([]);
+  const [items, setItems] = useState<{ id: number; message: string; error: boolean; action?: ToastAction }[]>([]);
   const [progress, setProgress] = useState<{ id: string; message: string; fraction: number | null }[]>([]);
 
   useEffect(() => {
     let seq = 0;
     const onToast = (e: Event) => {
-      const { message, error } = (e as CustomEvent<{ message: string; error: boolean }>).detail;
+      const { message, error, action } = (e as CustomEvent<{ message: string; error: boolean; action?: ToastAction }>).detail;
       const id = ++seq;
-      setItems((list) => [...list.slice(-2), { id, message, error }]);
+      setItems((list) => [...list.slice(-2), { id, message, error, action }]);
       window.setTimeout(() => setItems((list) => list.filter((t) => t.id !== id)), error ? TOAST_MS * 2 : TOAST_MS);
     };
     const onProgress = (e: Event) => {
@@ -93,6 +94,7 @@ export function Toasts() {
       {items.map((t) => (
         <div key={t.id} className={`toast${t.error ? " error" : ""}`}>
           {t.message}
+          {t.action && <button className="transfer-link" onClick={() => { t.action?.run(); setItems((list) => list.filter((i) => i.id !== t.id)); }}>{t.action.label}</button>}
         </div>
       ))}
     </div>

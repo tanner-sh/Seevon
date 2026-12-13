@@ -1,3 +1,4 @@
+import { showTransfers, useDownloadLabel } from "../lib/transfers";
 import { useEffect, useMemo, useState } from "react";
 import { Copy, Download, ExternalLink, Eye, Files, Trash2 } from "lucide-react";
 import { api, errorMessage, type Attachment, type AttachmentPreview, type Service } from "../api";
@@ -14,16 +15,27 @@ import { ImageViewport, ViewerNavigation, useViewerKeys } from "./ImageViewer";
 const MAX_COPY_BYTES = 200 * 1024 * 1024;
 const PROGRESS_THRESHOLD_BYTES = 1024 * 1024;
 
-export function openAttachmentPreview(service: Service, attachments: Attachment[], index: number) {
-  void guarded(() => api.openViewerWindow({ kind: "attachments", service, attachments, index }))();
+export function openAttachmentPreview(service: Service, attachments: Attachment[], index: number, source = "") {
+  void guarded(() => api.openViewerWindow({ kind: "attachments", service, attachments, index, source }))();
 }
 
-export async function downloadAttachment(a: Pick<Attachment, "contentUrl" | "filename">, service: Service) {
-  await runWithTransferProgress(
-    { prefix: "dl-att", label: `正在下载 ${a.filename}` },
-    (transferId) => api.downloadAttachment(a.contentUrl, a.filename, service, transferId),
-  );
-  toast("已保存到「下载」文件夹");
+export async function downloadAttachment(a: Pick<Attachment, "contentUrl" | "filename"> & { id?: string }, service: Service, source = "") {
+  const [id, duplicate] = await api.transport.request<[string, boolean]>("transfer_download", {
+    service, source, url: a.contentUrl, name: a.filename, attachmentId: a.id,
+  });
+  if (duplicate) return showTransfers(id);
+  toast("已开始下载", false, { label: "查看传输", run: guarded(() => showTransfers(id)) });
+}
+
+export function DownloadButton({ file, service, source, className = "btn subtle" }: {
+  file: Attachment; service: Service; source: string; className?: string;
+}) {
+  const status = useDownloadLabel(service, source, file.id, file.filename);
+  const label = status || "下载附件";
+  return <button type="button" className={className} title={label} aria-label={label}
+    onClick={(e) => { e.stopPropagation(); void guarded(() => downloadAttachment(file, service, source))(); }}>
+    {status ? <small>{label}</small> : <Download size={14} />}
+  </button>;
 }
 
 /** 下载附件并写入系统剪贴板（图片同时写入文件 URL 与图片表示）。 */
@@ -45,10 +57,11 @@ export function attachmentMenu(
   a: Attachment,
   preview: () => void,
   openExternal: (a: Attachment) => unknown,
-  options?: { service?: Service; onDelete?: (a: Attachment) => unknown; busy?: boolean },
+  options?: { source?: string; service?: Service; onDelete?: (a: Attachment) => unknown; busy?: boolean },
 ): MenuInput[] {
   const service = options?.service ?? "jira";
   return [
+    { label: "下载附件", icon: <Download size={14} />, onSelect: guarded(() => downloadAttachment(a, service, options?.source)) },
     { label: "预览", icon: <Eye size={14} />, onSelect: preview },
     {
       label: "复制文件",
@@ -108,6 +121,7 @@ export function AttachmentViewer({
   onClose,
   onOpenExternal,
   service = "jira",
+  source = "",
   onIndexChange,
 }: {
   attachments: Attachment[];
@@ -115,6 +129,7 @@ export function AttachmentViewer({
   onClose: () => void;
   onOpenExternal: (a: Attachment) => void;
   service?: Service;
+  source?: string;
   onIndexChange?: (index: number) => void;
 }) {
   const [index, setIndex] = useState(initial);
@@ -149,9 +164,8 @@ export function AttachmentViewer({
           <Files size={15} />
           复制
         </button>
-        <button className="btn subtle icon" title="下载附件" aria-label="下载附件" onClick={guarded(() => downloadAttachment(a, service))}>
-          <Download size={16} />
-        </button>
+        <DownloadButton file={a} service={service} source={source} />
+        <button className="btn subtle" onClick={guarded(() => showTransfers())}>查看传输</button>
         <button className="btn subtle" title="下载到“下载”文件夹并用系统应用打开" onClick={() => onOpenExternal(a)}>
           <ExternalLink size={15} />
           用系统应用打开

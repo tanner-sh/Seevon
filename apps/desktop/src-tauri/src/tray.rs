@@ -1,7 +1,6 @@
 //! 托盘（macOS 菜单栏）图标与退出保护：关闭窗口后应用留在后台，从这里重新打开或直接执行常用操作；
-//! 测试版（开启 `intelligence`）当本地仍有正在执行的自主任务时拦截退出并弹出确认提示，正式版直接安全退出。
+//! 退出时检查文件传输和本地自主任务。
 
-#[cfg(feature = "intelligence")]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "intelligence")]
@@ -10,16 +9,13 @@ use tauri::image::Image;
 use tauri::menu::MenuBuilder;
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, ExitRequestApi, Manager};
-#[cfg(feature = "intelligence")]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// 托盘菜单中需要界面处理的操作，载荷为菜单项 id（`quick-todo`、`search`、`gitlab`、`page:<页面>` 等）。
 pub const TRAY_EVENT: &str = "tray-action";
 
 /// 进程级退出确认标记：一旦无活跃任务或用户确认中断任务退出，置为 `true` 后放行 `RunEvent::ExitRequested`。
-#[cfg(feature = "intelligence")]
 pub static EXIT_CONFIRMED: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "intelligence")]
 static EXIT_PROMPTING: AtomicBool = AtomicBool::new(false);
 
 /// 判断任务是否处于本地活跃执行态（PRD §02 & §16）。
@@ -58,17 +54,18 @@ pub fn active_running_task_count(app: &AppHandle) -> usize {
         .unwrap_or(0)
 }
 
-#[cfg(feature = "intelligence")]
-fn prompt_exit_with_active_tasks(app: &AppHandle, active_count: usize) {
+fn prompt_exit_with_active_tasks(app: &AppHandle, active_count: usize, transfers: usize) {
     if EXIT_PROMPTING.swap(true, Ordering::SeqCst) {
         return;
     }
     #[cfg(target_os = "macos")]
     let _ = app.show();
 
-    let message = format!(
-        "当前有 {active_count} 个自主任务正在运行，退出 Seevon 将中断本地任务执行。确定要退出吗？"
-    );
+    let message = match (transfers, active_count) {
+        (0, n) => format!("还有 {n} 个自主任务正在运行，退出将中断本地执行。"),
+        (n, 0) => format!("还有 {n} 个文件正在传输，退出将中断传输。"),
+        (n, m) => format!("还有 {n} 个文件正在传输，{m} 个自主任务正在运行。退出将中断这些操作。"),
+    };
     let handle = app.clone();
     let mut builder = app
         .dialog()
@@ -76,8 +73,12 @@ fn prompt_exit_with_active_tasks(app: &AppHandle, active_count: usize) {
         .title("确认退出 Seevon")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "确定退出".into(),
-            "取消".into(),
+            if transfers > 0 {
+                "继续传输".into()
+            } else {
+                "继续运行".into()
+            },
+            "退出并中断".into(),
         ));
     if let Some(win) = app
         .get_webview_window("main")
@@ -85,55 +86,35 @@ fn prompt_exit_with_active_tasks(app: &AppHandle, active_count: usize) {
     {
         builder = builder.parent(&win);
     }
-    builder.show(move |confirmed| {
+    builder.show_with_result(move |choice| {
         EXIT_PROMPTING.store(false, Ordering::SeqCst);
-        if confirmed {
+        if matches!(choice,tauri_plugin_dialog::MessageDialogResult::Custom(label) if label=="退出并中断") {
             EXIT_CONFIRMED.store(true, Ordering::SeqCst);
             handle.exit(0);
         }
     });
 }
 
-/// 托盘点击“退出 Seevon”时调用：测试版若无活跃任务则直接退出，否则弹窗确认。
-#[cfg(feature = "intelligence")]
-pub fn request_quit(app: &AppHandle) {
-    if EXIT_CONFIRMED.load(Ordering::SeqCst) {
-        app.exit(0);
-        return;
-    }
-    let active_count = active_running_task_count(app);
-    if active_count == 0 {
-        EXIT_CONFIRMED.store(true, Ordering::SeqCst);
-        app.exit(0);
-    } else {
-        prompt_exit_with_active_tasks(app, active_count);
-    }
-}
-
-/// 托盘点击“退出 Seevon”时调用：正式版无活跃自主任务检测，直接安全退出。
-#[cfg(not(feature = "intelligence"))]
 pub fn request_quit(app: &AppHandle) {
     app.exit(0);
 }
 
-/// `tauri::RunEvent::ExitRequested` 统一拦截入口（覆盖 ⌘Q、Dock 退出及系统退出请求）。
-#[cfg(feature = "intelligence")]
 pub fn handle_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
     if EXIT_CONFIRMED.load(Ordering::SeqCst) {
         return;
     }
-    let active_count = active_running_task_count(app);
-    if active_count == 0 {
-        EXIT_CONFIRMED.store(true, Ordering::SeqCst);
-    } else {
+    #[cfg(feature = "intelligence")]
+    let count = active_running_task_count(app);
+    #[cfg(not(feature = "intelligence"))]
+    let count = 0;
+    let transfers = app
+        .try_state::<crate::transfers::Transfers>()
+        .map_or(0, |t| t.count());
+    if count + transfers > 0 {
         api.prevent_exit();
-        prompt_exit_with_active_tasks(app, active_count);
+        prompt_exit_with_active_tasks(app, count, transfers);
     }
 }
-
-/// `tauri::RunEvent::ExitRequested` 入口：正式版直接放行退出。
-#[cfg(not(feature = "intelligence"))]
-pub fn handle_exit_requested(_app: &AppHandle, _api: &ExitRequestApi) {}
 
 /// 返回当前构建形态下的托盘菜单条目（`None` 表示分隔线，`Some((id, label))` 表示文本菜单项）。
 pub(crate) fn tray_menu_entries() -> Vec<Option<(&'static str, &'static str)>> {
