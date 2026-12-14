@@ -207,20 +207,27 @@ svg { flex-shrink: 0; }
   display: flex;
   align-items: center;
   height: var(--shell-toolbar-height);
-  padding: 0 12px;
   user-select: none;
 }
-html.mac .shell-toolbar { padding-left: 84px; }
+/* 全局控件留在侧栏上方，收起侧栏后仍保留固定宽度，避免传输进度推移标题。 */
+.toolbar-global {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 var(--sidebar-width);
+  padding-left: 12px;
+  pointer-events: none;
+}
+html.mac .toolbar-global { padding-left: 84px; }
+.sidebar-hidden .toolbar-global { flex-basis: auto; }
+.toolbar-global > .sidebar-toggle { pointer-events: auto; }
 .shell-toolbar .sidebar-toggle { width: 28px; height: 28px; border-radius: 8px; color: var(--muted); }
 .shell-toolbar .sidebar-toggle:hover:not(:disabled) { color: var(--text); }
 /* 顶栏中内容区上方的部分：页面标题、页面插槽、网页登录提示。
    空白处要能拖动窗口：这一层和标题不接收鼠标，只有里面的控件接收 */
 .toolbar-main {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: var(--toolbar-slot-left);
-  right: 0;
+  flex: 1;
+  align-self: stretch;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2066,9 +2073,6 @@ input.switch:disabled { opacity: 0.5; cursor: default; }
 
 /* ============ 顶栏插槽：当前页面的分段切换放进主窗口顶栏 ============ */
 
-.shell { --toolbar-slot-left: var(--sidebar-width); }
-.shell.sidebar-hidden { --toolbar-slot-left: 44px; }
-html.mac .shell.sidebar-hidden { --toolbar-slot-left: 116px; }
 .toolbar-slot { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; pointer-events: none; }
 .toolbar-slot > * { pointer-events: auto; }
 /* .segmented 默认 align-self: flex-start，放进顶栏时要垂直居中 */
@@ -2244,12 +2248,15 @@ html.mac .shell.sidebar-hidden { --toolbar-slot-left: 116px; }
 .probe-banner.error { background: var(--error-soft); color: var(--error); }
 
 /* Global file transfers */
-.transfer-root { position: relative; flex-shrink: 0; pointer-events: auto; }
-.transfer-trigger { position: relative; font-variant-numeric: tabular-nums; }
+.transfer-root { position: relative; z-index: 1; flex: 0 0 80px; width: 80px; pointer-events: none; }
+.toolbar-global .transfer-trigger {
+  position: relative; min-width: 28px; height: 28px; padding: 0 5px; gap: 3px;
+  font-size: 11px; font-variant-numeric: tabular-nums; pointer-events: auto;
+}
 .transfer-trigger[aria-expanded=true], .transfer-tabs button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
 .transfer-trigger i { position: absolute; right: 2px; top: 2px; border-radius: 50%; width: 7px; height: 7px; background: var(--warn); }
 .transfer-panel {
-  position: absolute; top: calc(100% + 6px); right: 0; width: min(410px, calc(100vw - 28px));
+  position: absolute; top: calc(100% + 6px); left: 0; width: min(410px, calc(100vw - 130px)); pointer-events: auto;
   display: flex; flex-direction: column; max-height: min(580px, calc(100vh - 72px)); padding-top: 12px;
   color: var(--text); background: var(--surface); border-radius: 15px; box-shadow: var(--shadow-lg);
   border: 1px solid var(--border-strong); outline: none; font-size: 12px; overflow: hidden;
@@ -2277,5 +2284,6 @@ html.mac .shell.sidebar-hidden { --toolbar-slot-left: 116px; }
 .transfer-actions { justify-content: flex-end; margin-right: -6px; }
 .transfer-actions:empty { display: none; }
 .transfer-card-btn:has(small) { width: auto; padding-inline: 4px; color: var(--accent); }
+.transfer-counts { display: grid; justify-items: start; line-height: 12px; }
 .transfer-paused { display: inline-flex; gap: 2px; align-items: center; color: var(--muted); }
 .transfer-actions { flex-wrap: wrap; }

@@ -13,6 +13,7 @@ const states = {
   cancelling: "正在取消", cancelled: "已取消", done: "已完成", failed: "失败", uncertain: "结果待确认",
 };
 const group = (r: Transfer) => pending(r) ? 0 : needsAction(r) ? 1 : 2;
+const badge = (value: number | string) => typeof value === "number" && value > 99 ? "99+" : value;
 const services = { jira: "Jira", confluence: "Confluence", gitlab: "GitLab" };
 
 export function TransferPanel() {
@@ -65,7 +66,14 @@ export function TransferPanel() {
     <button ref={trigger} className="btn subtle transfer-trigger" aria-label={summary} aria-expanded={open}
       title={summary}
       onClick={() => { setTarget(""); setTab(0); setOpen(!open); }}>
-      <ArrowUpDown size={16} />{count}{paused > 0 && <span className="transfer-paused"><Pause size={12} />{paused}</span>}{failed > 0 && <i />}
+      <ArrowUpDown size={16} />
+      {(count || paused > 0) && (
+        <span className="transfer-counts">
+          {count && <span>{badge(count)}</span>}
+          {paused > 0 && <span className="transfer-paused"><Pause size={10} />{badge(paused)}</span>}
+        </span>
+      )}
+      {failed > 0 && <i />}
     </button>
     {open && <div ref={panel} className="transfer-panel" tabIndex={-1} role="dialog" aria-label="文件传输">
       <div className="transfer-line"><strong>文件传输</strong><span className="spacer" />

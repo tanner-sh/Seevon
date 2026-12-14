@@ -279,22 +279,24 @@ function Shell() {
   return (
     <div className={`shell${sidebarHidden ? " sidebar-hidden" : ""}`}>
       <header className="shell-toolbar" data-tauri-drag-region>
-        <button
-          type="button"
-          className="btn subtle icon sidebar-toggle"
-          aria-label={sidebarAction}
-          aria-controls="main-navigation"
-          aria-expanded={!sidebarHidden}
-          title={sidebarAction}
-          onClick={() => setSidebarHidden((hidden) => !hidden)}
-        >
-          {sidebarHidden ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-        </button>
+        <div className="toolbar-global">
+          <button
+            type="button"
+            className="btn subtle icon sidebar-toggle"
+            aria-label={sidebarAction}
+            aria-controls="main-navigation"
+            aria-expanded={!sidebarHidden}
+            title={sidebarAction}
+            onClick={() => setSidebarHidden((hidden) => !hidden)}
+          >
+            {sidebarHidden ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </button>
+          <TransferPanel />
+        </div>
         <div className="toolbar-main">
           <div className="toolbar-title">{pageTitle(current.page)}</div>
           <div className="toolbar-slot" ref={setToolbarSlot} />
           <WebLoginNotice />
-          <TransferPanel />
         </div>
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>
