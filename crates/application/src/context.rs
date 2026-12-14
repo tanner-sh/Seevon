@@ -126,7 +126,9 @@ pub struct AppContext {
     store: RwLock<Store>,
     inner: RwLock<Inner>,
     jira_user: RwLock<Option<(String, String)>>,
+    jira_user_lock: tokio::sync::Mutex<()>,
     wiki_user: RwLock<Option<(String, (String, String))>>,
+    wiki_user_lock: tokio::sync::Mutex<()>,
     pub(crate) activity_poll_lock: tokio::sync::Mutex<()>,
     pub(crate) activity_lock: tokio::sync::Mutex<()>,
     pub(crate) webhook_poll_lock: tokio::sync::Mutex<()>,
@@ -179,7 +181,9 @@ impl AppContext {
                 secrets: None,
             }),
             jira_user: RwLock::new(None),
+            jira_user_lock: tokio::sync::Mutex::new(()),
             wiki_user: RwLock::new(None),
+            wiki_user_lock: tokio::sync::Mutex::new(()),
             activity_poll_lock: tokio::sync::Mutex::new(()),
             activity_lock: tokio::sync::Mutex::new(()),
             webhook_poll_lock: tokio::sync::Mutex::new(()),
@@ -693,6 +697,16 @@ impl AppContext {
         {
             return Ok(name.clone());
         }
+        let _guard = self.jira_user_lock.lock().await;
+        if let Some((_, name)) = self
+            .jira_user
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|(fp, _)| *fp == fingerprint)
+        {
+            return Ok(name.clone());
+        }
         let name = JiraClient::new(ctx.http, ctx.base_url, ctx.token)
             .my_username()
             .await?;
@@ -717,6 +731,16 @@ impl AppContext {
     pub async fn wiki_me(&self) -> Result<(String, String)> {
         let ctx = self.context(Service::Confluence)?;
         let fingerprint = format!("{}|{}", ctx.base_url, ctx.token);
+        if let Some((_, me)) = self
+            .wiki_user
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|(fp, _)| *fp == fingerprint)
+        {
+            return Ok(me.clone());
+        }
+        let _guard = self.wiki_user_lock.lock().await;
         if let Some((_, me)) = self
             .wiki_user
             .read()

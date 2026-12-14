@@ -276,6 +276,28 @@ impl JiraClient {
         IssueDetail::from_raw(raw)
     }
 
+    /// 拉取问题详情原始 JSON（不展开高开销的 `editmeta`，配合缓存的界面字段列表构造详情）。
+    pub async fn issue_raw_without_editmeta(&self, key: &str) -> Result<Value> {
+        let raw: Value = check(
+            self.get(&format!("/rest/api/2/issue/{key}"))
+                .query(&[("expand", "renderedFields,names,schema")])
+                .send()
+                .await?,
+        )
+        .await?
+        .json()
+        .await?;
+        Ok(raw)
+    }
+
+    /// 单独查询问题的编辑界面字段 id 列表（按界面顺序，`GET /rest/api/2/issue/{key}/editmeta`）。
+    pub async fn screen_fields(&self, key: &str) -> Result<Vec<String>> {
+        let raw = self
+            .get_json(self.get(&format!("/rest/api/2/issue/{key}/editmeta")))
+            .await?;
+        Ok(parse_screen_fields(&raw))
+    }
+
     pub async fn transitions(&self, key: &str) -> Result<Vec<Transition>> {
         let raw: Value = check(
             self.get(&format!("/rest/api/2/issue/{key}/transitions"))

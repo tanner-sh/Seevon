@@ -28,6 +28,11 @@ const FIELDS_CACHE: &str = "jira:fields";
 const EPIC_LINK_FIELD_CACHE: &str = "jira:epicLinkField";
 const PRIORITIES_CACHE: &str = "jira:priorities";
 const CREATE_PROJECTS_CACHE: &str = "jira:createProjects";
+/// 按「项目 + 问题类型」缓存的编辑界面字段顺序有效期（24 小时）。
+const SCREEN_FIELDS_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// 某状态或只读项目返回空 `editmeta` 时的短期缓存有效期（30 分钟），避免只读/已关闭工单反复请求 `/editmeta`，
+/// 同时不污染同一问题类型在可编辑状态下的界面字段缓存。
+const SCREEN_FIELDS_EMPTY_TTL_MS: i64 = 30 * 60 * 1000;
 /// 附件在线预览与本地直接预览的最大输入字节数（64 MiB）。
 pub const MAX_PREVIEW_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MY_UNRESOLVED_JQL: &str =
@@ -143,9 +148,97 @@ pub async fn create_projects(ctx: &AppContext) -> Result<Vec<CreateProject>> {
     Ok(projects)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedScreenFields {
+    fields: Vec<String>,
+    recorded_at_ms: i64,
+}
+
+async fn resolve_screen_fields(
+    ctx: &AppContext,
+    jira: &JiraClient,
+    key: &str,
+    raw: &Value,
+) -> Vec<String> {
+    if raw.get("editmeta").is_some() {
+        return seevon_jira::parse_screen_fields(&raw["editmeta"]);
+    }
+    let project_key = raw["fields"]["project"]["key"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| key.rsplit_once('-').map(|(p, _)| p.trim()))
+        .unwrap_or_default();
+    let issue_type_key = raw["fields"]["issuetype"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            raw["fields"]["issuetype"]["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    if project_key.is_empty() || issue_type_key.is_empty() {
+        return jira.screen_fields(key).await.unwrap_or_default();
+    }
+
+    let status_name = raw["fields"]["status"]["name"]
+        .as_str()
+        .map(str::trim)
+        .unwrap_or_default();
+    let scope = ctx.cache_scope(Service::Jira);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let type_cache_key = format!("jira:screen-fields:{project_key}:{issue_type_key}");
+    if let Some(cached) = scope.get::<CachedScreenFields>(&ctx.cache, &type_cache_key)
+        && !cached.fields.is_empty()
+        && now_ms.saturating_sub(cached.recorded_at_ms) < SCREEN_FIELDS_TTL_MS
+    {
+        return cached.fields;
+    }
+
+    let empty_cache_key =
+        format!("jira:screen-fields-empty:{project_key}:{issue_type_key}:{status_name}");
+    if let Some(cached) = scope.get::<CachedScreenFields>(&ctx.cache, &empty_cache_key)
+        && now_ms.saturating_sub(cached.recorded_at_ms) < SCREEN_FIELDS_EMPTY_TTL_MS
+    {
+        return Vec::new();
+    }
+
+    match jira.screen_fields(key).await {
+        Ok(fields) if !fields.is_empty() => {
+            scope.put(
+                &ctx.cache,
+                &type_cache_key,
+                &CachedScreenFields {
+                    fields: fields.clone(),
+                    recorded_at_ms: now_ms,
+                },
+            );
+            fields
+        }
+        Ok(_) => {
+            scope.put(
+                &ctx.cache,
+                &empty_cache_key,
+                &CachedScreenFields {
+                    fields: Vec::new(),
+                    recorded_at_ms: now_ms,
+                },
+            );
+            Vec::new()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
 pub async fn load_issue(ctx: &AppContext, jira: &JiraClient, key: &str) -> Result<IssueDetail> {
-    let (issue, me) = tokio::join!(jira.issue(key), ctx.jira_username());
-    let mut issue = issue?;
+    let (raw, me) = tokio::join!(jira.issue_raw_without_editmeta(key), ctx.jira_username());
+    let raw = raw?;
+    let screen = resolve_screen_fields(ctx, jira, key, &raw).await;
+    let mut issue = IssueDetail::from_raw_with_screen(raw, &screen)?;
     let me = me.unwrap_or_default();
     issue.comments.iter_mut().for_each(|c| c.mark_mine(&me));
     Ok(issue)
@@ -1408,6 +1501,163 @@ mod tests {
         assert_eq!(second.total, 2);
         assert_eq!(second.jql, first.jql);
         assert_eq!(field_hits.load(Ordering::Relaxed), 1);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn load_issue_caches_screen_fields_without_expanding_editmeta_on_detail() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let editmeta_hits = Arc::new(AtomicUsize::new(0));
+        let editmeta_hits_srv = editmeta_hits.clone();
+        let detail_expanded_editmeta = Arc::new(AtomicUsize::new(0));
+        let detail_expanded_editmeta_srv = detail_expanded_editmeta.clone();
+
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("GET /rest/api/2/myself") {
+                    serde_json::to_string(&json!({ "name": "alice", "displayName": "Alice" }))
+                        .unwrap()
+                } else if first_line.starts_with("GET /rest/api/2/issue/PRJ-1/editmeta") {
+                    editmeta_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    // 已关闭工单返回空 editmeta，不应污染可编辑工单的界面字段缓存
+                    serde_json::to_string(&json!({ "fields": {} })).unwrap()
+                } else if first_line.starts_with("GET /rest/api/2/issue/PRJ-2/editmeta")
+                    || first_line.starts_with("GET /rest/api/2/issue/PRJ-3/editmeta")
+                {
+                    editmeta_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    serde_json::to_string(&json!({
+                        "fields": {
+                            "summary": { "name": "概要" },
+                            "customfield_10010": { "name": "模块负责人" }
+                        }
+                    }))
+                    .unwrap()
+                } else if first_line.starts_with("GET /rest/api/2/issue/PRJ-") {
+                    if first_line.contains("editmeta") {
+                        detail_expanded_editmeta_srv.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let is_closed = first_line.contains("/PRJ-1?");
+                    let key = if is_closed {
+                        "PRJ-1"
+                    } else if first_line.contains("/PRJ-2?") {
+                        "PRJ-2"
+                    } else {
+                        "PRJ-3"
+                    };
+                    serde_json::to_string(&json!({
+                        "id": "100",
+                        "key": key,
+                        "fields": {
+                            "summary": "测试详情缓存",
+                            "status": {
+                                "name": if is_closed { "已关闭" } else { "处理中" },
+                                "statusCategory": { "key": if is_closed { "done" } else { "indeterminate" } }
+                            },
+                            "issuetype": { "id": "10101", "name": "缺陷" },
+                            "project": { "key": "PRJ", "name": "测试项目" },
+                            "created": "2026-12-01T10:00:00.000+0800",
+                            "updated": "2026-12-02T10:00:00.000+0800",
+                            "customfield_10010": "张三",
+                            "customfield_10099": "界面外默认字段"
+                        },
+                        "names": {
+                            "customfield_10010": "模块负责人",
+                            "customfield_10099": "隐藏默认值"
+                        },
+                        "schema": {},
+                        "renderedFields": {}
+                    }))
+                    .unwrap()
+                } else {
+                    "{}".into()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let mut cfg = ctx.config();
+        cfg.jira.base_url = base;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat").unwrap();
+        let jira = ctx.jira().unwrap();
+
+        // 1. 已关闭工单返回空 editmeta：不污染该问题类型缓存，且同状态再次访问命中短期空缓存
+        let closed1 = load_issue(&ctx, &jira, "PRJ-1").await.unwrap();
+        assert_eq!(editmeta_hits.load(Ordering::Relaxed), 1);
+        assert!(closed1.fields.iter().all(|f| !f.hidden));
+        let _closed2 = load_issue(&ctx, &jira, "PRJ-1").await.unwrap();
+        assert_eq!(editmeta_hits.load(Ordering::Relaxed), 1);
+
+        // 2. 同一（项目 + 问题类型）的可编辑工单获取并缓存真实界面字段列表
+        let open2 = load_issue(&ctx, &jira, "PRJ-2").await.unwrap();
+        assert_eq!(editmeta_hits.load(Ordering::Relaxed), 2);
+        assert!(
+            !open2
+                .fields
+                .iter()
+                .find(|f| f.id == "customfield_10010")
+                .unwrap()
+                .hidden
+        );
+        assert!(
+            open2
+                .fields
+                .iter()
+                .find(|f| f.id == "customfield_10099")
+                .unwrap()
+                .hidden
+        );
+
+        // 3. 后续同类型工单（以及已关闭工单）直接复用界面字段缓存，不再请求 /editmeta
+        let open3 = load_issue(&ctx, &jira, "PRJ-3").await.unwrap();
+        let closed_after = load_issue(&ctx, &jira, "PRJ-1").await.unwrap();
+        assert_eq!(editmeta_hits.load(Ordering::Relaxed), 2);
+        assert_eq!(detail_expanded_editmeta.load(Ordering::Relaxed), 0);
+        assert!(
+            open3
+                .fields
+                .iter()
+                .find(|f| f.id == "customfield_10099")
+                .unwrap()
+                .hidden
+        );
+        assert!(
+            closed_after
+                .fields
+                .iter()
+                .find(|f| f.id == "customfield_10099")
+                .unwrap()
+                .hidden
+        );
 
         srv.abort();
     }

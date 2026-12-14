@@ -538,7 +538,20 @@ impl Attachment {
 }
 
 impl IssueDetail {
-    pub(crate) fn from_raw(raw: Value) -> Result<Self> {
+    pub fn from_raw(raw: Value) -> Result<Self> {
+        let screen = parse_screen_fields(&raw["editmeta"]);
+        Self::from_raw_with_screen(raw, &screen)
+    }
+
+    pub fn from_raw_with_screen(raw: Value, screen: &[String]) -> Result<Self> {
+        let fallback_screen;
+        let screen = if screen.is_empty() && raw.get("editmeta").is_some() {
+            fallback_screen = parse_screen_fields(&raw["editmeta"]);
+            fallback_screen.as_slice()
+        } else {
+            screen
+        };
+
         let key = raw["key"].as_str().unwrap_or_default().to_string();
         let fields = &raw["fields"];
         let rendered = &raw["renderedFields"];
@@ -572,12 +585,7 @@ impl IssueDetail {
             })
             .collect();
 
-        let is_epic = is_epic_issue(
-            fields,
-            &raw["schema"],
-            &raw["editmeta"],
-            &summary.issue_type.name,
-        );
+        let is_epic = is_epic_issue(fields, &raw["schema"], screen, &summary.issue_type.name);
 
         Ok(IssueDetail {
             id: value_text(&raw["id"]),
@@ -587,13 +595,7 @@ impl IssueDetail {
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_string),
-            fields: display_fields(
-                fields,
-                rendered,
-                &raw["names"],
-                &raw["schema"],
-                &screen_fields(&raw["editmeta"]),
-            ),
+            fields: display_fields(fields, rendered, &raw["names"], &raw["schema"], screen),
             time_tracking: TimeTracking::from_raw(&fields["timetracking"]),
             parent: fields
                 .get("parent")
@@ -616,7 +618,7 @@ impl IssueDetail {
 /// 1. 优先识别标准层次级别（`hierarchyLevel == 1`）或常见类型名（Epic / 史诗）；
 /// 2. 再检查 GreenHopper 的 `gh-epic-label`（Epic 名称）字段是否有值或位于当前问题的编辑界面上，
 ///    从而兼容将 Epic 重命名为「项目」「专题」等自定义名称的 Jira 实例。
-fn is_epic_issue(fields: &Value, schema: &Value, editmeta: &Value, issue_type_name: &str) -> bool {
+fn is_epic_issue(fields: &Value, schema: &Value, screen: &[String], issue_type_name: &str) -> bool {
     if fields["issuetype"]["hierarchyLevel"].as_i64() == Some(1) {
         return true;
     }
@@ -631,7 +633,7 @@ fn is_epic_issue(fields: &Value, schema: &Value, editmeta: &Value, issue_type_na
                 .is_some_and(|c| c.ends_with("gh-epic-label"))
             {
                 let has_value = !value_text(&fields[id.as_str()]).is_empty();
-                let on_screen = editmeta["fields"].get(id.as_str()).is_some();
+                let on_screen = screen.iter().any(|s| s == id);
                 if has_value || on_screen {
                     return true;
                 }
@@ -642,7 +644,7 @@ fn is_epic_issue(fields: &Value, schema: &Value, editmeta: &Value, issue_type_na
 }
 
 /// 问题界面上的字段 id，按界面顺序；没有编辑权限时 Jira 不返回，结果为空。
-fn screen_fields(editmeta: &Value) -> Vec<String> {
+pub fn parse_screen_fields(editmeta: &Value) -> Vec<String> {
     editmeta["fields"]
         .as_object()
         .map(|m| m.keys().cloned().collect())

@@ -72,20 +72,22 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
   const countWiki = useCallback((n: number) => setRelated((r) => (r.wiki === n ? r : { ...r, wiki: n })), []);
   const countWorkspace = useCallback((n: number) => setRelated((r) => (r.workspace === n ? r : { ...r, workspace: n })), []);
 
+  const loadedIssueKey = issue?.key === issueKey ? issue.key : null;
   useEffect(() => {
-    api.jiraMe().then(setMe, () => setMe(null));
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
     setWatchers(null);
     setVotes(null);
-    api.jiraWatchers(issueKey).then((w) => alive && setWatchers(w), () => {});
-    api.jiraVotes(issueKey).then((v) => alive && setVotes(v), () => {});
+  }, [issueKey]);
+
+  useEffect(() => {
+    if (!loadedIssueKey) return;
+    let alive = true;
+    api.jiraMe().then((name) => alive && setMe(name), () => alive && setMe(null));
+    api.jiraWatchers(loadedIssueKey).then((w) => alive && setWatchers(w), () => {});
+    api.jiraVotes(loadedIssueKey).then((v) => alive && setVotes(v), () => {});
     return () => {
       alive = false;
     };
-  }, [issueKey]);
+  }, [loadedIssueKey]);
 
   const toggleWatch = async () => {
     if (!watchers || watchBusy) return;
@@ -124,12 +126,11 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
     const request = ++detailRequest.current;
     setError(null);
     try {
-      // 流转按钮独立加载，详情返回即可阅读。
-      const pending = api.jiraIssue(issueKey);
-      refreshTransitions();
-      const detail = await pending;
+      // 优先拉取主详情（冷连接时只建一条 HTTP/2 连接），返回即可阅读，再复用热连接并发加载流转按钮。
+      const detail = await api.jiraIssue(issueKey);
       if (request !== detailRequest.current) return;
       setIssue(detail);
+      refreshTransitions();
       // 记录查看；上次查看之后有更新时找出具体变化
       const previous = await markViewed(detail).catch(() => null);
       if (request !== detailRequest.current) return;

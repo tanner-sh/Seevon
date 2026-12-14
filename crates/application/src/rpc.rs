@@ -1069,7 +1069,12 @@ async fn dispatch_inner(
             let key = req_str(&params, "key")?;
             let summary = match opt_str(&params, "summary").filter(|s| !s.trim().is_empty()) {
                 Some(s) => s,
-                None => ctx.jira()?.issue(&key).await?.summary.summary,
+                None => ctx
+                    .jira()?
+                    .lookup_issue(&key, &[])
+                    .await?
+                    .map(|i| i.summary)
+                    .ok_or_else(|| Error::Other(format!("未找到 Jira 问题：{key}")))?,
             };
             let resolved_only = opt_bool(&params, "resolvedOnly", true);
             out(jira_ops::jira_similar_issues(ctx, &key, &summary, resolved_only).await?)
@@ -1782,7 +1787,8 @@ async fn dispatch_inner(
                 match params.get("texts").filter(|v| !v.is_null()) {
                     Some(v) => serde_json::from_value(v.clone())?,
                     None => {
-                        let issue = ctx.jira()?.issue(&key).await?;
+                        let jira = ctx.jira()?;
+                        let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
                         code_refs::texts_from_issue(&issue)
                     }
                 };

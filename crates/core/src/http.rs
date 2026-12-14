@@ -55,7 +55,11 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client> {
         .user_agent(concat!("Seevon/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
-        .pool_idle_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .redirect(same_origin_redirect_policy())
         .retry(retry_policy());
     if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
@@ -65,12 +69,15 @@ pub fn build_client(proxy: Option<&str>) -> Result<Client> {
 }
 
 /// 专用于附件上传与下载的长超时 HTTP 客户端（最长 1 小时），避免大文件触发常规 60 秒超时。
+/// 显式关闭自动 Gzip 解压，保持原始字节流长度、ETag 与 `Range` 断点续传偏移完全一致。
 pub fn build_transfer_client(proxy: Option<&str>) -> Result<Client> {
     let mut builder = Client::builder()
         .user_agent(concat!("Seevon/", env!("CARGO_PKG_VERSION")))
+        .no_gzip()
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(3600))
-        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .tcp_keepalive(Duration::from_secs(30))
         .redirect(same_origin_redirect_policy());
     if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
         builder = builder.proxy(parse_proxy(proxy)?);
