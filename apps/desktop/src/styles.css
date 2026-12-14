@@ -745,10 +745,16 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   pointer-events: none;
 }
 .split-divider::before { inset-block: 0; width: 1px; background: var(--border); }
-.split-divider::after { top: calc(50% - 16px); width: 3px; height: 32px; border-radius: 2px; background: var(--border-strong); }
-.split-divider:hover::before, .split-divider:focus-visible::before, .split-resizing > .split-divider::before { background: var(--accent-ring); }
-.split-divider:hover::after, .split-divider:focus-visible::after, .split-resizing > .split-divider::after { background: var(--accent); }
-.split-divider:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.split-divider::after { top: calc(50% - 12px); width: 3px; height: 24px; border-radius: 2px; }
+.split-divider:hover::after { background: var(--border-strong); }
+.split-divider:focus-visible { outline: none; }
+.split-divider:focus-visible::after, .split-resizing > .split-divider::after {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+@media (forced-colors: active) {
+  .split-divider:focus-visible::after { outline: 2px solid Highlight; }
+}
 .split-resizing { cursor: col-resize; user-select: none; }
 .list-toolbar { padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 8px; }
 .list-pane > .list-toolbar:first-child { background: var(--toolbar); box-shadow: inset 0 -1px var(--hairline); margin-bottom: 4px; }

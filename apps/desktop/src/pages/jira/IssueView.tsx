@@ -3,7 +3,7 @@ import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, type Attachment, type HistoryEntry, type IssueDetail, type IssueHit, type SimilarIssues, type TimeTracking, type Transition, type UserRef, type Votes, type Watchers, type WikiPageHit } from "../../api";
+import { api, errorMessage, type Attachment, type HistoryEntry, type IssueDetail, type IssueHit, type IssueSummary, type SimilarIssues, type TimeTracking, type Transition, type UserRef, type Votes, type Watchers, type WikiPageHit } from "../../api";
 import { RichHtml } from "../../components/RichHtml";
 import { useDropTarget } from "../../components/FileDropLayer";
 import { BookOpen, BookText, CheckSquare, ChevronDown, ChevronRight, Copy, Eye, ExternalLink, FileText, History, MoreHorizontal, NotepadText, Paperclip, Pencil, Plus, RefreshCw, Sparkles, ThumbsUp, Trash2, Upload, UserPlus, Users, X, Zap } from "lucide-react";
@@ -37,7 +37,7 @@ import { TransitionDialog } from "./TransitionDialog";
 
 const COLLAPSED_FIELD_COUNT = 10;
 
-export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged?: (issue: IssueDetail) => void }) {
+export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; preview?: IssueSummary; onChanged?: (issue: IssueDetail) => void }) {
   const baseUrl = useSettings().baseUrl("jira");
   const [issue, setIssue] = useState<IssueDetail | null>(null);
   const windowTarget = { kind: "jira", key: issueKey } as const;
@@ -111,14 +111,28 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
     }
   };
 
+  const detailRequest = useRef(0);
+  const transitionRequest = useRef(0);
+  const refreshTransitions = useCallback(() => {
+    const request = ++transitionRequest.current;
+    void api.jiraTransitions(issueKey).catch(() => []).then((available) => {
+      if (request === transitionRequest.current) setTransitions(available);
+    });
+  }, [issueKey]);
+
   const load = useCallback(async () => {
+    const request = ++detailRequest.current;
     setError(null);
     try {
-      const [detail, available] = await Promise.all([api.jiraIssue(issueKey), api.jiraTransitions(issueKey).catch(() => [])]);
+      // 流转按钮独立加载，详情返回即可阅读。
+      const pending = api.jiraIssue(issueKey);
+      refreshTransitions();
+      const detail = await pending;
+      if (request !== detailRequest.current) return;
       setIssue(detail);
-      setTransitions(available);
       // 记录查看；上次查看之后有更新时找出具体变化
       const previous = await markViewed(detail).catch(() => null);
+      if (request !== detailRequest.current) return;
       const since = lastSeen(previous, detail);
       if (since && parseTime(detail.updated).getTime() > since) {
         setChanges({ since, history: null });
@@ -128,19 +142,24 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
         );
       }
     } catch (e) {
-      setError(errorMessage(e));
+      if (request === detailRequest.current) setError(errorMessage(e));
     }
-  }, [issueKey]);
+  }, [issueKey, refreshTransitions]);
 
   useEffect(() => {
     void load();
+    return () => {
+      ++detailRequest.current;
+      ++transitionRequest.current;
+    };
   }, [load]);
 
   useJiraIssueChange((detail, remote) => {
     if (!remote || detail.key !== issueKey) return;
+    ++detailRequest.current;
     setIssue(detail);
     setError(null);
-    if (issue?.status.name !== detail.status.name) api.jiraTransitions(issueKey).then(setTransitions, () => setTransitions([]));
+    if (issue?.status.name !== detail.status.name) refreshTransitions();
   });
 
   const applyUpdate = (detail: IssueDetail) => {
@@ -148,7 +167,7 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
     onChanged?.(detail);
     // 自己的修改不算新变化
     void markViewed(detail).catch(() => {});
-    api.jiraTransitions(issueKey).then(setTransitions, () => setTransitions([]));
+    refreshTransitions();
   };
 
   const attachmentRequest = useRef(0);
@@ -166,8 +185,18 @@ export function IssueView({ issueKey, onChanged }: { issueKey: string; onChanged
   if (error) return <div className="detail-body"><ErrorBox message={error} onRetry={load} /></div>;
   if (!issue)
     return (
-      <div className="detail-body">
-        <Skeleton lines={2} height={22} />
+      <div className="detail-body" aria-busy="true">
+        {preview ? (
+          <header className="issue-header">
+            <div className="issue-header-top">
+              <span>{preview.key}</span>
+              <span>·</span>
+              <span className="ellipsis">{preview.project.name}</span>
+            </div>
+            <h1>{preview.summary}</h1>
+            <div className="issue-status-line"><StatusPill status={preview.status} /></div>
+          </header>
+        ) : <Skeleton lines={2} height={22} />}
         <Skeleton lines={6} />
       </div>
     );

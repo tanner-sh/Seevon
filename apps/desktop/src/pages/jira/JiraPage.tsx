@@ -597,7 +597,7 @@ export function JiraPage() {
         )}
       </>}>
       <section className="detail-pane">
-        {selected ? <IssueView key={`${selected}:${detailVersion}`} issueKey={selected} onChanged={onIssueChanged} /> : <div className="empty-center">选择左侧的问题查看详情</div>}
+        {selected ? <IssueView key={`${selected}:${detailVersion}`} issueKey={selected} preview={issues?.find((item) => item.key === selected)} onChanged={onIssueChanged} /> : <div className="empty-center">选择左侧的问题查看详情</div>}
       </section>
       {contextMenu.menu}
       {toolbarMenu.menu}
