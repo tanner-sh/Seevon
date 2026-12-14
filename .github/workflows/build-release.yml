@@ -209,7 +209,8 @@ jobs:
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
+    # Intel runner 串行构建 Stable 和 Beta，冷构建可能超过 65 分钟。
+    timeout-minutes: ${{ matrix.timeout || 65 }}
     strategy:
       fail-fast: false
       matrix:
@@ -220,6 +221,7 @@ jobs:
             bundles: dmg
           - name: macOS Intel
             runner: macos-15-intel
+            timeout: 120
             target: x86_64-apple-darwin
             bundles: dmg
           - name: Windows x64
