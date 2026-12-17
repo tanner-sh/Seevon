@@ -19,12 +19,9 @@ import {
   api,
   errorMessage,
   type AgentProfile,
-  type AuthKind,
   type DiscoveredProvider,
   type InteractionMode,
   type PermissionMode,
-  type PolicyDecision,
-  type ProviderCompliancePolicy,
   type ProviderProbeResult,
   type ProviderType,
 } from "../../api";
@@ -37,37 +34,10 @@ import {
   ROLE_LABELS,
 } from "./taskPresentation";
 
-const DECISION_LABELS: Record<PolicyDecision, string> = {
-  allow: "允许",
-  conditional: "条件允许",
-  deny: "默认禁用",
-};
-
-const DECISION_TONES: Record<PolicyDecision, string> = {
-  allow: "ok",
-  conditional: "warn",
-  deny: "error",
-};
-
-const AUTH_KIND_LABELS: Record<AuthKind, string> = {
-  official_api_key: "官方 API Key",
-  enterprise_credentials: "企业授权凭据",
-  consumer_oauth: "个人订阅登录",
-  unknown: "未知认证方式",
-};
-
-const REVIEW_STATUS_LABELS: Record<string, string> = {
-  verified_for_official_acp: "已核验 · 官方 ACP 协议允许",
-  verified_official_api_conditional: "已核验 · 官方接口条件允许",
-  pending_provider_verification: "待核验底层 Provider 条款",
-  pending_vendor_verification: "待厂商条款核验",
-};
-
 const PROFILE_ROLES = ["developer", "planner", "qa", "reviewer"] as const;
 
-/** Agents 自动探测、隔离 BYOK 密钥与 Provider 四道合规门禁管理页（PRD §7 / §8 / D-04 / D-09 / SEC-01）。 */
+/** Agents 自动探测与隔离 BYOK 密钥管理页（PRD §7）。 */
 export function AgentsPage() {
-  const [policies, setPolicies] = useState<ProviderCompliancePolicy[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredProvider[]>([]);
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -91,12 +61,10 @@ export function AgentsPage() {
 
   const load = useCallback(async () => {
     try {
-      const [pol, prof, disc] = await Promise.all([
-        api.providerPolicies(),
+      const [prof, disc] = await Promise.all([
         api.agentProfiles(),
         api.agentProvidersDiscover(),
       ]);
-      setPolicies(pol);
       setProfiles(prof);
       setDiscovered(disc);
       setError(null);
@@ -226,7 +194,7 @@ export function AgentsPage() {
     try {
       const result = await api.agentProfileProbe(profileId);
       setProbeResults((prev) => ({ ...prev, [profileId]: result }));
-      toast(result.readyForExecution ? "连接与合规探测通过" : "探测发现限制或异常，请查看详情");
+      toast(result.readyForExecution ? "探测通过，可执行就绪" : "探测发现异常，请查看详情");
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -256,7 +224,7 @@ export function AgentsPage() {
           </button>
         </div>
         <p className="card-note">
-          自动检查 PATH 与常用安装目录中的官方 CLI 版本、会话能力矩阵与当前认证合规结论。Antigravity 默认通过官方 <code>agy acp --stdio</code> 协议接入。
+          自动检查 PATH 与常用安装目录中的本机 CLI 版本与协议能力矩阵。Antigravity 默认通过官方 <code>agy acp --stdio</code> 协议接入。
         </p>
 
         <div className="policy-grid">
@@ -272,13 +240,7 @@ export function AgentsPage() {
               {d.executablePath && (
                 <code className="path-code" title={d.executablePath}>{d.executablePath}</code>
               )}
-              <div className="policy-scope-head" style={{ marginTop: 4 }}>
-                <span className="small">{AUTH_KIND_LABELS[d.authKind] ?? d.authKind}</span>
-                <span className={`tone-chip ${DECISION_TONES[d.compliance.decision]}`}>
-                  {DECISION_LABELS[d.compliance.decision]}
-                </span>
-              </div>
-              <div className="muted small">{d.authDetail || d.compliance.reason}</div>
+              {!d.installed && <div className="muted small">本机未检测到已安装的可执行文件</div>}
 
               <div className="composer-chips" style={{ marginTop: 4 }}>
                 <span className="pill small">{d.capabilities.protocol}</span>
@@ -485,12 +447,12 @@ export function AgentsPage() {
                     <div className={`probe-banner ${probe.readyForExecution ? "ok" : "error"}`}>
                       {probe.readyForExecution ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
                       <span className="small grow">
-                        <strong>{probe.readyForExecution ? "可执行就绪" : "不可自动执行"}</strong>
+                        <strong>{probe.readyForExecution ? "可执行就绪" : "暂不可执行"}</strong>
                         {" · "}
                         协议 <code>{probe.capabilities.protocol}</code>
                         {probe.version ? ` · ${probe.version}` : ""}
                         {" · "}
-                        {probe.message || probe.compliance.reason}
+                        {probe.message}
                       </span>
                     </div>
                   )}
@@ -499,43 +461,6 @@ export function AgentsPage() {
             })}
           </ul>
         )}
-      </div>
-
-      {/* 四道 Provider 合规策略矩阵 */}
-      <div className="card">
-        <div className="card-title">
-          <h2>
-            <ShieldCheck size={16} />
-            Provider 四道合规门禁策略
-          </h2>
-        </div>
-        <p className="card-note">
-          在绑定 Profile、启动会话、恢复/切换会话及多节点并发调度四个阶段执行强制合规校验：认证方式未知、策略过期或个人订阅未获官方自动化授权时一律拦截（SEC-01）。
-        </p>
-        <div className="policy-grid">
-          {policies.map((p) => (
-            <div key={p.provider} className="policy-card">
-              <div className="policy-card-head">
-                <b>{PROVIDER_LABELS[p.provider]}</b>
-                <span className="pill small">策略 v{p.policyVersion}</span>
-              </div>
-              <div className="muted small">{REVIEW_STATUS_LABELS[p.reviewStatus] ?? p.reviewStatus}</div>
-              <ul className="policy-scopes">
-                {p.scopes.map((s) => (
-                  <li key={s.authKind}>
-                    <span className="policy-scope-head">
-                      <span className="ellipsis">{AUTH_KIND_LABELS[s.authKind] ?? s.authKind}</span>
-                      <span className={`tone-chip ${DECISION_TONES[s.automatedOrchestration]}`}>
-                        {DECISION_LABELS[s.automatedOrchestration]}
-                      </span>
-                    </span>
-                    <span className="muted small">{s.reason}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-        </div>
       </div>
     </section>
   );

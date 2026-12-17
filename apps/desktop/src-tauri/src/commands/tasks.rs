@@ -7,8 +7,8 @@ use seevon_application::intelligence::LandDeliverablesInput;
 use seevon_application::rpc;
 use seevon_core::{IntelligenceConfig, Result};
 use seevon_domain::{
-    InteractionMode, LineAnnotation, PermissionMode, ProviderCompliancePolicy, TaskStatus,
-    WorkflowTemplate, builtin_workflow_templates, default_provider_policies,
+    InteractionMode, LineAnnotation, PermissionMode, TaskStatus, WorkflowTemplate,
+    builtin_workflow_templates,
 };
 use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
 use serde_json::{Value, json};
@@ -387,11 +387,6 @@ pub async fn task_open_terminal(state: State<'_, AppState>, id: String) -> Resul
 #[tauri::command]
 pub fn workflow_templates() -> Vec<WorkflowTemplate> {
     builtin_workflow_templates()
-}
-
-#[tauri::command]
-pub fn provider_policies() -> Vec<ProviderCompliancePolicy> {
-    default_provider_policies()
 }
 
 #[tauri::command]

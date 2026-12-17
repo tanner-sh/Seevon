@@ -18,7 +18,6 @@ use seevon_core::{Error, McpAccessConfig, Result, Service, WebhookSettingsConfig
 #[cfg(feature = "intelligence")]
 use seevon_domain::{
     InteractionMode, LineAnnotation, PermissionMode, TaskStatus, builtin_workflow_templates,
-    default_provider_policies,
 };
 #[cfg(feature = "intelligence")]
 use seevon_execution::DiffScopeKind;
@@ -2124,11 +2123,6 @@ async fn dispatch_inner(
             out(builtin_workflow_templates())
         }
         #[cfg(feature = "intelligence")]
-        "provider_policies" => {
-            guard(RiskLevel::ReadOnly, "policies", "")?;
-            out(default_provider_policies())
-        }
-        #[cfg(feature = "intelligence")]
         "agent_providers_discover" => {
             guard(RiskLevel::ReadOnly, "profiles", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
@@ -2896,8 +2890,6 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     #[cfg(feature = "intelligence")]
     "workflow_templates",
     #[cfg(feature = "intelligence")]
-    "provider_policies",
-    #[cfg(feature = "intelligence")]
     "agent_providers_discover",
     #[cfg(feature = "intelligence")]
     "agent_profiles",
@@ -3261,7 +3253,6 @@ mod tests {
                 "task_apply_patch",
                 "task_open_terminal",
                 "workflow_templates",
-                "provider_policies",
                 "agent_providers_discover",
                 "agent_profiles",
                 "agent_profile_probe",

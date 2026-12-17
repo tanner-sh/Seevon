@@ -176,28 +176,6 @@ export interface WorkflowTemplate {
 }
 
 export type ProviderType = "codex_cli" | "claude_code" | "acp_generic" | "open_code" | "gemini_cli" | "antigravity" | "deepseek_harness" | "custom";
-export type AuthKind = "official_api_key" | "enterprise_credentials" | "consumer_oauth" | "unknown";
-export type PolicyDecision = "allow" | "conditional" | "deny";
-
-export interface ComplianceScope {
-  authKind: AuthKind;
-  automatedOrchestration: PolicyDecision;
-  reason: string;
-}
-
-export interface ProviderCompliancePolicy {
-  provider: ProviderType;
-  policyVersion: number;
-  termsUrl: string;
-  reviewStatus: string;
-  reviewedOn?: string;
-  expiresAt: number | null;
-  scopes: ComplianceScope[];
-  allowTokenExtraction: boolean;
-  allowAccountRotation: boolean;
-  allowSharedCredentials: boolean;
-  failOnUnknownAuth: boolean;
-}
 
 export interface AgentProfile {
   id: string;
@@ -583,26 +561,13 @@ export interface AgentCapabilities {
   usageTelemetry: boolean;
 }
 
-export interface ComplianceCheckReport {
-  provider: ProviderType;
-  checkpoint: string;
-  authKind: AuthKind;
-  decision: PolicyDecision;
-  allowed: boolean;
-  reason: string;
-  termsUrl: string;
-}
-
 export interface DiscoveredProvider {
   providerType: ProviderType;
   displayName: string;
   installed: boolean;
   executablePath: string | null;
   version: string | null;
-  authKind: AuthKind;
-  authDetail: string;
   capabilities: AgentCapabilities;
-  compliance: ComplianceCheckReport;
 }
 
 export interface ProviderProbeResult {
@@ -610,10 +575,7 @@ export interface ProviderProbeResult {
   providerType: ProviderType;
   executablePath: string | null;
   version: string | null;
-  authKind: AuthKind;
-  authDetail: string;
   capabilities: AgentCapabilities;
-  compliance: ComplianceCheckReport;
   readyForExecution: boolean;
   message: string;
 }

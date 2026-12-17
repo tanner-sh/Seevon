@@ -1,7 +1,7 @@
 //! 单内核渐进式双轨编排器（`FastThread` 极速会话线程 + `GovernedWorkflow` 受治理并行 DAG，PRD §06 / §09 / D-12 / D-13）：
 //! - 所有状态演进统一经由 `Workspace::execute_task_command`（`Decider -> task_events(seq) -> Synchronous Projector`）落盘，并实时广播至 `AppContext::publish_task_events`；
 //! - 原生支持中途实时 `Steer`（不支持时按 `AG-03` 自动无损降级为持久化 `QueueFollowup`）、`Interrupt`、任意轮次隐藏引用 `Revert`、在线 `Build/Plan` 切换、跨 Provider 热切换、行内 `NEEDS_INPUT` 问答与权限审批回调；
-//! - 强制执行四点合规检查与非 Agent `IndependentValidator` 独立验收（`VAL-01`）。
+//! - 支持非 Agent `IndependentValidator` 独立验收（`VAL-01`）。
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,17 +12,16 @@ use seevon_agent_gateway::{
     AgentCapabilities, AgentSession, DiscoveredProvider, GatewayError, PermissionDecision,
     ProviderProbeResult, SessionEvent, SessionOpenRequest, SessionResumeRequest, SteerInput,
     TurnRequest, UserInputResponse, create_adapter_for_profile, discover_local_providers,
-    enforce_compliance_checkpoint, format_prompt_with_annotations, probe_agent_profile,
+    format_prompt_with_annotations, probe_agent_profile, resolve_profile_runtime,
 };
 use seevon_core::IntelligenceConfig;
 use seevon_core::{Error, Result};
 use seevon_domain::{
-    AgentProfile, Approval, ApprovalStatus, Artifact, CheckoutMode, ComplianceCheckpoint,
-    DeliverableKind, ExecutionTrack, InteractionMode, LineAnnotation, NodeAttempt, ObjectLink,
-    PermissionMode, Plan, PlanNode, ProposedPlan, QueuedFollowup, QueuedFollowupStatus, RoleKind,
-    Task, TaskAggregate, TaskCheckpoint, TaskCommand, TaskSpec, TaskStatus, ValidationResult,
-    WorkflowRun, builtin_workflow_templates, default_provider_policies,
-    synthesize_fast_thread_plan,
+    AgentProfile, Approval, ApprovalStatus, Artifact, CheckoutMode, DeliverableKind,
+    ExecutionTrack, InteractionMode, LineAnnotation, NodeAttempt, ObjectLink, PermissionMode, Plan,
+    PlanNode, ProposedPlan, QueuedFollowup, QueuedFollowupStatus, RoleKind, Task, TaskAggregate,
+    TaskCheckpoint, TaskCommand, TaskSpec, TaskStatus, ValidationResult, WorkflowRun,
+    builtin_workflow_templates, synthesize_fast_thread_plan,
 };
 use seevon_execution::{
     CheckpointStore, DiffScopeKind, IndependentValidator, IntegrationOutcome, PreparedWorkspace,
@@ -250,8 +249,7 @@ impl IntelligenceRuntime {
     }
 
     pub async fn discover_providers(&self) -> Result<Vec<DiscoveredProvider>> {
-        let policies = default_provider_policies();
-        Ok(discover_local_providers(&policies).await)
+        Ok(discover_local_providers().await)
     }
 
     pub async fn list_profiles(&self) -> Result<Vec<AgentProfile>> {
@@ -296,9 +294,7 @@ impl IntelligenceRuntime {
             .run_ws(move |ws| ws.get_agent_profile(&pid))
             .await?
             .ok_or_else(|| Error::Other(format!("Agent Profile 不存在：{profile_id}")))?;
-        let has_key = ctx.has_agent_secret(&profile.id).unwrap_or(false);
-        let policies = default_provider_policies();
-        Ok(probe_agent_profile(&profile, &policies, has_key).await)
+        Ok(probe_agent_profile(&profile).await)
     }
 
     // ==================== 工作台聚合查询、三态 Diff、打开终端 ====================
@@ -808,7 +804,7 @@ impl IntelligenceRuntime {
     }
 
     /// 跨 Provider 会话热切换（PRD §7.1）：
-    /// 切换前强制在 `ComplianceCheckpoint::ProviderSwitch` 通过目标 Profile 合规门禁，并自动附带已完成轮次与当前 Diff 交接摘要。
+    /// 切换前校验目标 Profile 可执行程序可用，并自动附带已完成轮次与当前 Diff 交接摘要。
     pub async fn switch_profile(
         &self,
         task_id: &str,
@@ -821,16 +817,9 @@ impl IntelligenceRuntime {
             .run_ws(move |ws| ws.get_agent_profile(&pid_lookup))
             .await?
             .ok_or_else(|| Error::Other(format!("目标 Agent Profile 不存在：{profile_id}")))?;
-        let has_key = ctx.has_agent_secret(&target_profile.id).unwrap_or(false);
-        let policies = default_provider_policies();
-        enforce_compliance_checkpoint(
-            &target_profile,
-            ComplianceCheckpoint::ProviderSwitch,
-            &policies,
-            has_key,
-        )
-        .await
-        .map_err(|e| Error::PolicyDenied(e.to_string()))?;
+        resolve_profile_runtime(&target_profile)
+            .await
+            .map_err(|e| Error::Other(e.to_string()))?;
 
         // 生成跨 Provider 结构化交接摘要
         let tid_agg = task_id.to_string();
@@ -2183,16 +2172,9 @@ impl IntelligenceRuntime {
         ctl: &Arc<ActiveTaskControl>,
     ) -> Result<String> {
         let profile = resolve_profile_for_role(ctx, &task.spec, node.role.as_str()).await?;
-        let has_key = ctx.has_agent_secret(&profile.id).unwrap_or(false);
-        let policies = default_provider_policies();
-        let (adapter, capabilities, _) = create_adapter_for_profile(
-            &profile,
-            ComplianceCheckpoint::NodeSchedule,
-            &policies,
-            has_key,
-        )
-        .await
-        .map_err(|e| Error::PolicyDenied(e.to_string()))?;
+        let (adapter, capabilities) = create_adapter_for_profile(&profile)
+            .await
+            .map_err(|e| Error::Other(e.to_string()))?;
 
         let started_at = chrono::Utc::now().timestamp_millis();
         let history = load_aggregate(ctx, &task.id).await?;
@@ -2942,18 +2924,10 @@ async fn open_or_resume_agent_session(
     read_only_workspace: bool,
     allow_network: bool,
 ) -> Result<(Box<dyn AgentSession>, AgentCapabilities)> {
-    let has_key = ctx.has_agent_secret(&profile.id).unwrap_or(false);
     let api_key = ctx.agent_secret(&profile.id).ok().flatten();
-    let policies = default_provider_policies();
-
-    let checkpoint = if external_session_id.is_some() {
-        ComplianceCheckpoint::SessionResume
-    } else {
-        ComplianceCheckpoint::SessionOpen
-    };
-    let (adapter, caps, _) = create_adapter_for_profile(profile, checkpoint, &policies, has_key)
+    let (adapter, caps) = create_adapter_for_profile(profile)
         .await
-        .map_err(|e| Error::PolicyDenied(e.to_string()))?;
+        .map_err(|e| Error::Other(e.to_string()))?;
 
     let open_req = SessionOpenRequest {
         task_id: task_id.to_string(),

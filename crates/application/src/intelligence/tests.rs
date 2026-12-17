@@ -1995,7 +1995,7 @@ while True:
 #[tokio::test]
 #[ignore = "Real local Agent e2e smoke test (uses installed codex / agy, makes real model calls)"]
 async fn real_local_agent_e2e_smoke() {
-    let discovered = seevon_agent_gateway::discover_local_providers(&[]).await;
+    let discovered = seevon_agent_gateway::discover_local_providers().await;
     for p in discovered.iter().filter(|p| p.installed) {
         println!(
             "SEEVON_REAL discovered provider={:?} bin={:?} version={:?} protocol={}",

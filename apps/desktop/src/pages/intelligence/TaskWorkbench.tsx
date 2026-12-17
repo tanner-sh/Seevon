@@ -1365,7 +1365,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                       );
                     }}
                   >
-                    <option value="">默认合规 Agent</option>
+                    <option value="">默认可用 Agent</option>
                     {profiles.map((p) => (
                       <option key={p.id} value={p.id}>{p.name}</option>
                     ))}

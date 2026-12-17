@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use seevon_domain::{AuthKind, InteractionMode, PermissionMode, ProposedPlan, ProviderType};
+use seevon_domain::{InteractionMode, PermissionMode, ProposedPlan, ProviderType};
 use seevon_execution::{ProcessGroupSupervisor, SandboxPolicy};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -68,12 +68,7 @@ impl AgentAdapter for AcpAdapter {
             installed: self.binary_path.is_file(),
             executable_path: Some(self.binary_path.to_string_lossy().to_string()),
             version: None,
-            auth_kind: if self.provider_type == ProviderType::Antigravity {
-                AuthKind::ConsumerOauth
-            } else {
-                AuthKind::OfficialApiKey
-            },
-            auth_detail: "ACP JSON-RPC 2.0 over stdio".into(),
+            detail: "ACP JSON-RPC 2.0 over stdio".into(),
             healthy: self.binary_path.is_file(),
         })
     }

@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
 use seevon_domain::{
-    AuthKind, InteractionMode, PermissionMode, ProposedPlan, ProviderType, UserQuestion,
-    UserQuestionOption,
+    InteractionMode, PermissionMode, ProposedPlan, ProviderType, UserQuestion, UserQuestionOption,
 };
 use seevon_execution::{ProcessGroupSupervisor, SandboxPolicy};
 use serde_json::{Value, json};
@@ -50,8 +49,7 @@ impl AgentAdapter for ClaudeStreamJsonAdapter {
             installed: self.binary_path.is_file(),
             executable_path: Some(self.binary_path.to_string_lossy().to_string()),
             version: None,
-            auth_kind: AuthKind::OfficialApiKey,
-            auth_detail: "claude bidirectional stream-json".into(),
+            detail: "claude bidirectional stream-json".into(),
             healthy: self.binary_path.is_file(),
         })
     }

@@ -1946,7 +1946,7 @@ html.glass .capture { border: none; border-radius: 22px; background: transparent
 
 /* ============ 智能工作 ============ */
 
-/* 语义色小标签：用于合规结论、审批门禁等 */
+/* 语义色小标签：用于状态、审批门禁等 */
 .tone-chip { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11.5px; font-weight: 550; white-space: nowrap; }
 .tone-chip.ok { background: var(--ok-soft); color: var(--ok); }
 .tone-chip.warn { background: var(--warn-soft); color: var(--warn); }
@@ -1974,13 +1974,10 @@ html.glass .capture { border: none; border-radius: 22px; background: transparent
 .task-policy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .task-bullets { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
 
-/* Agents：合规策略与 Agent 登记 */
+/* Agents：自动探测与 Agent 登记 */
 .policy-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .policy-card { display: flex; flex-direction: column; gap: 6px; padding: var(--box-pad); border-radius: 12px; background: var(--box); }
 .policy-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.policy-scopes { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.policy-scopes li { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid var(--border); }
-.policy-scope-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 550; }
 .profile-form { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.75fr) minmax(0, 0.9fr) minmax(0, 1.2fr) auto; gap: 8px; align-items: center; }
 @media (max-width: 980px) { .profile-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .profile-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px; border-radius: var(--radius); }

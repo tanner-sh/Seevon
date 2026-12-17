@@ -657,12 +657,12 @@ pub fn catalog() -> Vec<ToolDef> {
             name: "task_query",
             toolset: "tasks",
             risk: RiskLevel::ReadOnly,
-            description: "查询 Seevon 智能空间自主任务列表、详情、工作台聚合视图、事件流、三态 Diff、本机可用 Provider、工作流模板、合规策略、审批记录与交付物清单。",
+            description: "查询 Seevon 智能空间自主任务列表、详情、工作台聚合视图、事件流、三态 Diff、本机可用 Provider、工作流模板、审批记录与交付物清单。",
             input_schema: json!({
                 "type": "object",
                 "required": ["mode"],
                 "properties": {
-                    "mode": { "type": "string", "enum": ["list", "get", "workbench", "events", "diff", "providers", "workflows", "policies", "profiles", "approvals", "artifacts"] },
+                    "mode": { "type": "string", "enum": ["list", "get", "workbench", "events", "diff", "providers", "workflows", "profiles", "approvals", "artifacts"] },
                     "task_id": { "type": "string" },
                     "after_seq": { "type": "integer", "minimum": 0 },
                     "limit": { "type": "integer", "minimum": 1 },
@@ -2208,7 +2208,6 @@ async fn exec_mcp_task_query(
                 .await
         }
         "workflows" => backend.call(caller, "workflow_templates", json!({})).await,
-        "policies" => backend.call(caller, "provider_policies", json!({})).await,
         "profiles" => backend.call(caller, "agent_profiles", json!({})).await,
         "approvals" => {
             backend

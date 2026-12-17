@@ -355,7 +355,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           <label className="composer-profile-select" title="选择执行 Agent Profile">
             <Bot size={12} className="muted" />
             <select value={profileId} aria-label="选择 Agent" onChange={(e) => setProfileId(e.target.value)}>
-              <option value="">自动选择合规 Agent</option>
+              <option value="">自动选择可用 Agent</option>
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}

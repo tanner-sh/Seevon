@@ -413,7 +413,7 @@ export function DelegateTaskDialog({
           <label className="form-field">
             <span>执行 Agent <small className="muted">可选</small></span>
             <select value={defaultProfileId} onChange={(e) => setDefaultProfileId(e.target.value)}>
-              <option value="">自动选择本机已授权合规 Agent</option>
+              <option value="">自动选择本机可用 Agent</option>
               {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}（{p.providerType}）

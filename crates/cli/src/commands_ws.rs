@@ -370,9 +370,7 @@ pub enum TaskCmd {
     Rm { id: String },
     /// 查看内置工作流模板
     Workflows,
-    /// 查看 Provider 合规策略
-    Policies,
-    /// 自动探测本机已安装的 Agent CLI 与合规状态
+    /// 自动探测本机已安装的 Agent CLI 与协议能力
     Providers,
     /// 查看已配置的 Agent Profiles
     Profiles,
@@ -396,7 +394,7 @@ pub enum TaskCmd {
     },
     /// 删除指定 Agent Profile 及其隔离密钥
     ProfileRm { id: String },
-    /// 对指定 Agent Profile 执行连接与合规健康探测
+    /// 对指定 Agent Profile 执行连接与健康探测
     Probe { id: String },
     /// 查看任务审批记录
     Approvals { task_id: Option<String> },
@@ -1481,7 +1479,6 @@ pub async fn run_task(
             }
         }
         TaskCmd::Workflows => print_json(&b.call(c, "workflow_templates", json!({})).await?),
-        TaskCmd::Policies => print_json(&b.call(c, "provider_policies", json!({})).await?),
         TaskCmd::Providers => print_json(&b.call(c, "agent_providers_discover", json!({})).await?),
         TaskCmd::Profiles => print_json(&b.call(c, "agent_profiles", json!({})).await?),
         TaskCmd::ProfileSave {

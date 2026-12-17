@@ -724,7 +724,6 @@ for raw in sys.stdin:
 
     let probe = run_cli(&["--json", "task", "probe", &profile_id]);
     assert_eq!(probe["readyForExecution"], true);
-    assert_eq!(probe["compliance"]["allowed"], true);
 
     // 4. 创建来源待办并委托给后台守护进程在 IsolatedWorktree 中执行
     let todo = run_cli(&["--json", "todo", "add", "实现 feature.txt 并自动交付"]);

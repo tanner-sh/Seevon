@@ -327,7 +327,6 @@ pub fn run() {
         tasks::task_apply_patch,
         tasks::task_open_terminal,
         tasks::workflow_templates,
-        tasks::provider_policies,
         tasks::agent_providers_discover,
         tasks::agent_profiles,
         tasks::agent_profile_probe,

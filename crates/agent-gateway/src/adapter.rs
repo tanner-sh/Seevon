@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use seevon_core::AppPaths;
 use seevon_domain::{
-    AuthKind, ComplianceCheckReport, InteractionMode, LineAnnotation, PermissionMode, ProposedPlan,
-    ProviderType, UserQuestion,
+    InteractionMode, LineAnnotation, PermissionMode, ProposedPlan, ProviderType, UserQuestion,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,8 +20,8 @@ pub type EventStream = mpsc::Receiver<SessionEvent>;
 pub enum GatewayError {
     #[error("当前适配器不支持能力 `{0}`")]
     Unsupported(String),
-    #[error("合规门禁拦截（{}）：{}", .0.checkpoint.as_str(), .0.reason)]
-    ComplianceDenied(ComplianceCheckReport),
+    #[error("未找到 Agent 可执行程序：{0}")]
+    BinaryNotFound(String),
     #[error("Agent 协议通信错误：{0}")]
     Protocol(String),
     #[error("Agent 子进程退出或未就绪：{0}")]
@@ -61,12 +60,11 @@ pub struct ProviderStatus {
     pub installed: bool,
     pub executable_path: Option<String>,
     pub version: Option<String>,
-    pub auth_kind: AuthKind,
-    pub auth_detail: String,
+    pub detail: String,
     pub healthy: bool,
 }
 
-/// 本机自动发现与实时合规探测条目（PRD §7.3 / §14.3 / AG-01）。
+/// 本机自动发现条目（PRD §7.3 / §14.3 / AG-01）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredProvider {
@@ -75,13 +73,10 @@ pub struct DiscoveredProvider {
     pub installed: bool,
     pub executable_path: Option<String>,
     pub version: Option<String>,
-    pub auth_kind: AuthKind,
-    pub auth_detail: String,
     pub capabilities: AgentCapabilities,
-    pub compliance: ComplianceCheckReport,
 }
 
-/// 针对单个 `AgentProfile` 的无副作用连接与合规健康探测回执（`agent_profile_probe`）。
+/// 针对单个 `AgentProfile` 的无副作用连接与健康探测回执（`agent_profile_probe`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderProbeResult {
@@ -89,10 +84,7 @@ pub struct ProviderProbeResult {
     pub provider_type: ProviderType,
     pub executable_path: Option<String>,
     pub version: Option<String>,
-    pub auth_kind: AuthKind,
-    pub auth_detail: String,
     pub capabilities: AgentCapabilities,
-    pub compliance: ComplianceCheckReport,
     pub ready_for_execution: bool,
     pub message: String,
 }

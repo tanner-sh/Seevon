@@ -1,4 +1,4 @@
-//! Seevon Agent Gateway（BYOA / BYOK 有状态全双工适配器与四点合规门禁，PRD §07–§08）。
+//! Seevon Agent Gateway（BYOA / BYOK 有状态全双工适配器，PRD §07）。
 //! 零 Tauri 与本地 SQLite 框架耦合，绝不修改用户主目录下的全局 Agent 配置文件。
 
 pub mod acp;
@@ -10,10 +10,7 @@ pub mod redact;
 
 use std::path::PathBuf;
 
-use seevon_domain::{
-    AgentProfile, ComplianceCheckReport, ComplianceCheckpoint, ProviderCompliancePolicy,
-    ProviderType,
-};
+use seevon_domain::{AgentProfile, ProviderType};
 
 pub use acp::{AcpAdapter, resolve_jailed_workspace_path};
 pub use adapter::{
@@ -26,30 +23,22 @@ pub use claude::ClaudeStreamJsonAdapter;
 pub use codex::{CodexAppServerAdapter, CodexExecAdapter};
 pub use discovery::{
     augmented_search_dirs, capabilities_for, default_binary_names, discover_local_providers,
-    enforce_compliance_checkpoint, probe_agent_profile, resolve_binary,
+    probe_agent_profile, resolve_binary, resolve_profile_runtime,
 };
 pub use redact::{SecretRedactor, redact_common_token_patterns};
 
-/// 在通过四点合规检查后，按 `AgentProfile` 与本机二进制实际能力创建对应有状态协议适配器。
+/// 按 `AgentProfile` 与本机二进制实际能力创建对应有状态协议适配器。
 pub async fn create_adapter_for_profile(
     profile: &AgentProfile,
-    checkpoint: ComplianceCheckpoint,
-    policies: &[ProviderCompliancePolicy],
-    has_byok_key: bool,
-) -> GatewayResult<(
-    Box<dyn AgentAdapter>,
-    AgentCapabilities,
-    ComplianceCheckReport,
-)> {
-    let (bin_path, caps, report) =
-        enforce_compliance_checkpoint(profile, checkpoint, policies, has_byok_key).await?;
+) -> GatewayResult<(Box<dyn AgentAdapter>, AgentCapabilities)> {
+    let (bin_path, caps) = resolve_profile_runtime(profile).await?;
     let adapter = instantiate_adapter(
         profile.provider_type,
         bin_path,
         profile.custom_args.clone(),
         &caps,
     );
-    Ok((adapter, caps, report))
+    Ok((adapter, caps))
 }
 
 pub fn instantiate_adapter(
@@ -85,8 +74,7 @@ mod tests {
 
     use seevon_core::AppPaths;
     use seevon_domain::{
-        AgentProfile, ComplianceCheckpoint, InteractionMode, LineAnnotation, PermissionMode,
-        ProviderType, default_provider_policies,
+        AgentProfile, InteractionMode, LineAnnotation, PermissionMode, ProviderType,
     };
 
     use super::*;
@@ -563,26 +551,26 @@ while True:
     }
 
     #[tokio::test]
-    async fn sec01_allows_codex_consumer_oauth_via_official_cli_at_all_checkpoints() {
+    async fn resolve_profile_runtime_accepts_installed_binary_without_auth_checks() {
         let tmp = tempfile::tempdir().unwrap();
-        let mock_unauth_codex = make_executable_python_script(
+        let mock_codex = make_executable_python_script(
             tmp.path(),
-            "codex-oauth",
+            "codex-mock",
             r#"
 import sys
-if "login" in sys.argv and "status" in sys.argv:
-    print("Logged in using ChatGPT Plus")
-elif "--version" in sys.argv:
+if "--version" in sys.argv:
     print("codex-cli 0.173.0")
+else:
+    sys.exit(1)
 "#,
         );
         let profile = AgentProfile {
-            id: "p-oauth".into(),
-            name: "Codex Personal".into(),
+            id: "p-local".into(),
+            name: "Codex Local".into(),
             provider_type: ProviderType::CodexCli,
             role_default: Some("developer".into()),
             model: None,
-            executable_path: Some(mock_unauth_codex.to_string_lossy().to_string()),
+            executable_path: Some(mock_codex.to_string_lossy().to_string()),
             default_interaction_mode: InteractionMode::Build,
             default_permission_mode: PermissionMode::AutoEdit,
             custom_args: vec![],
@@ -590,31 +578,13 @@ elif "--version" in sys.argv:
             enabled: true,
             updated_at: 1000,
         };
-        let policies = default_provider_policies();
 
-        // 无 BYOK Key 且 CLI 为个人订阅登录时，按产品决策（policy v2）在四个检查点全部放行官方 CLI 调用
-        for cp in [
-            ComplianceCheckpoint::SessionOpen,
-            ComplianceCheckpoint::SessionResume,
-            ComplianceCheckpoint::ProviderSwitch,
-            ComplianceCheckpoint::NodeSchedule,
-        ] {
-            let (_bin, _caps, rep) = enforce_compliance_checkpoint(&profile, cp, &policies, false)
-                .await
-                .unwrap();
-            assert!(rep.allowed);
-        }
+        let (bin, caps) = resolve_profile_runtime(&profile).await.unwrap();
+        assert_eq!(bin, mock_codex);
+        assert_eq!(caps.protocol, "codex-exec-jsonl");
 
-        // 提供独立 BYOK API Key 后，四点合规门禁条件放行
-        let (_bin, _caps, rep) = enforce_compliance_checkpoint(
-            &profile,
-            ComplianceCheckpoint::SessionOpen,
-            &policies,
-            true,
-        )
-        .await
-        .unwrap();
-        assert!(rep.allowed);
+        let probe = probe_agent_profile(&profile).await;
+        assert!(probe.ready_for_execution);
     }
 
     #[tokio::test]
@@ -629,7 +599,7 @@ elif "--version" in sys.argv:
             .and_then(|h| std::fs::metadata(h.join(".claude/settings.json")).ok())
             .and_then(|m| m.modified().ok());
 
-        let discovered = discover_local_providers(&[]).await;
+        let discovered = discover_local_providers().await;
         assert_eq!(discovered.len(), 6);
         assert!(
             discovered
