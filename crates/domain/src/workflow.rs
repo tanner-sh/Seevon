@@ -66,7 +66,7 @@ impl WorkflowTemplate {
 }
 
 pub fn builtin_workflow_templates() -> Vec<WorkflowTemplate> {
-    vec![
+    let mut templates=vec![
         WorkflowTemplate {
             id: "fast-thread-v1".into(),
             name: "交互快轨（Fast Thread）".into(),
@@ -318,5 +318,94 @@ pub fn builtin_workflow_templates() -> Vec<WorkflowTemplate> {
                 },
             ],
         },
-    ]
+    ];
+    let mut dynamic = templates
+        .iter()
+        .find(|t| t.id == "parallel-fullstack-v1")
+        .unwrap()
+        .clone();
+    dynamic.id = "dynamic-v1".into();
+    dynamic.name = "按需分工 · 同仓库试点".into();
+    dynamic.description =
+        "先由只读规划师建议开发与测试节点，确认范围和依赖后再调度。需要隔离 Git 工作区。".into();
+    dynamic.steps.retain(|s| s.role != RoleKind::Developer);
+    dynamic
+        .steps
+        .iter_mut()
+        .find(|s| s.role == RoleKind::Integrator)
+        .unwrap()
+        .depends_on = vec!["plan".into()];
+    templates.push(dynamic);
+    templates.push(WorkflowTemplate {
+        id: "compare-candidates-v1".into(),
+        name: "同题多方案比较".into(),
+        version: 1,
+        track: ExecutionTrack::GovernedWorkflow,
+        description: "从同一基线和相同验收标准并行实现两个互斥候选方案（A / B），分别独立验收并对比差异后由人工手选其一进入审查与交付。".into(),
+        default_deliverables: vec![
+            DeliverableKind::Patch,
+            DeliverableKind::TestReport,
+            DeliverableKind::MergeRequest,
+            DeliverableKind::Summary,
+        ],
+        steps: vec![
+            WorkflowStepTemplate {
+                id: "plan".into(),
+                title: "统一约束与双方案设计".into(),
+                role: RoleKind::Planner,
+                description: "明确共同基线、接口约束与两个候选方案的差异化设计思路。".into(),
+                depends_on: Vec::new(),
+                requires_approval: true,
+            },
+            WorkflowStepTemplate {
+                id: "candidate-a".into(),
+                title: "候选方案 A（独立 Worktree）".into(),
+                role: RoleKind::Developer,
+                description: "优先简洁稳健的实现路径，在独立隔离工作区完成编码与自测。".into(),
+                depends_on: vec!["plan".into()],
+                requires_approval: false,
+            },
+            WorkflowStepTemplate {
+                id: "candidate-b".into(),
+                title: "候选方案 B（独立 Worktree）".into(),
+                role: RoleKind::Developer,
+                description: "探索更具扩展性或性能优势的替代实现，在独立隔离工作区完成编码与自测。".into(),
+                depends_on: vec!["plan".into()],
+                requires_approval: false,
+            },
+            WorkflowStepTemplate {
+                id: "integrate".into(),
+                title: "人工择优并合入主候选".into(),
+                role: RoleKind::Integrator,
+                description: "对两套候选分别运行独立验证并对比差异，等待人工手选其一后合入主候选。".into(),
+                depends_on: vec!["candidate-a".into(), "candidate-b".into()],
+                requires_approval: true,
+            },
+            WorkflowStepTemplate {
+                id: "review".into(),
+                title: "独立只读语义审查".into(),
+                role: RoleKind::Reviewer,
+                description: "对人工选定的胜出候选执行只读审查并出具结构化结论。".into(),
+                depends_on: vec!["integrate".into()],
+                requires_approval: false,
+            },
+            WorkflowStepTemplate {
+                id: "verify".into(),
+                title: "胜出方案 D-10 独立验收".into(),
+                role: RoleKind::Validator,
+                description: "针对胜出候选哈希重新执行全部独立验收门禁。".into(),
+                depends_on: vec!["integrate".into(), "review".into()],
+                requires_approval: false,
+            },
+            WorkflowStepTemplate {
+                id: "deliver".into(),
+                title: "确认并交付胜出方案".into(),
+                role: RoleKind::Delivery,
+                description: "经人工确认后输出补丁或创建 MR，未入选候选保留用于对比或清理。".into(),
+                depends_on: vec!["verify".into()],
+                requires_approval: true,
+            },
+        ],
+    });
+    templates
 }

@@ -589,6 +589,117 @@ while True:
 #[tokio::test]
 async fn governed_workflow_parallel_dag_integrates_sub_worktrees_and_passes_independent_validator()
 {
+    dag_case("ok").await;
+}
+
+#[tokio::test]
+async fn dag_requires_explicit_review_completion() {
+    dag_case("eof").await;
+}
+#[tokio::test]
+async fn dag_blocks_rejected_review() {
+    dag_case("changes").await;
+}
+#[tokio::test]
+async fn dag_routes_input_to_own_session() {
+    dag_case("ask").await;
+}
+#[tokio::test]
+async fn dag_preserves_both_sides_of_conflict() {
+    dag_case("conflict").await;
+}
+
+#[tokio::test]
+async fn dag_replies_are_scoped_and_idempotent() {
+    dag_case("dual").await;
+}
+
+#[tokio::test]
+async fn dag_revise_approve_and_reuse() {
+    dag_case("dynamic").await;
+}
+
+#[tokio::test]
+async fn dag_retry_only_restarts_failed_review() {
+    dag_case("retry").await;
+}
+
+#[tokio::test]
+async fn dag_cancel_closes_pending_children() {
+    dag_case("cancel").await;
+}
+
+#[tokio::test]
+async fn dag_time_budget_keeps_unconfirmed_workspace() {
+    dag_case("timeout").await;
+}
+
+#[tokio::test]
+async fn dag_rework_blocks_until_explicit_resolution() {
+    dag_case("rework").await;
+}
+
+#[tokio::test]
+async fn dag_cleanup_protects_untracked_files_and_replays_receipts() {
+    dag_case("resource").await;
+}
+
+async fn wait_for_idle_workbench(ctx: &Arc<AppContext>, id: &str) -> super::TaskWorkbenchView {
+    tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            let wb = ctx.intelligence().workbench_view(id).await.unwrap();
+            if !wb.session_live {
+                break wb;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn dag_rejects_late_report_and_stale_hash() {
+    dag_case("late").await;
+}
+
+#[tokio::test]
+async fn dag_reopen_reconciles_running_attempt_and_retains_outputs() {
+    dag_case("reopen").await;
+}
+
+#[tokio::test]
+#[ignore = "Local paired timing sample with mock agents, no real credentials"]
+async fn controlled_orchestration_comparison() {
+    for pair in 1..=10 {
+        let mut cases = ["sample-fixed", "sample-dynamic"];
+        if pair % 2 == 0 {
+            cases.reverse();
+        }
+        for case in cases {
+            let start = std::time::Instant::now();
+            dag_case(case).await;
+            println!("SEEVON_LOCAL {pair} {case} {}", start.elapsed().as_millis());
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Local repeated fault-injection matrix (5x4=20) with mock agents, no real credentials"]
+async fn controlled_fault_injection_matrix() {
+    for round in 1..=4 {
+        for case in ["retry", "reopen", "conflict", "late", "dual"] {
+            let start = std::time::Instant::now();
+            dag_case(case).await;
+            println!(
+                "SEEVON_FAULT {round} {case} ok {}",
+                start.elapsed().as_millis()
+            );
+        }
+    }
+}
+
+async fn dag_case(case: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_home(tmp.path().join("seevon-dag"));
     let ctx = AppContext::open(
@@ -620,7 +731,7 @@ async fn governed_workflow_parallel_dag_integrates_sub_worktrees_and_passes_inde
     let mock_agent = make_executable_python(
         tmp.path(),
         "mock-dag-agent",
-        r#"
+        &r#"
 import sys, json, pathlib
 
 if "--version" in sys.argv:
@@ -640,12 +751,45 @@ while True:
     frame = json.loads(raw.strip())
     if frame.get("type") == "user":
         prompt = frame["message"]["content"][0]["text"]
-        if "当前节点职责：`核心/后端模块开发" in prompt:
+        if "CASE_NAME" == "timeout" and "当前节点职责：`核心/后端" in prompt:
+            import time
+            time.sleep(12)
+        if "CASE_NAME" in ("dual","cancel") and ("当前节点职责：`核心/后端" in prompt or "当前节点职责：`界面/" in prompt):
+            import select
+            print(json.dumps({"type":"control_request","request_id":"req-test","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"接口版本？","id":"q1"}]}}}),flush=True)
+            want="v2" if "当前节点职责：`核心/后端" in prompt else "v3"
+            if not select.select([sys.stdin],[],[],8)[0] or want not in sys.stdin.readline():
+                sys.exit(18)
+        if "CASE_NAME" in ("dynamic","sample-dynamic") and "当前节点职责：`只读规划" in prompt:
+            nodes = [{"id":"backend","title":"核心/后端模块开发","role":"developer","objective":"api","writePaths":["crates"]},
+                     {"id":"frontend","title":"界面/调用侧开发","role":"developer","objective":"ui","writePaths":["apps"]}]
+            if "补测方法" in prompt:
+                nodes.append({"id":"extra","title":"补测","role":"qa","objective":"check","dependsOn":["backend"],"writePaths":["tests"]})
+            summary = json.dumps({"summary":"真实实施方案","nodes":nodes}, ensure_ascii=False)
+        elif "当前节点职责：`核心/后端模块开发" in prompt:
             pathlib.Path("crates/api.rs").write_text("pub const API: &str = \"backend_ready\";\n")
+            if "CASE_NAME" == "ask":
+                import select
+                print(json.dumps({"type":"control_request","request_id":"req-test","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"接口版本？","id":"q1"}]}}}),flush=True)
+                if not select.select([sys.stdin],[],[],3)[0] or "v2" not in sys.stdin.readline():
+                    print(json.dumps({"type":"result","is_error":True,"result":"missing callback"}),flush=True)
+                    break
             summary = "后端模块实现完成"
         elif "当前节点职责：`界面/调用侧开发" in prompt:
             pathlib.Path("apps/ui.ts").write_text("export const UI = 'frontend_ready';\n")
+            if "CASE_NAME" == "conflict":
+                pathlib.Path("crates/api.rs").write_text("conflict\n")
             summary = "前端模块实现完成"
+        elif "当前节点职责：`补测" in prompt:
+            import select
+            print(json.dumps({"type":"control_request","request_id":"req-peer","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"@node:backend","question":"请提供上游产物","id":"p1"}]}}}),flush=True)
+            if not select.select([sys.stdin],[],[],4)[0] or "backend @" not in sys.stdin.readline():
+                sys.exit(19)
+            summary = "已核实直接依赖"
+        elif "当前节点职责：`独立只读语义审查" in prompt:
+            if "CASE_NAME" == "eof" or ("CASE_NAME" == "retry" and not pathlib.Path(".seevon/resumed").exists()):
+                sys.exit(17)
+            summary = json.dumps({"decision":"changes_requested","summary":"接口契约不兼容"}) if "CASE_NAME" == "changes" else json.dumps({"decision":"approved","summary":"接口符合约定"})
         else:
             summary = "规划或汇总检查完成"
         sys.stdout.write(json.dumps({
@@ -660,7 +804,7 @@ while True:
             "session_id": "sess-dag"
         }) + "\n")
         sys.stdout.flush()
-"#,
+"#.replace("CASE_NAME", case),
     );
 
     let desktop = CallerInfo::desktop();
@@ -693,15 +837,16 @@ while True:
                 "spec": TaskSpec {
                     objective: "并行实现前后端并通过全栈独立验收".into(),
                     track: ExecutionTrack::GovernedWorkflow,
-                    workflow_id: "parallel-fullstack-v1".into(),
+                    workflow_id: if matches!(case,"dynamic"|"sample-dynamic") { "dynamic-v1" } else { "parallel-fullstack-v1" }.into(),
                     default_profile_id: Some(pid),
                     approval: TaskApprovalPolicy {
-                        plan_required: false,
-                        delivery_required: false,
+                        plan_required: case.starts_with("sample-"),
+                        delivery_required: case.starts_with("sample-") || matches!(case,"rework"|"reopen"|"late"),
                     },
                     execution: TaskExecutionConfig {
                         workspace_path: Some(repo.to_string_lossy().to_string()),
                         max_parallel_nodes: 2,
+                        max_duration_seconds: if case=="timeout"{3}else{3600},
                         validation_commands: vec![vec!["/usr/bin/python3".into(), "check_fullstack.py".into()]],
                         ..Default::default()
                     },
@@ -715,9 +860,463 @@ while True:
     .unwrap();
     let task_id = created["id"].as_str().unwrap().to_string();
 
+    if case.starts_with("sample-") {
+        wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+        let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+        let approval = wb
+            .approvals
+            .iter()
+            .find(|a| a.subject_type == "plan")
+            .unwrap();
+        ctx.intelligence()
+            .decide_approval(
+                &desktop,
+                &task_id,
+                approval.id.clone(),
+                Some(1),
+                true,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+        let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+        assert_eq!(
+            wb.node_attempts
+                .iter()
+                .filter(|a| a.role == "developer")
+                .count(),
+            2
+        );
+        assert!(wb.delivery_ready && wb.aggregate.is_candidate_verified());
+        assert!(wb.artifacts.is_empty());
+        return;
+    }
+    if matches!(case, "late" | "reopen") {
+        use seevon_domain::{TaskCommand, WorkflowChange};
+        wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+        let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+        let mut reviewer = wb
+            .node_attempts
+            .iter()
+            .find(|n| n.role == "reviewer")
+            .unwrap()
+            .clone();
+        let prior = reviewer.clone();
+        let mut run = wb.latest_run.unwrap();
+        let original = wb.aggregate.candidate_hash.clone().unwrap();
+        assert!(!wb.aggregate.review_passes("wrong-hash"));
+        let cmd = |command| ctx.workspace.execute_task_command(&task_id, None, command);
+        // Simulate a daemon stopping after the second review starts, before its result is committed.
+        cmd(TaskCommand::Reschedule {
+            expected_revision: wb.task.revision,
+            change: WorkflowChange::Retry {
+                node_id: reviewer.node_id.clone(),
+                id: "retry".into(),
+                fresh: true,
+            },
+        })
+        .unwrap();
+        run.id = "interrupted".into();
+        run.attempt += 1;
+        run.started_at += 100;
+        run.updated_at += 100;
+        run.status = "running".into();
+        ctx.workspace.save_workflow_run(&run).unwrap();
+        reviewer.id = "interrupted-reviewer".into();
+        reviewer.run_id = run.id.clone();
+        reviewer.attempt += 1;
+        reviewer.status = "running".into();
+        reviewer.finished_at = None;
+        reviewer.output_hash = None;
+        cmd(TaskCommand::Workflow {
+            change: WorkflowChange::Attempt {
+                record: Box::new(reviewer),
+            },
+        })
+        .unwrap();
+        if case == "late" {
+            assert!(
+                cmd(TaskCommand::Workflow {
+                    change: WorkflowChange::Review {
+                        candidate: original,
+                        version: 1,
+                        attempt_id: prior.id.clone(),
+                        approved: true,
+                        summary: "late".into()
+                    }
+                })
+                .is_err()
+            );
+            assert!(
+                cmd(TaskCommand::Workflow {
+                    change: WorkflowChange::Attempt {
+                        record: Box::new(prior)
+                    }
+                })
+                .is_err()
+            );
+            let latest = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+            assert!(!latest.delivery_ready);
+        } else {
+            let other = AppContext::open(
+                paths.clone(),
+                Store::File(paths.dev_credentials_file()),
+                Arc::new(NoopEventSink),
+                false,
+            )
+            .unwrap();
+            other.mark_as_daemon_host();
+            other
+                .intelligence()
+                .recover_unfinished_runs()
+                .await
+                .unwrap();
+            wait_for_status(&other, &task_id, &[TaskStatus::Failed]).await;
+            let latest = wait_for_idle_workbench(&other, &task_id).await;
+            assert!(
+                latest
+                    .node_attempts
+                    .iter()
+                    .any(|a| a.id == "interrupted-reviewer" && a.status == "unknown")
+            );
+            assert!(!latest.delivery_ready);
+            for a in latest
+                .node_attempts
+                .iter()
+                .filter(|a| a.role == "developer")
+            {
+                assert!(Path::new(a.worktree_path.as_deref().unwrap()).exists());
+                assert_eq!(a.attempt, 1);
+            }
+        }
+        return;
+    }
+    if case == "cancel" || case == "timeout" {
+        if case == "cancel" {
+            wait_for_status(&ctx, &task_id, &[TaskStatus::NeedsInput]).await;
+            ctx.intelligence()
+                .cancel_task(&task_id, None)
+                .await
+                .unwrap();
+            wait_for_status(&ctx, &task_id, &[TaskStatus::Cancelled]).await;
+        } else {
+            wait_for_status(&ctx, &task_id, &[TaskStatus::Failed]).await;
+        }
+        let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+        assert!(wb.artifacts.is_empty());
+        assert!(!wb.delivery_ready);
+        assert!(wb.node_attempts.iter().all(|a| a.finished_at.is_some()));
+        assert!(wb.aggregate.requests().all(|r| r.status == "expired"));
+        if case == "timeout" {
+            let a = wb
+                .node_attempts
+                .iter()
+                .find(|a| a.node_id == "backend")
+                .unwrap();
+            assert_eq!(a.status, "unknown");
+            assert!(Path::new(a.worktree_path.as_deref().unwrap()).exists());
+        }
+        return;
+    }
+    if case == "rework" {
+        wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+        let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+        let hash = wb.aggregate.candidate_hash.unwrap();
+        let op = json!({"id":task_id,"input":{"action":"rework","nodeId":"backend","revision":wb.task.revision,"candidate":hash,"message":"补充错误处理","annotations":[]}});
+        dispatch(&ctx, &desktop, "task_coordinate", op.clone())
+            .await
+            .unwrap();
+        assert!(
+            dispatch(&ctx, &desktop, "task_coordinate", op)
+                .await
+                .is_err()
+        );
+        wait_for_status(&ctx, &task_id, &[TaskStatus::Verifying]).await;
+        let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+        assert_eq!(
+            wb.node_attempts
+                .iter()
+                .filter(|a| a.node_id == "backend")
+                .count(),
+            2
+        );
+        assert_eq!(
+            wb.node_attempts
+                .iter()
+                .filter(|a| a.node_id == "frontend")
+                .count(),
+            1
+        );
+        assert!(!wb.delivery_ready);
+        assert!(ctx.intelligence().run_validation(&task_id).await.is_err());
+        let id = wb
+            .aggregate
+            .workflow
+            .iter()
+            .find_map(|e| {
+                if let seevon_domain::WorkflowChange::Feedback { id, .. } = e {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let op = json!({"id":task_id,"input":{"action":"resolve","id":id,"candidate":wb.aggregate.candidate_hash}});
+        assert!(
+            dispatch(
+                &ctx,
+                &CallerInfo::mcp("worker", None),
+                "task_coordinate",
+                op.clone()
+            )
+            .await
+            .is_err()
+        );
+        dispatch(&ctx, &desktop, "task_coordinate", op)
+            .await
+            .unwrap();
+        ctx.intelligence().run_validation(&task_id).await.unwrap();
+        let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+        assert!(wb.delivery_ready);
+        assert_eq!(wb.task.status, TaskStatus::AwaitingApproval);
+        return;
+    }
+    if case == "dual" {
+        let requests = tokio::time::timeout(Duration::from_secs(7), async {
+            loop {
+                let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+                let pending: Vec<_> = wb
+                    .aggregate
+                    .requests()
+                    .filter(|r| r.status == "pending")
+                    .cloned()
+                    .collect();
+                if pending.len() == 2 {
+                    break pending;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(requests[0].provider_id, requests[1].provider_id);
+        assert_ne!(requests[0].attempt_id, requests[1].attempt_id);
+        let api = ctx.intelligence();
+        assert!(
+            api.provide_input(
+                &task_id,
+                std::collections::HashMap::from([("q1".into(), "v2".into())]),
+                None
+            )
+            .await
+            .is_err()
+        );
+        for r in requests.iter().rev() {
+            let value = if r.node_id == "backend" { "v2" } else { "v3" };
+            let answer = std::collections::HashMap::from([("q1".into(), value.to_string())]);
+            for _ in 0..2 {
+                api.reply_to_node(&task_id, &r.id, answer.clone(), None)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                api.reply_to_node(
+                    &task_id,
+                    &r.id,
+                    std::collections::HashMap::from([("q1".into(), "no".into())]),
+                    None
+                )
+                .await
+                .is_err()
+            );
+        }
+    }
+    if case == "dynamic" {
+        let api = ctx.intelligence();
+        for version in 1..=3 {
+            wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+            let wb = api.workbench_view(&task_id).await.unwrap();
+            let plan = wb.task.plan.as_ref().unwrap();
+            assert_eq!(plan.version, version);
+            assert_eq!(plan.summary, "真实实施方案");
+            assert!(!plan.frozen);
+            if version < 3 {
+                assert!(wb.node_attempts.iter().all(|a| a.role != "developer"));
+            }
+            let approval = wb
+                .approvals
+                .iter()
+                .find(|a| {
+                    a.status == seevon_domain::ApprovalStatus::Pending && a.subject_type == "plan"
+                })
+                .unwrap();
+            api.decide_approval(
+                &desktop,
+                &task_id,
+                approval.id.clone(),
+                Some(version),
+                version != 1,
+                Some("修改方案".into()),
+                None,
+            )
+            .await
+            .unwrap();
+            if version == 1 {
+                continue;
+            }
+            assert!(
+                api.decide_approval(
+                    &desktop,
+                    &task_id,
+                    approval.id.clone(),
+                    Some(version),
+                    false,
+                    None,
+                    None
+                )
+                .await
+                .is_err()
+            );
+            wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+            let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+            assert!(wb.approvals.iter().any(|a| a.subject_type == "delivery"
+                && a.status == seevon_domain::ApprovalStatus::Pending));
+            assert!(wb.artifacts.is_empty());
+            assert!(wb.aggregate.is_candidate_verified());
+            assert_eq!(
+                wb.node_attempts
+                    .iter()
+                    .filter(|a| a.role == "developer")
+                    .count(),
+                2
+            );
+            if version == 2 {
+                let action = json!({"id":task_id,"input":{"action":"replan","instruction":"补测方法","dynamic":true,"revision":wb.task.revision}});
+                dispatch(&ctx, &desktop, "task_coordinate", action.clone())
+                    .await
+                    .unwrap();
+                assert!(
+                    dispatch(&ctx, &desktop, "task_coordinate", action)
+                        .await
+                        .is_err()
+                );
+            } else {
+                assert!(
+                    wb.node_attempts
+                        .iter()
+                        .any(|a| a.node_id == "extra" && a.status == "succeeded")
+                );
+                assert_eq!(
+                    wb.node_attempts
+                        .iter()
+                        .filter(|a| a.role == "reviewer")
+                        .count(),
+                    2
+                );
+            }
+        }
+        return;
+    }
+    if case == "retry" {
+        wait_for_status(&ctx, &task_id, &[TaskStatus::Failed]).await;
+        let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+        let main = wb.latest_run.unwrap().worktree_path.unwrap();
+        std::fs::write(Path::new(&main).join(".seevon/resumed"), "").unwrap();
+        ctx.intelligence()
+            .retry_task(&task_id, Some(wb.task.revision))
+            .await
+            .unwrap();
+    }
+    if case == "ask" {
+        wait_for_status(&ctx, &task_id, &[TaskStatus::NeedsInput]).await;
+        ctx.intelligence()
+            .provide_input(
+                &task_id,
+                std::collections::HashMap::from([("q1".into(), "v2".into())]),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    if matches!(case, "changes" | "eof" | "conflict") {
+        let st =
+            wait_for_status(&ctx, &task_id, &[TaskStatus::Failed, TaskStatus::Delivered]).await;
+        let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+        assert_eq!(st, TaskStatus::Failed);
+        assert!(wb.artifacts.is_empty());
+        if case == "conflict" {
+            for id in ["backend", "frontend"] {
+                let a = wb.node_attempts.iter().find(|n| n.node_id == id).unwrap();
+                assert!(Path::new(a.worktree_path.as_ref().unwrap()).exists());
+                run_git(
+                    &repo,
+                    &["rev-parse", "--verify", a.branch_name.as_deref().unwrap()],
+                )
+                .await;
+            }
+            let main = wb.latest_run.unwrap().worktree_path.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(Path::new(&main).join("crates/api.rs")).unwrap(),
+                "// base api\n"
+            );
+        }
+        return;
+    }
     let final_st = wait_for_status(&ctx, &task_id, &[TaskStatus::Delivered]).await;
     assert_eq!(final_st, TaskStatus::Delivered);
 
+    if case == "resource" {
+        let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+        let a = wb
+            .node_attempts
+            .iter()
+            .find(|a| a.node_id == "backend")
+            .unwrap();
+        let path = Path::new(a.worktree_path.as_deref().unwrap());
+        let owned = path.join("notes.txt");
+        let preview = json!({"id":task_id,"input":{"action":"resources"}});
+        let patch = json!({"id":task_id,"input":{"action":"patch","attemptId":a.id}});
+        assert!(
+            dispatch(&ctx, &desktop, "task_coordinate", patch)
+                .await
+                .unwrap()["patch"]
+                .as_str()
+                .unwrap()
+                .contains("backend_ready")
+        );
+        let release = json!({"id":task_id,"input":{"action":"release","attemptId":a.id}});
+        assert!(
+            dispatch(
+                &ctx,
+                &CallerInfo::mcp("worker", None),
+                "task_coordinate",
+                release.clone()
+            )
+            .await
+            .is_err()
+        );
+        std::fs::write(&owned, "user content").unwrap();
+        assert!(
+            dispatch(&ctx, &desktop, "task_coordinate", release.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&owned).unwrap(), "user content");
+        std::fs::remove_file(&owned).unwrap();
+        let resources = dispatch(&ctx, &desktop, "task_coordinate", preview)
+            .await
+            .unwrap();
+        assert_eq!(resources.as_array().unwrap().len(), 2);
+        for _ in 0..2 {
+            dispatch(&ctx, &desktop, "task_coordinate", release.clone())
+                .await
+                .unwrap();
+        }
+        assert!(!path.exists());
+        assert!(repo.join("crates/api.rs").exists());
+    }
     let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
     assert!(
         wb.node_attempts
@@ -735,4 +1334,936 @@ while True:
     );
     assert!(wb.latest_validation.as_ref().unwrap().is_passed());
     assert_eq!(wb.artifacts.len(), 2);
+    assert_eq!(
+        wb.node_attempts
+            .iter()
+            .filter(|n| n.role == "developer")
+            .count(),
+        2
+    );
+    assert_eq!(
+        wb.node_attempts
+            .iter()
+            .filter(|n| n.role == "reviewer")
+            .count(),
+        if case == "retry" { 2 } else { 1 }
+    );
+}
+
+#[tokio::test]
+async fn dag_auto_hibernate_preserves_worktree_and_wakes_with_resume_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("seevon-hib"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+
+    let repo = tmp.path().join("hib-repo");
+    std::fs::create_dir_all(repo.join("crates")).unwrap();
+    std::fs::create_dir_all(repo.join("apps")).unwrap();
+    run_git(&repo, &["init", "-b", "main"]).await;
+    run_git(&repo, &["config", "user.name", "Test User"]).await;
+    run_git(&repo, &["config", "user.email", "test@example.com"]).await;
+    std::fs::write(repo.join("crates/api.rs"), "// base\n").unwrap();
+    std::fs::write(repo.join("apps/ui.ts"), "// base\n").unwrap();
+    std::fs::write(
+        repo.join("check.py"),
+        "import pathlib, sys\nsys.exit(0 if 'backend_ready' in pathlib.Path('crates/api.rs').read_text() and 'frontend_ready' in pathlib.Path('apps/ui.ts').read_text() else 1)\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "-A"]).await;
+    run_git(&repo, &["commit", "-m", "init"]).await;
+
+    let marker = tmp.path().join("wake.flag");
+    let mock_agent = make_executable_python(
+        tmp.path(),
+        "mock-hib-agent",
+        &format!(
+            r#"
+import sys, json, pathlib, time
+if "--version" in sys.argv:
+    print("claude 2.1.0"); sys.exit(0)
+if "auth" in sys.argv and "status" in sys.argv:
+    print(json.dumps({{"loggedIn": True, "authMethod": "api_key"}})); sys.exit(0)
+sys.stdout.write(json.dumps({{"type": "system", "subtype": "init", "session_id": "sess-hib"}}) + "\n")
+sys.stdout.flush()
+marker = pathlib.Path({marker:?})
+while True:
+    raw = sys.stdin.readline()
+    if not raw: break
+    frame = json.loads(raw.strip())
+    if frame.get("type") == "user":
+        prompt = frame["message"]["content"][0]["text"]
+        if "当前节点职责：`核心/后端模块开发" in prompt:
+            if not marker.exists():
+                time.sleep(5)
+            pathlib.Path("crates/api.rs").write_text("pub const API: &str = \"backend_ready\";\n")
+            summary = "后端完成"
+        elif "当前节点职责：`界面/调用侧开发" in prompt:
+            pathlib.Path("apps/ui.ts").write_text("export const UI = 'frontend_ready';\n")
+            summary = "前端完成"
+        elif "当前节点职责：`独立只读语义审查" in prompt:
+            summary = json.dumps({{"decision":"approved","summary":"通过"}})
+        else:
+            summary = "规划完成"
+        sys.stdout.write(json.dumps({{"type":"assistant","session_id":"sess-hib","message":{{"content":[{{"type":"text","text":summary}}]}}}}) + "\n")
+        sys.stdout.write(json.dumps({{"type":"result","subtype":"success","is_error":False,"session_id":"sess-hib"}}) + "\n")
+        sys.stdout.flush()
+"#,
+            marker = marker.to_string_lossy()
+        ),
+    );
+    let desktop = CallerInfo::desktop();
+    let prof = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({"input":{"name":"Hib","providerType":"claude_code","executablePath":mock_agent.to_string_lossy(),"apiKey":"sk-ant-hib-1234","enabled":true}}),
+    )
+    .await
+    .unwrap();
+    let pid = prof["id"].as_str().unwrap().to_string();
+    let created = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({"input":{"title":"自动休眠恢复测试","submit":true,"spec":TaskSpec {
+            objective: "测试节点空闲自动休眠与唤醒恢复".into(),
+            track: ExecutionTrack::GovernedWorkflow,
+            workflow_id: "parallel-fullstack-v1".into(),
+            default_profile_id: Some(pid),
+            approval: TaskApprovalPolicy { plan_required: false, delivery_required: false },
+            execution: TaskExecutionConfig {
+                workspace_path: Some(repo.to_string_lossy().to_string()),
+                max_parallel_nodes: 2,
+                idle_hibernate_seconds: 1,
+                validation_commands: vec![vec!["/usr/bin/python3".into(), "check.py".into()]],
+                ..Default::default()
+            },
+            deliverables: vec![DeliverableKind::Patch],
+            ..Default::default()
+        }}}),
+    )
+    .await
+    .unwrap();
+    let task_id = created["id"].as_str().unwrap().to_string();
+    wait_for_status(&ctx, &task_id, &[TaskStatus::Paused]).await;
+    let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+    let hib = wb
+        .node_attempts
+        .iter()
+        .find(|a| a.node_id == "backend" && a.status == "hibernated")
+        .expect("backend attempt should hibernate");
+    assert!(Path::new(hib.worktree_path.as_deref().unwrap()).exists());
+    assert!(
+        wb.aggregate
+            .workflow
+            .iter()
+            .any(|e| matches!(e, seevon_domain::WorkflowChange::Hibernated { node_id, .. } if node_id == "backend"))
+    );
+    // 休眠中的工作区禁止清理回收
+    assert!(
+        dispatch(
+            &ctx,
+            &desktop,
+            "task_coordinate",
+            json!({"id":task_id,"input":{"action":"release","attemptId":hib.id}})
+        )
+        .await
+        .is_err()
+    );
+    // 写入唤醒标记并从原工作区唤醒
+    std::fs::write(&marker, "ok").unwrap();
+    dispatch(
+        &ctx,
+        &desktop,
+        "task_coordinate",
+        json!({"id":task_id,"input":{"action":"wake","nodeId":"backend","revision":wb.task.revision,"fresh":false}}),
+    )
+    .await
+    .unwrap();
+    wait_for_status(&ctx, &task_id, &[TaskStatus::Delivered]).await;
+    let done = wait_for_idle_workbench(&ctx, &task_id).await;
+    assert!(done.aggregate.workflow.iter().any(|e| matches!(
+        e,
+        seevon_domain::WorkflowChange::Resumed { node_id, .. } if node_id == "backend"
+    )));
+    // frontend 已成功应被直接复用，不重复执行
+    assert_eq!(
+        done.node_attempts
+            .iter()
+            .filter(|a| a.node_id == "frontend")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn dag_compare_candidates_evaluates_both_and_promotes_selected_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("seevon-cmp"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+
+    let repo = tmp.path().join("cmp-repo");
+    std::fs::create_dir_all(repo.join("crates")).unwrap();
+    run_git(&repo, &["init", "-b", "main"]).await;
+    run_git(&repo, &["config", "user.name", "Test User"]).await;
+    run_git(&repo, &["config", "user.email", "test@example.com"]).await;
+    std::fs::write(
+        repo.join("crates/api.rs"),
+        "pub fn mode() -> &'static str { \"base\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("check.py"),
+        "import pathlib, sys\ntxt = pathlib.Path('crates/api.rs').read_text()\nsys.exit(0 if ('plan_a' in txt or 'plan_b' in txt) else 1)\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "-A"]).await;
+    run_git(&repo, &["commit", "-m", "init"]).await;
+
+    let mock_agent = make_executable_python(
+        tmp.path(),
+        "mock-cmp-agent",
+        r#"
+import sys, json, pathlib
+if "--version" in sys.argv:
+    print("claude 2.1.0"); sys.exit(0)
+if "auth" in sys.argv and "status" in sys.argv:
+    print(json.dumps({"loggedIn": True, "authMethod": "api_key"})); sys.exit(0)
+sys.stdout.write(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-cmp"}) + "\n")
+sys.stdout.flush()
+while True:
+    raw = sys.stdin.readline()
+    if not raw: break
+    frame = json.loads(raw.strip())
+    if frame.get("type") == "user":
+        prompt = frame["message"]["content"][0]["text"]
+        if "候选方案 A" in prompt:
+            pathlib.Path("crates/api.rs").write_text("pub fn mode() -> &'static str { \"plan_a\" }\n")
+            summary = "简洁实现方案 A"
+        elif "候选方案 B" in prompt:
+            pathlib.Path("crates/api.rs").write_text("pub fn mode() -> &'static str { \"plan_b\" }\n")
+            summary = "高性能实现方案 B"
+        elif "独立只读语义审查" in prompt:
+            summary = json.dumps({"decision":"approved","summary":"胜出方案 B 通过审查"})
+        else:
+            summary = "双方案对比规划完成"
+        sys.stdout.write(json.dumps({"type":"assistant","session_id":"sess-cmp","message":{"content":[{"type":"text","text":summary}]}}) + "\n")
+        sys.stdout.write(json.dumps({"type":"result","subtype":"success","is_error":False,"session_id":"sess-cmp"}) + "\n")
+        sys.stdout.flush()
+"#,
+    );
+    let desktop = CallerInfo::desktop();
+    let prof = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({"input":{"name":"Cmp","providerType":"claude_code","executablePath":mock_agent.to_string_lossy(),"apiKey":"sk-ant-cmp-1234","enabled":true}}),
+    )
+    .await
+    .unwrap();
+    let pid = prof["id"].as_str().unwrap().to_string();
+    let created = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({"input":{"title":"同题多方案比较测试","submit":true,"spec":TaskSpec {
+            objective: "比较两套互斥实现并由人工手选其一".into(),
+            track: ExecutionTrack::GovernedWorkflow,
+            workflow_id: "compare-candidates-v1".into(),
+            default_profile_id: Some(pid),
+            approval: TaskApprovalPolicy { plan_required: false, delivery_required: false },
+            execution: TaskExecutionConfig {
+                workspace_path: Some(repo.to_string_lossy().to_string()),
+                max_parallel_nodes: 2,
+                validation_commands: vec![vec!["/usr/bin/python3".into(), "check.py".into()]],
+                ..Default::default()
+            },
+            deliverables: vec![DeliverableKind::Patch],
+            ..Default::default()
+        }}}),
+    )
+    .await
+    .unwrap();
+    let task_id = created["id"].as_str().unwrap().to_string();
+    wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+    let wb = wait_for_idle_workbench(&ctx, &task_id).await;
+    assert!(wb.artifacts.is_empty());
+    assert!(!wb.delivery_ready);
+    let evals: Vec<_> = wb
+        .aggregate
+        .workflow
+        .iter()
+        .filter_map(|e| match e {
+            seevon_domain::WorkflowChange::CandidateEvaluated {
+                node_id,
+                attempt_id,
+                validation_passed,
+                ..
+            } => Some((node_id.clone(), attempt_id.clone(), *validation_passed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(evals.len(), 2);
+    assert!(evals.iter().all(|(_, _, ok)| *ok));
+    let cand_b = evals
+        .iter()
+        .find(|(n, _, _)| n == "candidate-b")
+        .unwrap()
+        .1
+        .clone();
+    // MCP 不允许替用户选定胜出候选
+    let select_op = json!({"id":task_id,"input":{"action":"selectCandidate","revision":wb.task.revision,"nodeId":"candidate-b","attemptId":cand_b}});
+    assert!(
+        dispatch(
+            &ctx,
+            &CallerInfo::mcp("bot", None),
+            "task_coordinate",
+            select_op.clone()
+        )
+        .await
+        .is_err()
+    );
+    dispatch(&ctx, &desktop, "task_coordinate", select_op)
+        .await
+        .unwrap();
+    wait_for_status(&ctx, &task_id, &[TaskStatus::Delivered]).await;
+    let done = wait_for_idle_workbench(&ctx, &task_id).await;
+    let main_ws = done.latest_run.unwrap().worktree_path.unwrap();
+    assert!(
+        std::fs::read_to_string(Path::new(&main_ws).join("crates/api.rs"))
+            .unwrap()
+            .contains("plan_b")
+    );
+    // 选定后不重复执行两个候选开发节点
+    assert_eq!(
+        done.node_attempts
+            .iter()
+            .filter(|a| a.role == "developer")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn dag_visual_editor_edit_plan_validates_and_runs_without_llm_planner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("seevon-edit"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+
+    let repo = tmp.path().join("edit-repo");
+    std::fs::create_dir_all(repo.join("crates")).unwrap();
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    run_git(&repo, &["init", "-b", "main"]).await;
+    run_git(&repo, &["config", "user.name", "Test User"]).await;
+    run_git(&repo, &["config", "user.email", "test@example.com"]).await;
+    std::fs::write(repo.join("crates/core.rs"), "// base\n").unwrap();
+    std::fs::write(repo.join("tests/spec.txt"), "base\n").unwrap();
+    std::fs::write(
+        repo.join("check.py"),
+        "import pathlib, sys\nsys.exit(0 if 'edited_api' in pathlib.Path('crates/core.rs').read_text() and 'edited_qa' in pathlib.Path('tests/spec.txt').read_text() else 1)\n",
+    )
+    .unwrap();
+    run_git(&repo, &["add", "-A"]).await;
+    run_git(&repo, &["commit", "-m", "init"]).await;
+
+    let mock_agent = make_executable_python(
+        tmp.path(),
+        "mock-edit-agent",
+        r#"
+import sys, json, pathlib
+if "--version" in sys.argv:
+    print("claude 2.1.0"); sys.exit(0)
+if "auth" in sys.argv and "status" in sys.argv:
+    print(json.dumps({"loggedIn": True, "authMethod": "api_key"})); sys.exit(0)
+sys.stdout.write(json.dumps({"type": "system", "subtype": "init", "session_id": "sess-edit"}) + "\n")
+sys.stdout.flush()
+while True:
+    raw = sys.stdin.readline()
+    if not raw: break
+    frame = json.loads(raw.strip())
+    if frame.get("type") == "user":
+        prompt = frame["message"]["content"][0]["text"]
+        if "核心实现" in prompt:
+            pathlib.Path("crates/core.rs").write_text("pub const V: &str = \"edited_api\";\n")
+            summary = "核心完成"
+        elif "回归测试" in prompt:
+            pathlib.Path("tests/spec.txt").write_text("edited_qa\n")
+            summary = "测试完成"
+        elif "独立只读语义审查" in prompt:
+            summary = json.dumps({"decision":"approved","summary":"可视化计划审查通过"})
+        else:
+            sys.exit(23)
+        sys.stdout.write(json.dumps({"type":"assistant","session_id":"sess-edit","message":{"content":[{"type":"text","text":summary}]}}) + "\n")
+        sys.stdout.write(json.dumps({"type":"result","subtype":"success","is_error":False,"session_id":"sess-edit"}) + "\n")
+        sys.stdout.flush()
+"#,
+    );
+    let desktop = CallerInfo::desktop();
+    let prof = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({"input":{"name":"Edit","providerType":"claude_code","executablePath":mock_agent.to_string_lossy(),"apiKey":"sk-ant-edit-1234","enabled":true}}),
+    )
+    .await
+    .unwrap();
+    let pid = prof["id"].as_str().unwrap().to_string();
+
+    // 直接携带可视化编辑器产出的 custom_nodes 创建任务（不应调用 LLM Planner）
+    let custom_nodes = vec![
+        seevon_domain::PlanNode {
+            id: "core-api".into(),
+            title: "核心实现".into(),
+            objective: "实现核心逻辑".into(),
+            role: seevon_domain::RoleKind::Developer,
+            depends_on: vec![],
+            write_paths: vec!["crates".into()],
+            ..Default::default()
+        },
+        seevon_domain::PlanNode {
+            id: "qa-check".into(),
+            title: "回归测试".into(),
+            objective: "补齐边界测试".into(),
+            role: seevon_domain::RoleKind::Qa,
+            depends_on: vec!["core-api".into()],
+            write_paths: vec!["tests".into()],
+            ..Default::default()
+        },
+    ];
+    let created = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({"input":{"title":"可视化编辑工作流测试","submit":true,"spec":TaskSpec {
+            objective: "通过拖拽式编辑器自定义串行流程".into(),
+            track: ExecutionTrack::GovernedWorkflow,
+            workflow_id: "dynamic-v1".into(),
+            default_profile_id: Some(pid),
+            approval: TaskApprovalPolicy { plan_required: true, delivery_required: false },
+            execution: TaskExecutionConfig {
+                workspace_path: Some(repo.to_string_lossy().to_string()),
+                max_parallel_nodes: 2,
+                validation_commands: vec![vec!["/usr/bin/python3".into(), "check.py".into()]],
+                ..Default::default()
+            },
+            deliverables: vec![DeliverableKind::Patch],
+            custom_nodes,
+            ..Default::default()
+        }}}),
+    )
+    .await
+    .unwrap();
+    let task_id = created["id"].as_str().unwrap().to_string();
+    wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+    let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+    // 校验非法 editPlan（循环依赖）和 MCP 调用均被拒绝
+    let bad_edit = json!({"id":task_id,"input":{"action":"editPlan","revision":wb.task.revision,"summary":"非法","nodes":[
+        {"id":"a","title":"A","objective":"x","role":"developer","dependsOn":["b"],"allowedPaths":[],"writePaths":["crates"],"maxAttempts":2,"timeoutSeconds":600},
+        {"id":"b","title":"B","objective":"y","role":"developer","dependsOn":["a"],"allowedPaths":[],"writePaths":["tests"],"maxAttempts":2,"timeoutSeconds":600}
+    ]}});
+    assert!(
+        dispatch(&ctx, &desktop, "task_coordinate", bad_edit)
+            .await
+            .is_err()
+    );
+    let valid_edit = json!({"id":task_id,"input":{"action":"editPlan","revision":wb.task.revision,"summary":"编辑器修订 v2","nodes":[
+        {"id":"core-api","title":"核心实现","objective":"实现核心逻辑","role":"developer","dependsOn":[],"allowedPaths":[],"writePaths":["crates"],"maxAttempts":2,"timeoutSeconds":600},
+        {"id":"qa-check","title":"回归测试","objective":"补齐边界测试","role":"qa","dependsOn":["core-api"],"allowedPaths":[],"writePaths":["tests"],"maxAttempts":2,"timeoutSeconds":600}
+    ]}});
+    assert!(
+        dispatch(
+            &ctx,
+            &CallerInfo::mcp("bot", None),
+            "task_coordinate",
+            valid_edit.clone()
+        )
+        .await
+        .is_err()
+    );
+    dispatch(&ctx, &desktop, "task_coordinate", valid_edit)
+        .await
+        .unwrap();
+    let wb2 = tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            let v = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+            if v.task.status == TaskStatus::AwaitingApproval
+                && v.task.plan.as_ref().is_some_and(|p| p.version == 2)
+            {
+                break v;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let plan = wb2.task.plan.as_ref().unwrap();
+    assert_eq!(plan.version, 2);
+    assert_eq!(plan.summary, "编辑器修订 v2");
+    assert!(wb2.node_attempts.iter().all(|a| a.role != "planner"));
+    let approval = wb2
+        .approvals
+        .iter()
+        .find(|a| a.status == seevon_domain::ApprovalStatus::Pending && a.subject_type == "plan")
+        .unwrap();
+    ctx.intelligence()
+        .decide_approval(
+            &desktop,
+            &task_id,
+            approval.id.clone(),
+            Some(2),
+            true,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    wait_for_status(&ctx, &task_id, &[TaskStatus::AwaitingApproval]).await;
+    let done = wait_for_idle_workbench(&ctx, &task_id).await;
+    assert!(done.delivery_ready && done.aggregate.is_candidate_verified());
+    assert!(
+        done.node_attempts
+            .iter()
+            .any(|a| a.node_id == "core-api" && a.status == "succeeded")
+    );
+    assert!(
+        done.node_attempts
+            .iter()
+            .any(|a| a.node_id == "qa-check" && a.status == "succeeded")
+    );
+    assert!(done.node_attempts.iter().all(|a| a.role != "planner"));
+}
+
+#[tokio::test]
+async fn multi_repo_task_group_tracks_repos_and_retries_only_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("seevon-grp"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+
+    let repo_a = tmp.path().join("repo-api");
+    let repo_b = tmp.path().join("repo-web");
+    for repo in [&repo_a, &repo_b] {
+        std::fs::create_dir_all(repo).unwrap();
+        run_git(repo, &["init", "-b", "main"]).await;
+        run_git(repo, &["config", "user.name", "Test User"]).await;
+        run_git(repo, &["config", "user.email", "test@example.com"]).await;
+        std::fs::write(repo.join("data.txt"), "base\n").unwrap();
+        std::fs::write(
+            repo.join("check.py"),
+            "import pathlib, sys\nsys.exit(0 if 'done' in pathlib.Path('data.txt').read_text() else 1)\n",
+        )
+        .unwrap();
+        run_git(repo, &["add", "-A"]).await;
+        run_git(repo, &["commit", "-m", "init"]).await;
+    }
+
+    let heal_flag = tmp.path().join("heal_web.flag");
+    let mock_agent = make_executable_python(
+        tmp.path(),
+        "mock-grp-agent",
+        &format!(
+            r#"
+import sys, json, pathlib
+if "--version" in sys.argv:
+    print("claude 2.1.0"); sys.exit(0)
+if "auth" in sys.argv and "status" in sys.argv:
+    print(json.dumps({{"loggedIn": True, "authMethod": "api_key"}})); sys.exit(0)
+sys.stdout.write(json.dumps({{"type": "system", "subtype": "init", "session_id": "sess-grp"}}) + "\n")
+sys.stdout.flush()
+heal = pathlib.Path({heal:?})
+while True:
+    raw = sys.stdin.readline()
+    if not raw: break
+    frame = json.loads(raw.strip())
+    if frame.get("type") == "user":
+        prompt = frame["message"]["content"][0]["text"]
+        if "repo-web" in prompt and not heal.exists():
+            sys.stdout.write(json.dumps({{"type":"result","is_error":True,"result":"simulated web failure"}}) + "\n")
+            sys.stdout.flush()
+            continue
+        pathlib.Path("data.txt").write_text("done\n")
+        sys.stdout.write(json.dumps({{"type":"assistant","session_id":"sess-grp","message":{{"content":[{{"type":"text","text":"仓库完成"}}]}}}}) + "\n")
+        sys.stdout.write(json.dumps({{"type":"result","subtype":"success","is_error":False,"session_id":"sess-grp"}}) + "\n")
+        sys.stdout.flush()
+"#,
+            heal = heal_flag.to_string_lossy()
+        ),
+    );
+    let desktop = CallerInfo::desktop();
+    let prof = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({"input":{"name":"Grp","providerType":"claude_code","executablePath":mock_agent.to_string_lossy(),"apiKey":"sk-ant-grp-1234","enabled":true}}),
+    )
+    .await
+    .unwrap();
+    let pid = prof["id"].as_str().unwrap().to_string();
+
+    let created = dispatch(
+        &ctx,
+        &desktop,
+        "task_group_create",
+        json!({"input":{
+            "groupTitle":"跨仓导出协议升级",
+            "objective":"升级导出接口并更新前端适配",
+            "workflowId":"fast-thread-v1",
+            "defaultProfileId":pid,
+            "submit":true,
+            "repos":[
+                {"workspacePath":repo_a.to_string_lossy(),"repositoryRef":"repo-api","targetBranch":"main","validationCommands":[["/usr/bin/python3","check.py"]]},
+                {"workspacePath":repo_b.to_string_lossy(),"repositoryRef":"repo-web","targetBranch":"main","validationCommands":[["/usr/bin/python3","check.py"]],"objectiveNote":"同步更新 repo-web"}
+            ]
+        }}),
+    )
+    .await
+    .unwrap();
+    let group_id = created["groupId"].as_str().unwrap().to_string();
+    let tasks = created["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    let id_a = tasks[0]["id"].as_str().unwrap().to_string();
+    let id_b = tasks[1]["id"].as_str().unwrap().to_string();
+
+    // repo-api 进入 AwaitingApproval（默认 delivery_required=true），repo-web 失败
+    wait_for_status(&ctx, &id_a, &[TaskStatus::AwaitingApproval]).await;
+    wait_for_status(&ctx, &id_b, &[TaskStatus::Failed]).await;
+
+    let groups = dispatch(&ctx, &desktop, "task_group_list", json!({}))
+        .await
+        .unwrap();
+    let grp = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["groupId"] == group_id)
+        .unwrap();
+    assert_eq!(grp["total"], 2);
+    assert_eq!(grp["failed"], 1);
+    let members = grp["members"].as_array().unwrap();
+    assert!(
+        members
+            .iter()
+            .any(|m| m["repositoryLabel"] == "repo-api" && m["validationPassed"] == true)
+    );
+    assert!(
+        members
+            .iter()
+            .any(|m| m["repositoryLabel"] == "repo-web" && m["status"] == "FAILED")
+    );
+
+    // 修复 repo-web 条件后调用 task_group_retry_failed，仅重试失败仓库
+    std::fs::write(&heal_flag, "ok").unwrap();
+    let retried = dispatch(
+        &ctx,
+        &desktop,
+        "task_group_retry_failed",
+        json!({"groupId": group_id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retried["retriedTaskIds"], json!([id_b]));
+    wait_for_status(&ctx, &id_b, &[TaskStatus::AwaitingApproval]).await;
+}
+
+#[tokio::test]
+#[ignore = "Real local Agent e2e smoke test (uses installed codex / agy, makes real model calls)"]
+async fn real_local_agent_e2e_smoke() {
+    let discovered = seevon_agent_gateway::discover_local_providers(&[]).await;
+    for p in discovered.iter().filter(|p| p.installed) {
+        println!(
+            "SEEVON_REAL discovered provider={:?} bin={:?} version={:?} protocol={}",
+            p.provider_type, p.executable_path, p.version, p.capabilities.protocol
+        );
+    }
+    let chosen = discovered
+        .iter()
+        .find(|p| p.provider_type == seevon_domain::ProviderType::CodexCli && p.installed)
+        .or_else(|| {
+            discovered.iter().find(|p| {
+                p.provider_type == seevon_domain::ProviderType::Antigravity && p.installed
+            })
+        })
+        .expect("local codex or agy binary should be installed");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("seevon-real"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+
+    let desktop = CallerInfo::desktop();
+    let provider_str = match chosen.provider_type {
+        seevon_domain::ProviderType::CodexCli => "codex_cli",
+        _ => "antigravity",
+    };
+    let prof = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({
+            "input": {
+                "name": "Local Real Provider",
+                "providerType": provider_str,
+                "executablePath": chosen.executable_path,
+                "enabled": true
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let pid = prof["id"].as_str().unwrap().to_string();
+
+    // 1. Real Fast-Track task on isolated temporary Git repo
+    let fast_repo = tmp.path().join("real-fast-repo");
+    std::fs::create_dir_all(fast_repo.join("src")).unwrap();
+    run_git(&fast_repo, &["init", "-b", "main"]).await;
+    run_git(&fast_repo, &["config", "user.name", "Seevon Test"]).await;
+    run_git(&fast_repo, &["config", "user.email", "test@seevon.local"]).await;
+    std::fs::write(
+        fast_repo.join("src/math.py"),
+        "def add(a, b):\n    return 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fast_repo.join("check_math.py"),
+        "import sys\nfrom src.math import add, mul\nassert add(2, 3) == 5\nassert mul(4, 5) == 20\nprint('MATH_OK')\n",
+    )
+    .unwrap();
+    run_git(&fast_repo, &["add", "-A"]).await;
+    run_git(&fast_repo, &["commit", "-m", "init math"]).await;
+
+    let t0 = std::time::Instant::now();
+    let fast_created = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({
+            "input": {
+                "title": "Real Fast-Track Math Smoke",
+                "submit": true,
+                "spec": TaskSpec {
+                    objective: "Edit src/math.py so add(a, b) returns a + b and add mul(a, b) returning a * b. Do not touch check_math.py. Keep your reply concise.".into(),
+                    track: ExecutionTrack::FastThread,
+                    workflow_id: "fast-thread-v1".into(),
+                    permission_mode: seevon_domain::PermissionMode::Auto,
+                    default_profile_id: Some(pid.clone()),
+                    approval: TaskApprovalPolicy {
+                        plan_required: false,
+                        delivery_required: true,
+                    },
+                    execution: TaskExecutionConfig {
+                        workspace_path: Some(fast_repo.to_string_lossy().to_string()),
+                        max_duration_seconds: 180,
+                        validation_commands: vec![vec!["/usr/bin/python3".into(), "check_math.py".into()]],
+                        ..Default::default()
+                    },
+                    deliverables: vec![DeliverableKind::Patch, DeliverableKind::TestReport],
+                    ..Default::default()
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let fast_id = fast_created["id"].as_str().unwrap().to_string();
+    let fast_status = tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            let wb = ctx.intelligence().workbench_view(&fast_id).await.unwrap();
+            if matches!(
+                wb.task.status,
+                TaskStatus::AwaitingApproval | TaskStatus::Failed | TaskStatus::Delivered
+            ) {
+                break wb;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("real fast-track task timed out");
+    let fast_ms = t0.elapsed().as_millis();
+    println!(
+        "SEEVON_REAL fast provider={} status={:?} ms={} delivery_ready={} val_passed={:?} error={:?}",
+        provider_str,
+        fast_status.task.status,
+        fast_ms,
+        fast_status.delivery_ready,
+        fast_status
+            .latest_validation
+            .as_ref()
+            .map(|v| v.is_passed()),
+        fast_status
+            .latest_run
+            .as_ref()
+            .and_then(|r| r.error.clone()),
+    );
+    assert_eq!(fast_status.task.status, TaskStatus::AwaitingApproval);
+    assert!(fast_status.delivery_ready);
+    assert!(fast_status.latest_validation.as_ref().unwrap().is_passed());
+
+    // 2. Real Visual-Edited Multi-Node DAG (2 parallel developer nodes -> integrate -> review -> verify)
+    let dag_repo = tmp.path().join("real-dag-repo");
+    std::fs::create_dir_all(dag_repo.join("backend")).unwrap();
+    std::fs::create_dir_all(dag_repo.join("frontend")).unwrap();
+    run_git(&dag_repo, &["init", "-b", "main"]).await;
+    run_git(&dag_repo, &["config", "user.name", "Seevon Test"]).await;
+    run_git(&dag_repo, &["config", "user.email", "test@seevon.local"]).await;
+    std::fs::write(dag_repo.join("backend/api.py"), "VERSION = 'v0'\n").unwrap();
+    std::fs::write(dag_repo.join("frontend/ui.py"), "API_VER = 'v0'\n").unwrap();
+    std::fs::write(
+        dag_repo.join("check_all.py"),
+        "import pathlib\nassert 'v2' in pathlib.Path('backend/api.py').read_text()\nassert 'v2' in pathlib.Path('frontend/ui.py').read_text()\nprint('DAG_OK')\n",
+    )
+    .unwrap();
+    run_git(&dag_repo, &["add", "-A"]).await;
+    run_git(&dag_repo, &["commit", "-m", "init dag"]).await;
+
+    let t1 = std::time::Instant::now();
+    let dag_created = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({
+            "input": {
+                "title": "Real Multi-Node DAG Smoke",
+                "submit": true,
+                "spec": TaskSpec {
+                    objective: "Upgrade backend/api.py VERSION to 'v2' and frontend/ui.py API_VER to 'v2'.".into(),
+                    track: ExecutionTrack::GovernedWorkflow,
+                    workflow_id: "dynamic-v1".into(),
+                    permission_mode: seevon_domain::PermissionMode::Auto,
+                    default_profile_id: Some(pid),
+                    approval: TaskApprovalPolicy {
+                        plan_required: false,
+                        delivery_required: true,
+                    },
+                    execution: TaskExecutionConfig {
+                        workspace_path: Some(dag_repo.to_string_lossy().to_string()),
+                        max_parallel_nodes: 2,
+                        max_duration_seconds: 300,
+                        validation_commands: vec![vec!["/usr/bin/python3".into(), "check_all.py".into()]],
+                        ..Default::default()
+                    },
+                    deliverables: vec![DeliverableKind::Patch, DeliverableKind::TestReport],
+                    custom_nodes: vec![
+                        seevon_domain::PlanNode {
+                            id: "backend".into(),
+                            title: "后端升级".into(),
+                            objective: "Edit backend/api.py so VERSION = 'v2'. Only touch backend/api.py.".into(),
+                            role: seevon_domain::RoleKind::Developer,
+                            depends_on: vec![],
+                            write_paths: vec!["backend".into()],
+                            timeout_seconds: 180,
+                            ..Default::default()
+                        },
+                        seevon_domain::PlanNode {
+                            id: "frontend".into(),
+                            title: "前端升级".into(),
+                            objective: "Edit frontend/ui.py so API_VER = 'v2'. Only touch frontend/ui.py.".into(),
+                            role: seevon_domain::RoleKind::Developer,
+                            depends_on: vec![],
+                            write_paths: vec!["frontend".into()],
+                            timeout_seconds: 180,
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let dag_id = dag_created["id"].as_str().unwrap().to_string();
+    // dynamic-v1 requires plan approval -> approve v1 automatically after verifying plan was created
+    let plan_wb = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let wb = ctx.intelligence().workbench_view(&dag_id).await.unwrap();
+            if wb.task.status == TaskStatus::AwaitingApproval && wb.task.plan.is_some() {
+                break wb;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("real dag plan approval wait timed out");
+    let plan_aid = plan_wb
+        .approvals
+        .iter()
+        .find(|a| a.subject_type == "plan" && a.status == seevon_domain::ApprovalStatus::Pending)
+        .unwrap()
+        .id
+        .clone();
+    ctx.intelligence()
+        .decide_approval(&desktop, &dag_id, plan_aid, Some(1), true, None, None)
+        .await
+        .unwrap();
+
+    let dag_status = tokio::time::timeout(Duration::from_secs(240), async {
+        loop {
+            let wb = ctx.intelligence().workbench_view(&dag_id).await.unwrap();
+            if matches!(
+                wb.task.status,
+                TaskStatus::AwaitingApproval | TaskStatus::Failed | TaskStatus::Delivered
+            ) && wb.task.plan.as_ref().is_some_and(|p| p.frozen)
+                && !wb.session_live
+            {
+                break wb;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .expect("real dag task timed out");
+    let dag_ms = t1.elapsed().as_millis();
+    let usage_events = dag_status
+        .aggregate
+        .workflow
+        .iter()
+        .filter(|e| matches!(e, seevon_domain::WorkflowChange::Usage { .. }))
+        .count();
+    println!(
+        "SEEVON_REAL dag status={:?} ms={} delivery_ready={} val_passed={:?} attempts={} usage_events={} error={:?}",
+        dag_status.task.status,
+        dag_ms,
+        dag_status.delivery_ready,
+        dag_status.latest_validation.as_ref().map(|v| v.is_passed()),
+        dag_status.node_attempts.len(),
+        usage_events,
+        dag_status.latest_run.as_ref().and_then(|r| r.error.clone()),
+    );
+    assert_eq!(dag_status.task.status, TaskStatus::AwaitingApproval);
+    assert!(dag_status.delivery_ready);
+    assert!(dag_status.latest_validation.as_ref().unwrap().is_passed());
 }

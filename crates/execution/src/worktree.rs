@@ -235,15 +235,24 @@ impl WorktreeManager {
 
         // 若该任务的隔离 Worktree 尚不存在（非崩溃恢复重连），创建全新隔离检出
         if !worktree_dir.join(".git").exists() {
-            let _ = run_git(&canon_repo, &["worktree", "prune"]).await;
             let wt_str = worktree_dir.to_string_lossy().to_string();
             run_git(
                 &canon_repo,
-                &["worktree", "add", "-B", &branch_name, &wt_str, &base_commit],
+                &["worktree", "add", "-b", &branch_name, &wt_str, &base_commit],
             )
             .await?;
         }
 
+        if worktree_dir.is_symlink()
+            || worktree_dir.parent().is_some_and(Path::is_symlink)
+            || !worktree_dir.join(".git").is_file()
+            || resolve_git_common_dir(&worktree_dir).await? != git_common_dir
+            || git_stdout(&worktree_dir, &["symbolic-ref", "--short", "HEAD"]).await? != branch_name
+        {
+            return Err(Error::Conflict(
+                "隔离工作区归属或分支发生变化，已停止写入".into(),
+            ));
+        }
         ensure_seevon_git_exclude(&worktree_dir, Some(&git_common_dir)).await;
         tokio::fs::create_dir_all(worktree_dir.join(".seevon").join("context")).await?;
 
@@ -465,10 +474,173 @@ impl WorktreeManager {
         integration_ws: &PreparedWorkspace,
         node_branches: &[String],
     ) -> Result<IntegrationOutcome> {
+        let root = &integration_ws.root_path;
+        let head = git_stdout(root, &["rev-parse", "HEAD"]).await?;
+        let staging = self
+            .paths
+            .worktrees_dir()
+            .join(format!("integration-{}", uuid::Uuid::new_v4()));
+        let dir = staging.to_string_lossy().to_string();
+        run_git(root, &["worktree", "add", "--detach", &dir, &head]).await?;
+        let result = Self::merge_staged(&staging, node_branches).await;
+        let cleanup = run_git(root, &["worktree", "remove", "--force", &dir]).await;
+        let outcome = result?;
+        cleanup?;
+        if let IntegrationOutcome::Merged { commit_hash, .. } = &outcome {
+            if git_stdout(root, &["rev-parse", "HEAD"]).await? != head {
+                return Err(Error::Conflict("集成期间基线变化，请重新核对".into()));
+            }
+            run_git(root, &["merge", "--ff-only", commit_hash]).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Only a directly owned, clean child whose exact commit is reachable from the
+    /// task branch is eligible. A fresh check is performed on every release.
+    pub async fn inspect_child(
+        &self,
+        main: &PreparedWorkspace,
+        task: &str,
+        attempt: &seevon_domain::NodeAttempt,
+        commit: &str,
+        release: bool,
+    ) -> Result<u64> {
+        let blocked = || Error::Conflict("工作区归属未知、仍有本地文件或提交尚未集成".into());
+        let path = Path::new(attempt.worktree_path.as_deref().ok_or_else(blocked)?);
+        let expected = self
+            .paths
+            .worktrees_dir()
+            .join(format!("{}-nodes", sanitize_segment(task)));
+        let branch = attempt.branch_name.as_deref().ok_or_else(blocked)?;
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(blocked)?;
+        if main.checkout_mode != CheckoutMode::IsolatedWorktree
+            || path.parent() != Some(&expected)
+            || path.is_symlink()
+            || expected.is_symlink()
+            || !path.join(".git").is_file()
+            || branch
+                != format!(
+                    "seevon/task-{}-{}",
+                    short_slug(task, 12),
+                    sanitize_segment(name)
+                )
+            || resolve_git_common_dir(path).await?
+                != resolve_git_common_dir(&main.root_path).await?
+            || git_stdout(path, &["symbolic-ref", "--short", "HEAD"]).await? != branch
+            || git_stdout(path, &["rev-parse", "HEAD"]).await? != commit
+            || !git_stdout(
+                path,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--untracked-files=all",
+                ],
+            )
+            .await?
+            .is_empty()
+            || run_git(
+                &main.root_path,
+                &["merge-base", "--is-ancestor", commit, "HEAD"],
+            )
+            .await
+            .is_err()
+        {
+            return Err(blocked());
+        }
+        let dir = path.to_owned();
+        let total = tokio::task::spawn_blocking(move || tree_size(&dir))
+            .await
+            .map_err(|e| Error::Other(e.to_string()))??;
+        if release {
+            run_git(
+                &main.root_path,
+                &["worktree", "remove", &path.to_string_lossy()],
+            )
+            .await?;
+            run_git(
+                &main.root_path,
+                &["update-ref", "-d", &format!("refs/heads/{branch}"), commit],
+            )
+            .await?;
+        }
+        Ok(total)
+    }
+
+    pub async fn child_patch(
+        &self,
+        main: &PreparedWorkspace,
+        from: &str,
+        to: &str,
+    ) -> Result<String> {
+        if !self.has_commit(main, from).await || !self.has_commit(main, to).await {
+            return Err(Error::Other("节点提交已不可用".into()));
+        }
+        git_stdout(
+            &main.root_path,
+            &["diff", "--no-ext-diff", "--no-textconv", from, to, "--"],
+        )
+        .await
+    }
+
+    pub async fn head(&self, ws: &PreparedWorkspace) -> Result<String> {
+        git_stdout(&ws.root_path, &["rev-parse", "HEAD"]).await
+    }
+
+    pub async fn changed_files(&self, ws: &PreparedWorkspace, base: &str) -> Result<Vec<String>> {
+        let output = run_git(
+            &ws.root_path,
+            &[
+                "diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                base,
+                "HEAD",
+                "--",
+            ],
+        )
+        .await?;
+        let text = String::from_utf8(output.stdout)
+            .map_err(|_| Error::Other("无法核验非 UTF-8 文件名".into()))?;
+        Ok(text.split_terminator('\0').map(String::from).collect())
+    }
+
+    pub async fn check_ancestry(&self, ws: &PreparedWorkspace, base: &str) -> Result<()> {
+        if !self.has_commit(ws, base).await
+            || run_git(
+                &ws.root_path,
+                &["merge-base", "--is-ancestor", base, "HEAD"],
+            )
+            .await
+            .is_err()
+        {
+            return Err(Error::Conflict(
+                "工作区与冻结基线不一致，请核对分支或从检查点新建".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn has_commit(&self, ws: &PreparedWorkspace, sha: &str) -> bool {
+        sha.len() >= 40
+            && sha.bytes().all(|b| b.is_ascii_hexdigit())
+            && run_git(
+                &ws.root_path,
+                &["cat-file", "-e", &format!("{sha}^{{commit}}")],
+            )
+            .await
+            .is_ok()
+    }
+
+    async fn merge_staged(root: &Path, node_branches: &[String]) -> Result<IntegrationOutcome> {
         let mut merged = Vec::new();
         for branch in node_branches {
             let res = run_git(
-                &integration_ws.root_path,
+                root,
                 &[
                     "-c",
                     "user.name=Seevon Integrator",
@@ -481,20 +653,20 @@ impl WorktreeManager {
                 ],
             )
             .await;
-            if res.is_err() {
-                let conflicts_raw = git_stdout(
-                    &integration_ws.root_path,
-                    &["diff", "--name-only", "--diff-filter=U"],
-                )
-                .await
-                .unwrap_or_default();
+            if let Err(error) = res {
+                let conflicts_raw = git_stdout(root, &["diff", "--name-only", "--diff-filter=U"])
+                    .await
+                    .unwrap_or_default();
                 let conflicting_files: Vec<String> = conflicts_raw
                     .lines()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .collect();
-                let _ = run_git(&integration_ws.root_path, &["merge", "--abort"]).await;
+                let _ = run_git(root, &["merge", "--abort"]).await;
+                if conflicting_files.is_empty() {
+                    return Err(error);
+                }
                 return Ok(IntegrationOutcome::Conflict {
                     conflicted_branch: branch.clone(),
                     conflicting_files,
@@ -503,9 +675,8 @@ impl WorktreeManager {
             merged.push(branch.clone());
         }
 
-        let commit_hash = git_stdout(&integration_ws.root_path, &["rev-parse", "HEAD"]).await?;
-        let tree_hash =
-            git_stdout(&integration_ws.root_path, &["rev-parse", "HEAD^{tree}"]).await?;
+        let commit_hash = git_stdout(root, &["rev-parse", "HEAD"]).await?;
+        let tree_hash = git_stdout(root, &["rev-parse", "HEAD^{tree}"]).await?;
         Ok(IntegrationOutcome::Merged {
             commit_hash,
             tree_hash,
@@ -763,4 +934,20 @@ pub(crate) fn parse_porcelain_z_paths(bytes: &[u8]) -> Vec<String> {
         }
     }
     paths
+}
+
+fn tree_size(root: &Path) -> Result<u64> {
+    let mut dirs = vec![root.to_owned()];
+    let mut bytes = 0;
+    while let Some(path) = dirs.pop() {
+        for entry in std::fs::read_dir(path)? {
+            let e = entry?;
+            if e.file_type()?.is_dir() {
+                dirs.push(e.path())
+            } else if e.file_type()?.is_file() {
+                bytes += e.metadata()?.len()
+            }
+        }
+    }
+    Ok(bytes)
 }

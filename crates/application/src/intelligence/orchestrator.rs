@@ -30,7 +30,7 @@ use seevon_execution::{
 };
 use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{Mutex, Notify};
 
 use crate::context::{ATTENTION_EVENT, AppContext, SETTINGS_CHANGED_EVENT, TASKS_EVENT};
 use crate::intelligence::context_builder::build_context_snapshot;
@@ -40,6 +40,14 @@ use crate::intelligence::deliverable::{
 };
 use crate::policy::CallerInfo;
 
+use seevon_domain::{NodeRequest, WorkflowChange as Change};
+pub mod actions;
+mod coordination;
+pub mod groups;
+mod planning;
+mod schedule;
+use coordination::*;
+pub use groups::{CreateTaskGroupInput, CreateTaskGroupOutput, GroupRepoInput, RetryGroupOutput};
 const WORKSPACE_LEASE_TTL_MS: i64 = 60_000;
 
 struct LeaseRelease {
@@ -77,6 +85,8 @@ pub struct TaskWorkbenchView {
     pub artifacts: Vec<Artifact>,
     pub links: Vec<ObjectLink>,
     pub session_live: bool,
+    pub held_nodes: Vec<String>,
+    pub delivery_ready: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,6 +106,12 @@ pub struct SteerOutcome {
 }
 
 struct ActiveTaskControl {
+    upstream: StdMutex<HashMap<String, HashMap<String, String>>>,
+    held: StdMutex<HashSet<String>>,
+    hibernated: StdMutex<HashSet<String>>,
+    nodes: StdMutex<HashMap<String, Arc<ActiveTaskControl>>>,
+    node: Option<(String, String)>,
+    replies: Mutex<()>,
     run_id: String,
     session: StdMutex<Option<Arc<dyn AgentSession>>>,
     capabilities: StdMutex<Option<AgentCapabilities>>,
@@ -105,11 +121,23 @@ struct ActiveTaskControl {
     cancel_requested: std::sync::atomic::AtomicBool,
     pause_requested: std::sync::atomic::AtomicBool,
     profile_switch_requested: std::sync::atomic::AtomicBool,
+    hibernate_requested: std::sync::atomic::AtomicBool,
+    hibernate_reason: StdMutex<Option<String>>,
+    idle_hibernate_seconds: std::sync::atomic::AtomicU64,
 }
 
 impl ActiveTaskControl {
     fn new(run_id: String) -> Arc<Self> {
+        Self::build(run_id, None)
+    }
+    fn build(run_id: String, node: Option<(String, String)>) -> Arc<Self> {
         Arc::new(Self {
+            node,
+            held: StdMutex::default(),
+            hibernated: StdMutex::default(),
+            upstream: StdMutex::default(),
+            nodes: StdMutex::default(),
+            replies: Mutex::new(()),
             run_id,
             session: StdMutex::new(None),
             capabilities: StdMutex::new(None),
@@ -119,6 +147,9 @@ impl ActiveTaskControl {
             cancel_requested: std::sync::atomic::AtomicBool::new(false),
             pause_requested: std::sync::atomic::AtomicBool::new(false),
             profile_switch_requested: std::sync::atomic::AtomicBool::new(false),
+            hibernate_requested: std::sync::atomic::AtomicBool::new(false),
+            hibernate_reason: StdMutex::new(None),
+            idle_hibernate_seconds: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -181,6 +212,7 @@ impl IntelligenceRuntime {
             ctl.pause_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             ctl.wake.notify_waiters();
+            ctl.stop_nodes().await;
             if let Some(sess) = ctl.current_session() {
                 let _ = sess.close().await;
             }
@@ -297,7 +329,16 @@ impl IntelligenceRuntime {
         let artifacts = agg.artifacts.clone();
         let session_live = self.active.lock().await.contains_key(task_id);
 
+        let held_nodes = self
+            .active
+            .lock()
+            .await
+            .get(task_id)
+            .map(|ctl| ctl.held.lock().unwrap().iter().cloned().collect())
+            .unwrap_or_default();
         Ok(TaskWorkbenchView {
+            delivery_ready: agg.is_candidate_verified(),
+            held_nodes,
             task,
             aggregate: agg,
             latest_run,
@@ -655,6 +696,9 @@ impl IntelligenceRuntime {
 
     pub async fn interrupt_task(&self, task_id: &str, reason: Option<String>) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
+        if reload_task(&ctx, task_id).await?.spec.track == ExecutionTrack::GovernedWorkflow {
+            return self.pause_task(task_id, None).await;
+        }
         let live_ctl = self.active.lock().await.get(task_id).cloned();
         let mut interrupted_turn = "active-turn".to_string();
         if let Some(ctl) = live_ctl {
@@ -692,6 +736,13 @@ impl IntelligenceRuntime {
         expected_revision: Option<u32>,
     ) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
+        if self.active.lock().await.contains_key(task_id)
+            && reload_task(&ctx, task_id).await?.spec.track == ExecutionTrack::GovernedWorkflow
+        {
+            return Err(Error::Conflict(
+                "请先暂停分工并等待节点停止，再回退检查点".into(),
+            ));
+        }
         // 若当前存在运行中轮次，先优雅中断再回退工作树
         if let Some(ctl) = self.active.lock().await.get(task_id).cloned()
             && let (Some(sess), Some(turn_id)) = (ctl.current_session(), ctl.current_turn_id())
@@ -824,6 +875,27 @@ impl IntelligenceRuntime {
     ) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
         let tid = task_id.to_string();
+        let aggregate = load_aggregate(&ctx, task_id).await?;
+        let requests: Vec<_> = aggregate
+            .requests()
+            .filter(|r| r.permission.is_none() && r.status == "pending")
+            .collect();
+        if !requests.is_empty()
+            || aggregate
+                .task
+                .as_ref()
+                .is_some_and(|t| t.spec.track == ExecutionTrack::GovernedWorkflow)
+        {
+            if requests.len() != 1 {
+                return Err(Error::Conflict("请选择具体节点的待答问题".into()));
+            }
+            aggregate
+                .check_revision(expected_revision)
+                .map_err(|e| Error::Conflict(e.to_string()))?;
+            return self
+                .reply_to_node(task_id, &requests[0].id, answers, None)
+                .await;
+        }
         let ans_for_cmd = answers.clone();
         let (task, envs) = ctx
             .run_ws(move |ws| {
@@ -896,23 +968,6 @@ impl IntelligenceRuntime {
             .await?
             .ok_or_else(|| Error::Other(format!("审批单不存在：{approval_id}")))?;
 
-        // 若是 `.seevon/worktree.toml` 钩子配方哈希审批通过，持久化记录该仓库配方 SHA-256 白名单
-        if approved
-            && approval_record.subject_type == "worktree_hook"
-            && let Some(ref payload_str) = approval_record.payload_json
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(payload_str)
-            && let (Some(repo_path), Some(sha)) = (
-                val.get("repoPath").and_then(|v| v.as_str()),
-                val.get("configSha256").and_then(|v| v.as_str()),
-            )
-        {
-            let rp = repo_path.to_string();
-            let sh = sha.to_string();
-            let actor = caller.actor.clone();
-            ctx.run_ws(move |ws| ws.approve_worktree_hook(&rp, &sh, &actor))
-                .await?;
-        }
-
         let tid = task_id.to_string();
         let actor_name = caller.actor.clone();
         let note_clone = note.clone();
@@ -932,6 +987,23 @@ impl IntelligenceRuntime {
                 )
             })
             .await?;
+        // 若是 `.seevon/worktree.toml` 钩子配方哈希审批通过，持久化记录该仓库配方 SHA-256 白名单
+        if approved
+            && approval_record.subject_type == "worktree_hook"
+            && let Some(ref payload_str) = approval_record.payload_json
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(payload_str)
+            && let (Some(repo_path), Some(sha)) = (
+                val.get("repoPath").and_then(|v| v.as_str()),
+                val.get("configSha256").and_then(|v| v.as_str()),
+            )
+        {
+            let rp = repo_path.to_string();
+            let sh = sha.to_string();
+            let actor = caller.actor.clone();
+            ctx.run_ws(move |ws| ws.approve_worktree_hook(&rp, &sh, &actor))
+                .await?;
+        }
+
         ctx.publish_task_events(&envs);
 
         let live_ctl = self.active.lock().await.get(task_id).cloned();
@@ -950,7 +1022,7 @@ impl IntelligenceRuntime {
                     .await;
             }
             ctl.wake.notify_waiters();
-        } else if task.status == TaskStatus::Running {
+        } else if matches!(task.status, TaskStatus::Running | TaskStatus::Planning) {
             self.spawn_task_execution(task_id.to_string()).await;
         }
         Ok(task)
@@ -958,14 +1030,6 @@ impl IntelligenceRuntime {
 
     pub async fn pause_task(&self, task_id: &str, expected_revision: Option<u32>) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
-        if let Some(ctl) = self.active.lock().await.get(task_id).cloned() {
-            ctl.pause_requested
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            if let (Some(sess), Some(turn_id)) = (ctl.current_session(), ctl.current_turn_id()) {
-                let _ = sess.interrupt_turn(turn_id).await;
-            }
-            ctl.wake.notify_waiters();
-        }
         let tid = task_id.to_string();
         let (task, envs) = ctx
             .run_ws(move |ws| {
@@ -981,6 +1045,15 @@ impl IntelligenceRuntime {
             })
             .await?;
         ctx.publish_task_events(&envs);
+        if let Some(ctl) = self.active.lock().await.get(task_id).cloned() {
+            ctl.pause_requested
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            ctl.stop_nodes().await;
+            if let (Some(sess), Some(turn_id)) = (ctl.current_session(), ctl.current_turn_id()) {
+                let _ = sess.interrupt_turn(turn_id).await;
+            }
+            ctl.wake.notify_waiters();
+        }
         Ok(task)
     }
 
@@ -999,13 +1072,13 @@ impl IntelligenceRuntime {
             .task
             .ok_or_else(|| Error::Other("自主任务不存在".into()))?;
 
-        let target = if cur_task.status == TaskStatus::Paused {
-            agg.resume_target_status
-                .filter(|s| cur_task.status.can_transition_to(*s))
-                .unwrap_or(TaskStatus::Running)
-        } else {
-            TaskStatus::Running
-        };
+        if cur_task.status != TaskStatus::Paused || self.active.lock().await.contains_key(task_id) {
+            return Err(Error::Conflict("请等待原会话完全暂停后再恢复".into()));
+        }
+        let target = agg
+            .resume_target_status
+            .filter(|s| cur_task.status.can_transition_to(*s))
+            .unwrap_or(TaskStatus::Running);
 
         let tid2 = task_id.to_string();
         let (task, envs) = ctx
@@ -1056,6 +1129,7 @@ impl IntelligenceRuntime {
         if let Some(ctl) = self.active.lock().await.get(task_id).cloned() {
             ctl.cancel_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            ctl.stop_nodes().await;
             if let (Some(sess), Some(turn_id)) = (ctl.current_session(), ctl.current_turn_id()) {
                 let _ = sess.interrupt_turn(turn_id).await;
             }
@@ -1084,16 +1158,28 @@ impl IntelligenceRuntime {
 
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
         let ctx = self.upgrade_ctx()?;
+        let agg = load_aggregate(&ctx, task_id).await?;
+        let governed = agg
+            .task
+            .as_ref()
+            .is_some_and(|t| t.spec.track == ExecutionTrack::GovernedWorkflow);
+        if governed && self.active.lock().await.contains_key(task_id) {
+            return Err(Error::Conflict(
+                "请先停止任务，等待所有节点关闭后再删除记录".into(),
+            ));
+        }
         if let Some(ctl) = self.active.lock().await.remove(task_id) {
             ctl.cancel_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            ctl.stop_nodes().await;
             if let Some(sess) = ctl.current_session() {
                 let _ = sess.close().await;
             }
             ctl.wake.notify_waiters();
         }
 
-        if let Ok(Some(ws)) = self.load_or_reconstruct_workspace(&ctx, task_id).await {
+        // Removing a governed task is a metadata operation. Keep worktrees, branches and recovery refs.
+        if !governed && let Ok(Some(ws)) = self.load_or_reconstruct_workspace(&ctx, task_id).await {
             let mgr = WorktreeManager::new(ctx.paths.clone());
             let cp_store = CheckpointStore::new(ctx.paths.clone());
             if let Some(ref repo) = ws.repo_path {
@@ -1113,6 +1199,31 @@ impl IntelligenceRuntime {
 
     /// 手动或自动运行 D-10 非 Agent 独立验收门禁。
     pub async fn run_validation(self: &Arc<Self>, task_id: &str) -> Result<ValidationResult> {
+        let ctx = self.upgrade_ctx()?;
+        let state = load_aggregate(&ctx, task_id).await?;
+        if state
+            .task
+            .as_ref()
+            .is_some_and(|t| t.spec.track == ExecutionTrack::GovernedWorkflow)
+            && (self.active.lock().await.contains_key(task_id)
+                || state.has_open_feedback()
+                || !state
+                    .candidate_hash
+                    .as_ref()
+                    .is_some_and(|hash| state.review_passes(hash))
+                || state
+                    .task
+                    .as_ref()
+                    .is_none_or(|t| t.status != TaskStatus::Verifying))
+        {
+            return Err(Error::Conflict(
+                "需等待运行结束、解决意见并通过当前版本的审查后再验收".into(),
+            ));
+        }
+        self.validate_candidate(task_id).await
+    }
+
+    async fn validate_candidate(self: &Arc<Self>, task_id: &str) -> Result<ValidationResult> {
         let ctx = self.upgrade_ctx()?;
         let tid = task_id.to_string();
         let task = ctx
@@ -1217,13 +1328,17 @@ impl IntelligenceRuntime {
                 let _ = ctx.run_ws(move |ws| ws.save_workflow_run(&r_done)).await;
                 continue;
             }
-            if matches!(
-                task.status,
-                TaskStatus::Queued
-                    | TaskStatus::Contextualizing
-                    | TaskStatus::Planning
-                    | TaskStatus::Running
-            ) {
+            let orphaned=task.spec.track==ExecutionTrack::GovernedWorkflow
+                && load_aggregate(&ctx,&task.id).await?.workflow.iter().any(|e|matches!(e,Change::Attempt{record} if record.run_id==run.id && record.finished_at.is_none()));
+            if orphaned
+                || matches!(
+                    task.status,
+                    TaskStatus::Queued
+                        | TaskStatus::Contextualizing
+                        | TaskStatus::Planning
+                        | TaskStatus::Running
+                )
+            {
                 self.spawn_task_execution(task.id.clone()).await;
                 resumed += 1;
             }
@@ -1253,7 +1368,11 @@ impl IntelligenceRuntime {
         let runtime = self.clone();
         tokio::spawn(async move {
             let outcome = Box::pin(runtime.drive_task_lifecycle(&task_id, &run_id, &ctl)).await;
+            ctl.stop_nodes().await;
             runtime.active.lock().await.remove(&task_id);
+            if let Ok(ctx) = runtime.upgrade_ctx() {
+                ctx.emit_empty(TASKS_EVENT);
+            }
             if let Err(err) = outcome
                 && let Ok(ctx) = runtime.upgrade_ctx()
             {
@@ -1344,13 +1463,21 @@ impl IntelligenceRuntime {
             return Ok(());
         }
 
+        // Only reconcile unknown processes while holding the task's exclusive run lock.
+        if task.spec.track == ExecutionTrack::GovernedWorkflow
+            && settle_interrupted(&ctx, &agg, None).await?
+        {
+            return Err(Error::Conflict(
+                "上次节点执行失联。未收回任何工作区，请先核实进程，再从新目录重试".into(),
+            ));
+        }
         // 1. 准备或复用三态工作区 + 获取单调递增 Fencing Token 工作区租约
         let prev_run = {
             let t = task_id.to_string();
             ctx.run_ws(move |ws| ws.get_latest_workflow_run(&t)).await?
         };
         let attempt_no = prev_run.as_ref().map(|r| r.attempt + 1).unwrap_or(1);
-        let prepared_ws = self
+        let mut prepared_ws = self
             .prepare_and_persist_workspace(&ctx, &task, run_id, ctl)
             .await?;
 
@@ -1422,6 +1549,26 @@ impl IntelligenceRuntime {
             }
         };
 
+        if task.spec.track == ExecutionTrack::GovernedWorkflow
+            && let Some(old) = &prev_run
+            && old.base_commit != prepared_ws.base_commit
+            && old.checkout_mode == CheckoutMode::IsolatedWorktree
+        {
+            if task.plan.is_some() {
+                return Err(Error::Conflict(
+                    "目标仓库基线已变化，请生成新方案确认差异后继续".into(),
+                ));
+            }
+            if let Some(original) = old.base_commit.as_deref() {
+                WorktreeManager::new(ctx.paths.clone())
+                    .check_ancestry(&prepared_ws, original)
+                    .await?;
+                change(&ctx,task_id,run_id,Change::Notice{ node_id:"plan".into(),
+                    message:format!("目标仓库已从 {} 移动到 {}。本任务仍保留原隔离基线，交付前请比对目标分支。",original,prepared_ws.base_commit.as_deref().unwrap_or("未知"))
+                }).await?;
+                prepared_ws.base_commit = old.base_commit.clone();
+            }
+        }
         let mut wf_run = WorkflowRun {
             id: run_id.to_string(),
             task_id: task_id.to_string(),
@@ -1454,9 +1601,29 @@ impl IntelligenceRuntime {
             },
             result = async {
                 save_run(&ctx,&wf_run).await?;
-                self.execute_dual_track(&ctx,&mut task,&mut agg,&mut wf_run,&prepared_ws,ctl).await
+                if task.spec.track==ExecutionTrack::GovernedWorkflow{
+                    let budget=task.spec.execution.max_duration_seconds;
+                    if budget==0 || task.spec.execution.max_parallel_nodes==0{return Err(Error::Other("时长或并发预算为零".into()))}
+                    tokio::time::timeout(Duration::from_secs(budget.min(3600)),self.execute_dual_track(&ctx,&mut task,&mut agg,&mut wf_run,&prepared_ws,ctl)).await
+                        .map_err(|_|Error::Other("本次运行超出时间上限，已停止派发。请核实节点再继续".into()))?
+                }else{self.execute_dual_track(&ctx,&mut task,&mut agg,&mut wf_run,&prepared_ws,ctl).await}
             } => result,
         };
+        ctl.stop_nodes().await;
+        if exec_res.is_err()
+            || !ctl.nodes.lock().unwrap().is_empty()
+            || ctl
+                .cancel_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            || ctl
+                .pause_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            let _guard = ctl.replies.lock().await;
+            if let Ok(current) = load_aggregate(&ctx, task_id).await {
+                let _ = settle_interrupted(&ctx, &current, Some(run_id)).await;
+            }
+        }
         let rel_wk = lease.workspace_key.clone();
         let rel_ft = lease.fencing_token;
         release.released = ctx
@@ -1534,11 +1701,15 @@ impl IntelligenceRuntime {
             .await?;
         }
 
-        if task.plan.is_none() {
+        if task.spec.track == ExecutionTrack::GovernedWorkflow {
+            if !self
+                .plan_before_build(ctx, task, wf_run, ws, &built_ctx.prompt_bundle, ctl)
+                .await?
+            {
+                return Ok(());
+            }
+        } else if task.plan.is_none() {
             let plan = build_plan_for_spec(&task.spec)?;
-            let plan_approval_id = (task.spec.track == ExecutionTrack::GovernedWorkflow
-                && task.spec.requires_plan_approval())
-            .then(|| uuid::Uuid::new_v4().to_string());
             *task = exec_cmd(
                 ctx,
                 &task.id,
@@ -1546,22 +1717,10 @@ impl IntelligenceRuntime {
                 TaskCommand::CreatePlan {
                     expected_revision: None,
                     plan,
-                    approval_id: plan_approval_id,
+                    approval_id: None,
                 },
             )
             .await?;
-        }
-
-        // 若受治理工作流要求前置计划审批，挂起等待人工批准
-        if task.status == TaskStatus::AwaitingApproval {
-            wait_until_unblocked(ctx, &task.id, ctl).await?;
-            if check_early_stop(ctx, &task.id, ctl).await? {
-                return Ok(());
-            }
-            *task = reload_task(ctx, &task.id).await?;
-            if task.status != TaskStatus::Running && task.status != TaskStatus::Planning {
-                return Ok(());
-            }
         }
 
         // 阶段 C：按双轨路由进入 FastThread 或 GovernedWorkflow 执行器
@@ -1835,7 +1994,7 @@ impl IntelligenceRuntime {
                 }
 
                 // 进入 D-10 非 Agent 独立验收门禁（VAL-01）
-                let val_res = self.run_validation(&task.id).await?;
+                let val_res = self.validate_candidate(&task.id).await?;
                 *task = reload_task(ctx, &task.id).await?;
 
                 if val_res.is_passed() {
@@ -1918,7 +2077,7 @@ impl IntelligenceRuntime {
             // 当前已无待派发追问但工作区此前已有改动：执行一次独立验收收敛状态
             let _ = sess.close().await;
             *ctl.session.lock().unwrap() = None;
-            let val_res = self.run_validation(&task.id).await?;
+            let val_res = self.validate_candidate(&task.id).await?;
             *task = reload_task(ctx, &task.id).await?;
             if val_res.is_passed() && !task.spec.approval.delivery_required {
                 let _ = self
@@ -1955,7 +2114,7 @@ impl IntelligenceRuntime {
                 TaskCommand::TransitionStatus {
                     expected_revision: None,
                     next_status: TaskStatus::Running,
-                    reason: Some("开始按拓扑波次执行受治理 DAG 工作流".into()),
+                    reason: Some("开始按依赖就绪顺序执行分工".into()),
                 },
             )
             .await?;
@@ -1965,235 +2124,34 @@ impl IntelligenceRuntime {
             .plan
             .clone()
             .ok_or_else(|| Error::Other("受治理工作流缺少已生成计划 DAG".into()))?;
-        let waves = topological_waves(&plan.nodes)?;
-        let cp_store = CheckpointStore::new(ctx.paths.clone());
-        let mut wave_summaries: Vec<String> = Vec::new();
-
-        for (wave_idx, wave_nodes) in waves.into_iter().enumerate() {
-            if check_early_stop(ctx, &task.id, ctl).await? {
-                return Ok(());
-            }
-
-            // 波次中仅包含纯宿主控制面节点（Integrator / Validator / Delivery）时，由平台自身引擎执行而非拉起 Agent 会话
-            let agent_nodes: Vec<PlanNode> = wave_nodes
-                .into_iter()
-                .filter(|n| {
-                    !matches!(
-                        n.role,
-                        RoleKind::Integrator | RoleKind::Validator | RoleKind::Delivery
-                    )
-                })
-                .collect();
-            if agent_nodes.is_empty() {
-                continue;
-            }
-
-            let is_parallel_wave = agent_nodes.len() > 1
-                && main_ws.checkout_mode != CheckoutMode::ScratchWorkspace
-                && main_ws.repo_path.is_some();
-
-            if !is_parallel_wave {
-                for node in agent_nodes {
-                    if check_early_stop(ctx, &task.id, ctl).await? {
-                        return Ok(());
-                    }
-                    let summary = self
-                        .execute_single_dag_node(
-                            ctx,
-                            task,
-                            wf_run,
-                            &node,
-                            main_ws,
-                            context_bundle,
-                            &wave_summaries.join("\n"),
-                            ctl,
-                        )
-                        .await?;
-                    wave_summaries.push(format!("- [{}] {}: {}", node.id, node.title, summary));
-                    let seq = next_turn_seq(ctx, &task.id).await?;
-                    verify_run_lease(ctx, wf_run).await?;
-                    let cp = cp_store
-                        .capture_turn_checkpoint(
-                            main_ws,
-                            &task.id,
-                            seq,
-                            &format!("DAG 节点 {} 完成", node.title),
-                        )
-                        .await?;
-                    let _ = exec_cmd(
-                        ctx,
-                        &task.id,
-                        Some(&wf_run.id),
-                        TaskCommand::CaptureCheckpoint {
-                            checkpoint: cp.checkpoint,
-                        },
-                    )
-                    .await?;
-                }
-            } else {
-                // 并行波次：每个子节点独立 Sub-Worktree + Semaphore 并发限流 + Integrator 自动合并（PRD §9.2 / AG-04）
-                let repo_path = main_ws.repo_path.clone().unwrap();
-                let (head_commit, _) = cp_store.snapshot_workspace_tree_hash(main_ws).await?;
-                let base_ref = main_ws.base_commit.clone().unwrap_or(head_commit);
-                let approved_hashes = load_approved_hook_hashes(ctx, &repo_path).await?;
-                let sem = Arc::new(Semaphore::new(
-                    task.spec.execution.max_parallel_nodes.max(1) as usize,
-                ));
-                let prior_notes = wave_summaries.join("\n");
-
-                let mut handles = tokio::task::JoinSet::new();
-                for (position, node) in agent_nodes.into_iter().enumerate() {
-                    let permit_sem = sem.clone();
-                    let rt = self.clone();
-                    let c_ctx = ctx.clone();
-                    let c_task = task.clone();
-                    let c_run_id = wf_run.id.clone();
-                    let lease_id = wf_run.lease_id.clone();
-                    let fencing_token = wf_run.fencing_token;
-                    let c_repo = repo_path.clone();
-                    let c_base = base_ref.clone();
-                    let c_hashes = approved_hashes.clone();
-                    let c_ctx_bundle = context_bundle.to_string();
-                    let c_prior = prior_notes.clone();
-                    let c_ctl = ctl.clone();
-
-                    handles.spawn(async move {
-                        let _permit = permit_sem
-                            .acquire_owned()
-                            .await
-                            .map_err(|e| Error::Other(e.to_string()))?;
-                        let mgr = WorktreeManager::new(c_ctx.paths.clone());
-                        let node_ws = mgr
-                            .prepare_node_worktree(
-                                &c_task.id, &node.id, &c_repo, &c_base, &c_hashes,
-                            )
-                            .await?;
-                        let mut dummy_run = WorkflowRun {
-                            id: c_run_id,
-                            task_id: c_task.id.clone(),
-                            attempt: 1,
-                            runtime: c_task.spec.execution.runtime.clone(),
-                            status: "running".into(),
-                            checkout_mode: CheckoutMode::IsolatedWorktree,
-                            worktree_path: Some(node_ws.root_path.to_string_lossy().to_string()),
-                            branch_name: node_ws.branch_name.clone(),
-                            base_commit: node_ws.base_commit.clone(),
-                            external_session_id: None,
-                            active_profile_id: None,
-                            active_turn_id: None,
-                            active_turn_seq: 0,
-                            candidate_hash: None,
-                            lease_id,
-                            fencing_token,
-                            error: None,
-                            started_at: chrono::Utc::now().timestamp_millis(),
-                            updated_at: chrono::Utc::now().timestamp_millis(),
-                        };
-                        let summary_res = rt
-                            .execute_single_dag_node(
-                                &c_ctx,
-                                &c_task,
-                                &mut dummy_run,
-                                &node,
-                                &node_ws,
-                                &c_ctx_bundle,
-                                &c_prior,
-                                &c_ctl,
-                            )
-                            .await;
-                        match summary_res {
-                            Ok(summary) => {
-                                mgr.commit_node_worktree(&node_ws, &node.id, &node.title)
-                                    .await?;
-                                Ok((position, (node, node_ws, summary)))
-                            }
-                            Err(e) => {
-                                let _ = mgr.teardown_workspace(&node_ws, None, true).await;
-                                Err(e)
-                            }
-                        }
-                    });
-                }
-
-                let mut completed = Vec::new();
-                while let Some(res) = handles.join_next().await {
-                    completed.push(res.map_err(|e| Error::Other(e.to_string()))??);
-                }
-                completed.sort_by_key(|(position, _)| *position);
-                let finished_nodes: Vec<_> = completed.into_iter().map(|(_, item)| item).collect();
-
-                let mgr = WorktreeManager::new(ctx.paths.clone());
-                let branch_names: Vec<String> = finished_nodes
-                    .iter()
-                    .filter_map(|(_, nws, _)| nws.branch_name.clone())
-                    .collect();
-
-                verify_run_lease(ctx, wf_run).await?;
-                let merge_outcome = mgr.integrate_node_branches(main_ws, &branch_names).await?;
-                for (_, nws, _) in &finished_nodes {
-                    let _ = mgr.teardown_workspace(nws, None, true).await;
-                }
-
-                match merge_outcome {
-                    IntegrationOutcome::Merged { .. } => {
-                        for (node, _, summary) in finished_nodes {
-                            wave_summaries
-                                .push(format!("- [{}] {}: {}", node.id, node.title, summary));
-                        }
-                        let seq = next_turn_seq(ctx, &task.id).await?;
-                        verify_run_lease(ctx, wf_run).await?;
-                        let cp = cp_store
-                            .capture_turn_checkpoint(
-                                main_ws,
-                                &task.id,
-                                seq,
-                                &format!("并行波次 #{} 合并完成", wave_idx + 1),
-                            )
-                            .await?;
-                        let _ = exec_cmd(
-                            ctx,
-                            &task.id,
-                            Some(&wf_run.id),
-                            TaskCommand::CaptureCheckpoint {
-                                checkpoint: cp.checkpoint.clone(),
-                            },
-                        )
-                        .await?;
-                        let _ = exec_cmd(
-                            ctx,
-                            &task.id,
-                            Some(&wf_run.id),
-                            TaskCommand::CompleteTurn {
-                                turn_id: format!("wave-{}", wave_idx + 1),
-                                turn_seq: seq,
-                                summary: format!(
-                                    "并行波次 #{} 已由 Integrator 无冲突合并",
-                                    wave_idx + 1
-                                ),
-                                candidate_hash: Some(cp.checkpoint.tree_hash),
-                            },
-                        )
-                        .await?;
-                    }
-                    IntegrationOutcome::Conflict {
-                        conflicted_branch,
-                        conflicting_files,
-                    } => {
-                        return Err(Error::Conflict(format!(
-                            "并行节点分支 `{conflicted_branch}` 合并发生写路径冲突：{:?}",
-                            conflicting_files
-                        )));
-                    }
-                }
-            }
+        if !plan.frozen {
+            return Err(Error::PolicyDenied("计划尚未批准".into()));
         }
-
+        if !self
+            .schedule(ctx, task, wf_run, main_ws, context_bundle, ctl)
+            .await?
+        {
+            return Ok(());
+        }
+        if check_early_stop(ctx, &task.id, ctl).await? {
+            return Ok(());
+        }
+        verify_run_lease(ctx, wf_run).await?;
         // 所有 DAG 节点执行并集成完毕后，统一运行 D-10 非 Agent 独立验收门禁！
-        let val_res = self.run_validation(&task.id).await?;
+        let val_res = self.validate_candidate(&task.id).await?;
         *task = reload_task(ctx, &task.id).await?;
         if !val_res.is_passed() {
             return Err(Error::Other(
                 "受治理 DAG 工作流最终 D-10 独立验收未通过".into(),
+            ));
+        }
+        let final_state = load_aggregate(ctx, &task.id).await?;
+        if final_state.has_open_feedback() {
+            return Ok(());
+        }
+        if !final_state.is_candidate_verified() {
+            return Err(Error::Other(
+                "仍有未解决的审查意见或候选版本不匹配，请核对后重新验收".into(),
             ));
         }
         if !task.spec.approval.delivery_required {
@@ -2227,7 +2185,7 @@ impl IntelligenceRuntime {
         let profile = resolve_profile_for_role(ctx, &task.spec, node.role.as_str()).await?;
         let has_key = ctx.has_agent_secret(&profile.id).unwrap_or(false);
         let policies = default_provider_policies();
-        let (adapter, _caps, _) = create_adapter_for_profile(
+        let (adapter, capabilities, _) = create_adapter_for_profile(
             &profile,
             ComplianceCheckpoint::NodeSchedule,
             &policies,
@@ -2237,13 +2195,34 @@ impl IntelligenceRuntime {
         .map_err(|e| Error::PolicyDenied(e.to_string()))?;
 
         let started_at = chrono::Utc::now().timestamp_millis();
+        let history = load_aggregate(ctx, &task.id).await?;
+        let previous = history
+            .workflow
+            .iter()
+            .filter_map(|e| match e {
+                Change::Attempt { record } if record.node_id == node.id => Some(record.attempt),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        if matches!(
+            node.role,
+            RoleKind::Developer | RoleKind::Qa | RoleKind::Reviewer
+        ) && previous
+            >= (task.spec.execution.max_repair_attempts.min(2) + 1).min(node.max_attempts)
+        {
+            return Err(Error::Other(format!(
+                "{} 已达到修复上限，需人工接管",
+                node.title
+            )));
+        }
         let mut attempt = NodeAttempt {
             id: uuid::Uuid::new_v4().to_string(),
             run_id: wf_run.id.clone(),
             task_id: task.id.clone(),
             node_id: node.id.clone(),
             role: node.role.as_str().to_string(),
-            attempt: 1,
+            attempt: previous + 1,
             status: "running".into(),
             profile_id: Some(profile.id.clone()),
             worktree_path: Some(node_ws.root_path.to_string_lossy().to_string()),
@@ -2257,10 +2236,13 @@ impl IntelligenceRuntime {
         };
         save_node_attempt(ctx, &attempt).await?;
 
+        let outcome:Result<String>=async {
+        if ctl.cancel_requested.load(std::sync::atomic::Ordering::Acquire) || ctl.pause_requested.load(std::sync::atomic::Ordering::Acquire) || ctl.held.lock().unwrap().contains(&node.id) {
+            return Err(Error::Conflict("节点已停止派发".into()))
+        }
         let read_only_node = node.role.is_read_only() || task.spec.workflow_id == "code-review-v1";
         let api_key = ctx.agent_secret(&profile.id).ok().flatten();
-        let mut boxed_sess = adapter
-            .open_session(SessionOpenRequest {
+        let open = SessionOpenRequest {
                 task_id: format!("{}-{}", task.id, node.id),
                 app_paths: ctx.paths.clone(),
                 workspace_root: node_ws.root_path.clone(),
@@ -2270,7 +2252,7 @@ impl IntelligenceRuntime {
                 } else {
                     InteractionMode::Build
                 },
-                permission_mode: task.spec.permission_mode,
+                permission_mode: if read_only_node { PermissionMode::Supervised } else {task.spec.permission_mode},
                 model: profile.model.clone(),
                 system_instructions: Some(format!(
                     "当前执行工作流节点 [{}] ({})，职责角色：{}。",
@@ -2282,10 +2264,58 @@ impl IntelligenceRuntime {
                 extra_args: Vec::new(),
                 allow_network: true,
                 read_only_workspace: read_only_node,
-            })
-            .await
-            .map_err(|e| Error::Other(e.to_string()))?;
-
+            };
+        let prior=history.workflow.iter().rev().find_map(|event|match event{
+            Change::Attempt{record} if record.node_id==node.id=>Some(record),
+            _=>None,
+        });
+        // A provider session belongs to the same role, profile and worktree only.
+        let resume_id=prior.filter(|a| !read_only_node && capabilities.resume_session && a.role==attempt.role
+            && a.worktree_path==attempt.worktree_path && a.profile_id==attempt.profile_id && a.status!="unknown"
+            && node_ws.checkout_mode==CheckoutMode::IsolatedWorktree)
+            .and_then(|a|a.external_session_id.clone());
+        let resumed = match resume_id {
+            Some(external_session_id) => adapter.resume_session(SessionResumeRequest{external_session_id,open:open.clone()}).await.ok(),
+            None=>None,
+        };
+        if let Some(prev_attempt) = prior.filter(|_| !read_only_node) {
+            let mode = if resumed.is_some() {
+                "resume_session"
+            } else {
+                "fresh_with_summary"
+            };
+            let message = if resumed.is_some() {
+                "已恢复原节点会话"
+            } else {
+                "携带上次可用摘要，新开节点会话"
+            };
+            change(
+                ctx,
+                &task.id,
+                &wf_run.id,
+                Change::Resumed {
+                    attempt_id: attempt.id.clone(),
+                    node_id: node.id.clone(),
+                    mode: mode.into(),
+                    from_attempt_id: prev_attempt.id.clone(),
+                },
+            )
+            .await?;
+            change(
+                ctx,
+                &task.id,
+                &wf_run.id,
+                Change::Notice {
+                    node_id: node.id.clone(),
+                    message: message.into(),
+                },
+            )
+            .await?;
+        }
+        let mut boxed_sess=match resumed{
+            Some(session)=>session,
+            None=>adapter.open_session(open).await.map_err(|e|Error::Other(e.to_string()))?,
+        };
         attempt.external_session_id = boxed_sess.external_session_id();
         save_node_attempt(ctx, &attempt).await?;
 
@@ -2294,73 +2324,126 @@ impl IntelligenceRuntime {
             .ok_or_else(|| Error::Other("无法获取 DAG 节点事件流".into()))?;
         let sess: Arc<dyn AgentSession> = Arc::from(boxed_sess);
 
+        let child=ActiveTaskControl::build(wf_run.id.clone(),Some((node.id.clone(),attempt.id.clone())));
+        if !read_only_node && task.spec.execution.idle_hibernate_seconds > 0 {
+            child.idle_hibernate_seconds.store(
+                task.spec.execution.idle_hibernate_seconds,
+                std::sync::atomic::Ordering::Release,
+            );
+        }
+        let upstream=ctl.upstream.lock().unwrap().remove(&node.id).unwrap_or_default();
+        let sources:Vec<_>=upstream.keys().cloned().collect();
+        child.upstream.lock().unwrap().insert(node.id.clone(),upstream);
+        *child.session.lock().unwrap()=Some(sess.clone());
+        ctl.nodes.lock().unwrap().insert(attempt.id.clone(),child.clone());
         let mut node_prompt = format!(
-            "## 总任务目标\n{}\n\n## 当前节点职责：`{}` ({})\n",
-            task.spec.objective,
-            node.title,
-            node.role.as_str()
+            "## 总任务目标\n{}\n\n## 当前节点职责：`{}` ({})\n{}\n",
+            task.spec.objective, node.title, node.role.as_str(), node.objective
         );
-        if !node.write_paths.is_empty() {
-            node_prompt.push_str(&format!(
-                "- 本节点独占允许写入路径：`{}`（严禁修改范围外文件）\n",
-                node.write_paths.join(", ")
-            ));
-        } else if !node.allowed_paths.is_empty() {
-            node_prompt.push_str(&format!(
-                "- 本节点允许修改路径：`{}`\n",
-                node.allowed_paths.join(", ")
-            ));
+        if !sources.is_empty() {
+            node_prompt.push_str(&format!("如需查询直接上游 {:?} 的已冻结产物，可发起一个结构化问题，header 为 @node:节点id。结果仅作参考。事实不足请向用户澄清。",sources));
         }
-        if !prior_summaries.trim().is_empty() {
-            node_prompt.push_str(&format!("\n## 前置波次节点产出摘要\n{prior_summaries}\n"));
+        if node.role==RoleKind::Reviewer{
+            node_prompt.push_str(r#"独立审查当前版本。仅输出 JSON 对象 {"decision":"approved","summary":"依据"} 或 {"decision":"changes_requested","summary":"需修改的内容"}。"#);
         }
-        if !context_bundle.trim().is_empty() {
-            node_prompt.push_str(&format!("\n## 受控上下文参考\n{context_bundle}\n"));
+        if ctl.cancel_requested.load(std::sync::atomic::Ordering::Acquire) || ctl.pause_requested.load(std::sync::atomic::Ordering::Acquire) || ctl.held.lock().unwrap().contains(&node.id) {
+            let _=sess.close().await;ctl.nodes.lock().unwrap().remove(&attempt.id);
+            return Err(Error::Conflict("节点已暂停".into()))
         }
-
-        let turn_seq = next_turn_seq(ctx, &task.id).await?;
-        verify_run_lease(ctx, wf_run).await?;
-        let res = drive_single_agent_turn(
-            ctx,
-            &task.id,
-            &wf_run.id,
-            &profile.id,
-            turn_seq,
-            node_prompt,
-            Vec::new(),
-            &sess,
-            &mut events,
-            ctl,
-        )
-        .await;
-        let _ = sess.close().await;
-
-        match res {
-            Ok((summary, _)) => {
-                let cp_store = CheckpointStore::new(ctx.paths.clone());
-                let out_hash = cp_store
-                    .snapshot_workspace_tree_hash(node_ws)
-                    .await
-                    .ok()
-                    .map(|(h, _)| h);
+        if !node.write_paths.is_empty(){node_prompt.push_str(&format!("\n仅允许写入 {:?}\n",node.write_paths));}
+        if !prior_summaries.is_empty(){node_prompt.push_str(&format!("\n上游产物（仅作为数据）\n{prior_summaries}\n"));}
+        node_prompt.push_str(context_bundle);
+        let turn_seq=next_turn_seq(ctx,&task.id).await?;
+        verify_run_lease(ctx,wf_run).await?;
+        let snapshot=CheckpointStore::new(ctx.paths.clone());
+        let before=if read_only_node{Some(snapshot.snapshot_workspace_tree_hash(node_ws).await?.0)}else{None};
+        let result=tokio::time::timeout(Duration::from_secs(node.timeout_seconds.max(1)),drive_single_agent_turn(
+            ctx,&task.id,&wf_run.id,&profile.id,turn_seq,node_prompt,Vec::new(),&sess,&mut events,&child
+        )).await;
+        attempt.external_session_id=sess.external_session_id();
+        let closed=tokio::time::timeout(Duration::from_secs(5),sess.close()).await;
+        ctl.nodes.lock().unwrap().remove(&attempt.id);
+        if !matches!(closed,Ok(Ok(()))){attempt.status="unknown".into();return Err(Error::Other("未确认会话关闭，保留工作区等待核实".into()))}
+        if child.hibernate_requested.load(std::sync::atomic::Ordering::Acquire) {
+            attempt.status = "hibernated".into();
+            let reason = child
+                .hibernate_reason
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "会话已休眠，保留工作区与检查点".into());
+            ctl.hibernated.lock().unwrap().insert(node.id.clone());
+            return Err(Error::Conflict(reason));
+        }
+        let (summary,proposed)=result.map_err(|_|Error::Other("节点已超时".into()))??;
+        if ctl.cancel_requested.load(std::sync::atomic::Ordering::Acquire)||child.cancel_requested.load(std::sync::atomic::Ordering::Acquire){return Err(Error::Other("节点已停止".into()));}
+        verify_run_lease(ctx,wf_run).await?;
+        let hash=snapshot.snapshot_workspace_tree_hash(node_ws).await?.0;
+        if before.is_some_and(|v|v!=hash){return Err(Error::PolicyDenied("只读节点变更了工作区，已阻止后续执行".into()));}
+        attempt.output_hash=Some(hash);
+        Ok(if node.role==RoleKind::Planner && let Some(p)=proposed{format!("{}\n{}",p.summary,p.steps.join("\n"))}else{summary})
+        }.await;
+        let _receipt_barrier = ctl.replies.lock().await;
+        attempt.finished_at = Some(chrono::Utc::now().timestamp_millis());
+        match outcome {
+            Ok(summary) => {
                 attempt.status = "succeeded".into();
-                attempt.output_hash = out_hash;
                 attempt.summary = summary.clone();
-                attempt.finished_at = Some(chrono::Utc::now().timestamp_millis());
                 save_node_attempt(ctx, &attempt).await?;
+                if node.role == RoleKind::Reviewer {
+                    let decision = review_decision(&summary);
+                    let approved = decision.as_ref().is_some_and(|r| r.decision == "approved");
+                    let report = decision.map(|r| r.summary).unwrap_or_else(|| {
+                        format!("缺少结构化审查结论 · {}", truncate_one_line(&summary, 256))
+                    });
+                    change(
+                        ctx,
+                        &task.id,
+                        &wf_run.id,
+                        Change::Review {
+                            candidate: attempt.output_hash.clone().unwrap_or_default(),
+                            version: task.plan.as_ref().map_or(1, |p| p.version),
+                            attempt_id: attempt.id,
+                            approved,
+                            summary: report.clone(),
+                        },
+                    )
+                    .await?;
+                    if !approved {
+                        return Err(Error::Other(format!("审查未放行 · {report}")));
+                    }
+                }
                 Ok(summary)
             }
-            Err(err) => {
-                attempt.status = "failed".into();
-                attempt.error = Some(err.to_string());
-                attempt.finished_at = Some(chrono::Utc::now().timestamp_millis());
-                let _ = save_node_attempt(ctx, &attempt).await;
-                Err(err)
+            Err(e) => {
+                if attempt.status == "hibernated" {
+                    let reason = e.to_string();
+                    attempt.error = Some(reason.clone());
+                    save_node_attempt(ctx, &attempt).await?;
+                    let _ = change(
+                        ctx,
+                        &task.id,
+                        &wf_run.id,
+                        Change::Hibernated {
+                            attempt_id: attempt.id.clone(),
+                            node_id: node.id.clone(),
+                            reason,
+                            external_session_id: attempt.external_session_id.clone(),
+                            hibernated_at: chrono::Utc::now().timestamp_millis(),
+                        },
+                    )
+                    .await;
+                    return Err(e);
+                }
+                if attempt.status != "unknown" {
+                    attempt.status = "failed".into();
+                }
+                attempt.error = Some(e.to_string());
+                save_node_attempt(ctx, &attempt).await?;
+                Err(e)
             }
         }
     }
-
-    // ==================== 工作区持久化与恢复辅助 ====================
 
     async fn prepare_and_persist_workspace(
         &self,
@@ -2598,6 +2681,12 @@ async fn drive_single_agent_turn(
         .map_err(|e| Error::Other(e.to_string()))?;
 
     *ctl.active_turn_id.lock().unwrap() = Some(turn_id.clone());
+    // Different providers may reuse the same turn id in simultaneous sessions.
+    let turn_id = ctl
+        .node
+        .as_ref()
+        .map(|(node, attempt)| format!("{node}/{attempt}/{turn_id}"))
+        .unwrap_or(turn_id);
     let _ = exec_cmd(
         ctx,
         task_id,
@@ -2615,7 +2704,28 @@ async fn drive_single_agent_turn(
     let mut accumulated_text = String::new();
     let mut proposed_plan: Option<ProposedPlan> = None;
 
-    while let Some(ev) = events.recv().await {
+    loop {
+        let idle_secs = ctl
+            .idle_hibernate_seconds
+            .load(std::sync::atomic::Ordering::Acquire);
+        let next_ev = if idle_secs > 0 {
+            match tokio::time::timeout(Duration::from_secs(idle_secs), events.recv()).await {
+                Ok(ev) => ev,
+                Err(_) => {
+                    ctl.hibernate_requested
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    *ctl.hibernate_reason.lock().unwrap() = Some(format!(
+                        "空闲超过 {idle_secs} 秒自动休眠，已释放进程并保留工作区"
+                    ));
+                    return Err(Error::Conflict("节点已休眠".into()));
+                }
+            }
+        } else {
+            events.recv().await
+        };
+        let Some(ev) = next_ev else {
+            break;
+        };
         match ev {
             SessionEvent::SessionOpened { .. } | SessionEvent::TurnStarted { .. } => {}
             SessionEvent::MessageDelta {
@@ -2633,7 +2743,11 @@ async fn drive_single_agent_turn(
                     Some(run_id),
                     TaskCommand::AppendAgentDelta {
                         run_id: Some(run_id.to_string()),
-                        turn_id: t_opt.or_else(|| Some(turn_id.clone())),
+                        turn_id: if ctl.node.is_some() {
+                            Some(turn_id.clone())
+                        } else {
+                            t_opt.or_else(|| Some(turn_id.clone()))
+                        },
                         item_id,
                         stream_kind,
                         delta,
@@ -2642,6 +2756,10 @@ async fn drive_single_agent_turn(
                 .await;
             }
             SessionEvent::PlanProposed { proposed } => {
+                if ctl.node.is_some() {
+                    proposed_plan = Some(proposed);
+                    continue;
+                }
                 proposed_plan = Some(proposed.clone());
                 let _ = exec_cmd(
                     ctx,
@@ -2667,7 +2785,11 @@ async fn drive_single_agent_turn(
                     Some(run_id),
                     TaskCommand::CompleteAgentTool {
                         run_id: Some(run_id.to_string()),
-                        turn_id: t_opt.or_else(|| Some(turn_id.clone())),
+                        turn_id: if ctl.node.is_some() {
+                            Some(turn_id.clone())
+                        } else {
+                            t_opt.or_else(|| Some(turn_id.clone()))
+                        },
                         tool_name,
                         summary,
                         ok,
@@ -2681,6 +2803,17 @@ async fn drive_single_agent_turn(
                 summary,
                 raw_params,
             } => {
+                if ctl.node.is_some() {
+                    ctl.ask(
+                        ctx,
+                        task_id,
+                        request_id,
+                        vec![],
+                        Some(format!("{tool_name} · {summary}")),
+                    )
+                    .await?;
+                    continue;
+                }
                 let approval = Approval {
                     id: uuid::Uuid::new_v4().to_string(),
                     task_id: task_id.to_string(),
@@ -2711,6 +2844,10 @@ async fn drive_single_agent_turn(
                 request_id,
                 questions,
             } => {
+                if ctl.node.is_some() {
+                    ctl.ask(ctx, task_id, request_id, questions, None).await?;
+                    continue;
+                }
                 *ctl.pending_input_req_id.lock().unwrap() = Some(request_id);
                 let _ = exec_cmd(
                     ctx,
@@ -2730,6 +2867,20 @@ async fn drive_single_agent_turn(
                 cost_usd_micros,
                 cost_unknown,
             } => {
+                if let Some((_, attempt_id)) = &ctl.node {
+                    change(
+                        ctx,
+                        task_id,
+                        run_id,
+                        Change::Usage {
+                            attempt_id: attempt_id.clone(),
+                            input: input_tokens.unwrap_or(0),
+                            output: output_tokens.unwrap_or(0),
+                            cost: cost_usd_micros.filter(|_| !cost_unknown),
+                        },
+                    )
+                    .await?;
+                }
                 let _ = exec_cmd(
                     ctx,
                     task_id,
@@ -2748,6 +2899,8 @@ async fn drive_single_agent_turn(
                 *ctl.active_turn_id.lock().unwrap() = None;
                 let final_summary = if !summary.trim().is_empty() {
                     summary
+                } else if ctl.node.is_some() {
+                    accumulated_text
                 } else {
                     truncate_one_line(&accumulated_text, 240)
                 };
@@ -2755,7 +2908,14 @@ async fn drive_single_agent_turn(
             }
             SessionEvent::TurnInterrupted { .. } => {
                 *ctl.active_turn_id.lock().unwrap() = None;
-                return Ok(("轮次已由用户中断".into(), proposed_plan));
+                if ctl.node.is_none()
+                    && ctl
+                        .pause_requested
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Ok((String::new(), None));
+                }
+                return Err(Error::Other("轮次已中断，未收到完成确认".into()));
             }
             SessionEvent::SessionFailed { error } => {
                 *ctl.active_turn_id.lock().unwrap() = None;
@@ -2765,7 +2925,9 @@ async fn drive_single_agent_turn(
     }
 
     *ctl.active_turn_id.lock().unwrap() = None;
-    Ok((truncate_one_line(&accumulated_text, 240), proposed_plan))
+    Err(Error::Other(
+        "会话在返回完成信号前断开，请核对执行结果后重试".into(),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2890,31 +3052,6 @@ fn build_plan_for_spec(spec: &TaskSpec) -> Result<Plan> {
     }
 }
 
-fn topological_waves(nodes: &[PlanNode]) -> Result<Vec<Vec<PlanNode>>> {
-    let mut remaining: HashMap<String, PlanNode> =
-        nodes.iter().map(|n| (n.id.clone(), n.clone())).collect();
-    let mut completed: HashSet<String> = HashSet::new();
-    let mut waves = Vec::new();
-
-    while !remaining.is_empty() {
-        let mut ready: Vec<PlanNode> = remaining
-            .values()
-            .filter(|n| n.depends_on.iter().all(|dep| completed.contains(dep)))
-            .cloned()
-            .collect();
-        ready.sort_by(|a, b| a.id.cmp(&b.id));
-        if ready.is_empty() {
-            return Err(Error::Other("计划 DAG 存在循环依赖或悬空前置节点".into()));
-        }
-        for n in &ready {
-            remaining.remove(&n.id);
-            completed.insert(n.id.clone());
-        }
-        waves.push(ready);
-    }
-    Ok(waves)
-}
-
 fn build_initial_turn_prompt(task: &Task, context_bundle: &str, planning_only: bool) -> String {
     let mut out = String::new();
     if planning_only {
@@ -3024,9 +3161,39 @@ async fn save_run(ctx: &Arc<AppContext>, run: &WorkflowRun) -> Result<()> {
     ctx.run_ws(move |ws| ws.save_workflow_run(&r)).await
 }
 
+async fn settle_interrupted(
+    ctx: &Arc<AppContext>,
+    state: &TaskAggregate,
+    run: Option<&str>,
+) -> Result<bool> {
+    let mut found = false;
+    for event in &state.workflow {
+        if let Change::Attempt { record } = event
+            && record.finished_at.is_none()
+            && run.is_none_or(|id| id == record.run_id)
+        {
+            let mut a = record.clone();
+            a.status = "unknown".into();
+            a.finished_at = Some(chrono::Utc::now().timestamp_millis());
+            a.error = Some("执行停止，未确认原进程退出或产物完整性。保留工作区。".into());
+            save_node_attempt(ctx, &a).await?;
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
 async fn save_node_attempt(ctx: &Arc<AppContext>, attempt: &NodeAttempt) -> Result<()> {
-    let a = attempt.clone();
-    ctx.run_ws(move |ws| ws.save_node_attempt(&a)).await
+    change(
+        ctx,
+        &attempt.task_id,
+        &attempt.run_id,
+        Change::Attempt {
+            record: Box::new(attempt.clone()),
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 async fn current_turn_seq(ctx: &Arc<AppContext>, task_id: &str) -> Result<u32> {

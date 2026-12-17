@@ -1952,6 +1952,50 @@ async fn dispatch_inner(
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
+        "task_coordinate" => {
+            let id = req_str(&params, "id")?;
+            let op = req_str(&params["input"], "action")?;
+            if matches!(caller.channel, crate::policy::Channel::Mcp)
+                && (matches!(
+                    op.as_str(),
+                    "release" | "resolve" | "selectCandidate" | "editPlan"
+                ) || params["input"].get("allowedPaths").is_some()
+                    || params["input"].get("criteria").is_some()
+                    || params["input"]["approved"].is_boolean())
+            {
+                return Err(Error::PolicyDenied(
+                    "更改范围、编辑计划、选定方案、确认权限、关闭意见或回收须由用户操作".into(),
+                ));
+            }
+            let risk = match op.as_str() {
+                "resources" | "patch" => RiskLevel::ReadOnly,
+                "release" => RiskLevel::PrivilegedAdmin,
+                _ => RiskLevel::WorkspaceWrite,
+            };
+            guard(risk, &format!("task:{id}"), &format!("节点操作 {op}"))?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
+        #[cfg(feature = "intelligence")]
+        "task_group_list" => {
+            guard(RiskLevel::ReadOnly, "task_group", "查询多仓库任务组列表")?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
+        #[cfg(feature = "intelligence")]
+        "task_group_create" => {
+            guard(RiskLevel::WorkspaceWrite, "task_group", "创建多仓库任务组")?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
+        #[cfg(feature = "intelligence")]
+        "task_group_retry_failed" => {
+            let gid = req_str(&params, "groupId")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task_group:{gid}"),
+                "重试任务组内失败仓库",
+            )?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
+        #[cfg(feature = "intelligence")]
         "task_provide_input" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1963,6 +2007,11 @@ async fn dispatch_inner(
         }
         #[cfg(feature = "intelligence")]
         "task_decide_approval" => {
+            if matches!(caller.channel, crate::policy::Channel::Mcp) {
+                return Err(Error::PolicyDenied(
+                    "审批须由用户在工作台或受信 CLI 中确认".into(),
+                ));
+            }
             let id = req_str(&params, "id")?;
             let approval_id = req_str(&params, "approvalId")?;
             let approved = params
@@ -2038,6 +2087,9 @@ async fn dispatch_inner(
         }
         #[cfg(feature = "intelligence")]
         "task_land_deliverables" => {
+            if matches!(caller.channel, crate::policy::Channel::Mcp) {
+                return Err(Error::PolicyDenied("请由用户确认交付".into()));
+            }
             let id = req_str(&params, "id")?;
             guard(
                 RiskLevel::WorkspaceWrite,
@@ -2466,6 +2518,46 @@ fn dispatch_intelligence_exec<'a>(
                 .switch_profile(&id, profile_id, expected_revision)
                 .await?)
         }),
+        "task_coordinate" => Box::pin(async move {
+            let id = req_str(&params, "id")?;
+            let input = parse_field(&params, "input")?;
+            if let Some(res) =
+                crate::intelligence::try_forward_to_external_daemon(ctx, "task_coordinate", &params)
+                    .await
+            {
+                return res;
+            }
+            ctx.intelligence().coordinate(&id, input).await
+        }),
+        "task_group_list" => {
+            Box::pin(async move { out(ctx.intelligence().list_task_groups().await?) })
+        }
+        "task_group_create" => Box::pin(async move {
+            let input = parse_field(&params, "input")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_group_create",
+                &params,
+            )
+            .await
+            {
+                return res;
+            }
+            out(ctx.intelligence().create_task_group(input).await?)
+        }),
+        "task_group_retry_failed" => Box::pin(async move {
+            let gid = req_str(&params, "groupId")?;
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                "task_group_retry_failed",
+                &params,
+            )
+            .await
+            {
+                return res;
+            }
+            out(ctx.intelligence().retry_failed_group_tasks(&gid).await?)
+        }),
         "task_provide_input" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let answers: std::collections::HashMap<String, String> =
@@ -2823,6 +2915,8 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "daemon_status",
     #[cfg(feature = "intelligence")]
     "daemon_active_count",
+    #[cfg(feature = "intelligence")]
+    "task_group_list",
     "object_links_for",
     // 出站 Webhook 只读查询（仅 Desktop / CLI 允许，MCP 通道按 L3 拦截）
     "webhook_settings_get",
@@ -2844,6 +2938,11 @@ pub fn is_read_only_request(method: &str, params: &Value) -> bool {
         return true;
     }
     match method {
+        #[cfg(feature = "intelligence")]
+        "task_coordinate" => matches!(
+            params["input"]["action"].as_str(),
+            Some("resources" | "patch")
+        ),
         "wiki_agent_commit_edit" => is_commit_dry_run(params),
         "wiki_prepare_kb_storage" => target_page_id_param(params).is_none(),
         _ => false,
@@ -2986,10 +3085,13 @@ mod tests {
         }
 
         // 3. 反向全量扫描 dispatch 的所有分支：确保没有任何无条件只读方法被遗漏
-        let conditional_methods: HashSet<&str> =
-            ["wiki_agent_commit_edit", "wiki_prepare_kb_storage"]
-                .into_iter()
-                .collect();
+        let conditional_methods: HashSet<&str> = [
+            "wiki_agent_commit_edit",
+            "wiki_prepare_kb_storage",
+            "task_coordinate",
+        ]
+        .into_iter()
+        .collect();
         for (method, arm_code) in &arms {
             if seen.contains(method.as_str()) {
                 assert!(
@@ -3021,6 +3123,25 @@ mod tests {
         }
 
         // 4. 条件只读请求（is_read_only_request）精确性验证
+        #[cfg(feature = "intelligence")]
+        for action in [
+            "resources",
+            "patch",
+            "reply",
+            "retry",
+            "release",
+            "resolve",
+            "message",
+            "rework",
+            "replan",
+            "pause",
+            "resume",
+        ] {
+            assert_eq!(
+                is_read_only_request("task_coordinate", &json!({"input":{"action":action}})),
+                matches!(action, "resources" | "patch")
+            );
+        }
         assert!(is_read_only_request(
             "wiki_agent_commit_edit",
             &json!({ "dryRun": true })
@@ -3128,6 +3249,7 @@ mod tests {
                 "task_switch_modes",
                 "task_switch_profile",
                 "task_provide_input",
+                "task_coordinate",
                 "task_decide_approval",
                 "task_pause",
                 "task_resume",

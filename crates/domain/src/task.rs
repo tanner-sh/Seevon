@@ -88,14 +88,15 @@ impl TaskStatus {
             (Contextualizing, NeedsInput | Planning | Paused | Cancelling | Failed) => true,
             (
                 NeedsInput,
-                Contextualizing | Planning | Running | Cancelling | Cancelled | Failed,
+                Contextualizing | Planning | Running | Paused | Cancelling | Cancelled | Failed,
             ) => true,
             (Planning, Running | AwaitingApproval | NeedsInput | Paused | Cancelling | Failed) => {
                 true
             }
             (
                 AwaitingApproval,
-                Running | Planning | Verifying | Delivering | Cancelling | Cancelled | Failed,
+                Running | Planning | Verifying | Delivering | Paused | Cancelling | Cancelled
+                | Failed,
             ) => true,
             (Running, Verifying | NeedsInput | AwaitingApproval | Paused | Cancelling | Failed) => {
                 true
@@ -231,6 +232,9 @@ pub struct TaskExecutionConfig {
     pub max_duration_seconds: u64,
     #[serde(default = "default_repair_attempts")]
     pub max_repair_attempts: u32,
+    /// 空闲超过该秒数时自动休眠节点进程并保留工作区与检查点（0 表示关闭自动休眠）。
+    #[serde(default = "default_idle_hibernate_seconds")]
+    pub idle_hibernate_seconds: u64,
 }
 
 fn default_runtime() -> String {
@@ -249,6 +253,10 @@ fn default_repair_attempts() -> u32 {
     2
 }
 
+fn default_idle_hibernate_seconds() -> u64 {
+    900
+}
+
 impl Default for TaskExecutionConfig {
     fn default() -> Self {
         Self {
@@ -264,6 +272,7 @@ impl Default for TaskExecutionConfig {
             max_parallel_nodes: default_parallel_nodes(),
             max_duration_seconds: default_duration_seconds(),
             max_repair_attempts: default_repair_attempts(),
+            idle_hibernate_seconds: default_idle_hibernate_seconds(),
         }
     }
 }
@@ -304,6 +313,15 @@ pub struct TaskSpec {
     pub execution: TaskExecutionConfig,
     #[serde(default)]
     pub deliverables: Vec<DeliverableKind>,
+    /// 多仓库任务组 ID（同组任务跨仓关联，逐仓展示验证/CI/MR 与失败恢复）。
+    #[serde(default)]
+    pub group_id: Option<String>,
+    /// 多仓库任务组名称。
+    #[serde(default)]
+    pub group_title: Option<String>,
+    /// 可视化工作流编辑器预定义的执行节点（仅允许 developer / qa，创建后由宿主包装审批与验收节点）。
+    #[serde(default)]
+    pub custom_nodes: Vec<crate::PlanNode>,
 }
 
 pub const CURRENT_TASK_SPEC_VERSION: u32 = 2;
@@ -339,6 +357,9 @@ impl Default for TaskSpec {
             approval: TaskApprovalPolicy::default(),
             execution: TaskExecutionConfig::default(),
             deliverables: vec![DeliverableKind::Patch, DeliverableKind::TestReport],
+            group_id: None,
+            group_title: None,
+            custom_nodes: Vec::new(),
         }
     }
 }

@@ -2,6 +2,8 @@
 //!
 //! 承载任务生命周期状态机、单内核双轨编排规约、纯函数事件溯源 `Decider`、Plan/DAG 校验、Provider 合规策略与类型化对象关联。
 
+pub mod coordination;
+pub use coordination::{NodeRequest, TaskGroupMember, TaskGroupView, WorkflowChange};
 pub mod decider;
 pub mod link;
 pub mod plan;

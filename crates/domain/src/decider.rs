@@ -69,6 +69,8 @@ pub enum DeciderError {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskAggregate {
+    #[serde(default)]
+    pub workflow: Vec<crate::WorkflowChange>,
     pub task: Option<Task>,
     pub context_snapshot: Option<ContextSnapshot>,
     pub proposed_plan: Option<ProposedPlan>,
@@ -107,7 +109,7 @@ impl TaskAggregate {
         let Some(ref val) = self.latest_validation else {
             return false;
         };
-        val.is_fresh_for(hash)
+        val.is_fresh_for(hash) && self.review_passes(hash) && !self.has_open_feedback()
     }
 }
 
@@ -115,6 +117,13 @@ impl TaskAggregate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskCommand {
+    Reschedule {
+        expected_revision: u32,
+        change: crate::WorkflowChange,
+    },
+    Workflow {
+        change: crate::WorkflowChange,
+    },
     CreateTask {
         id: String,
         title: String,
@@ -278,6 +287,9 @@ pub enum TaskCommand {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskDomainEvent {
+    Workflow {
+        change: crate::WorkflowChange,
+    },
     TaskCreated {
         task: Task,
     },
@@ -417,6 +429,7 @@ impl TaskDomainEvent {
     /// 标准事件协议名（对齐 PRD §14.3）。
     pub fn event_type(&self) -> &'static str {
         match self {
+            Self::Workflow { .. } => "workflow.changed",
             Self::TaskCreated { .. } => "task.created",
             Self::TaskDraftUpdated { .. } => "task.draft.updated",
             Self::TaskStateChanged { .. } => "task.state.changed",
@@ -477,6 +490,198 @@ pub fn decide(
     now_ms: i64,
 ) -> Result<Vec<TaskDomainEvent>, DeciderError> {
     match cmd {
+        TaskCommand::Reschedule {
+            expected_revision,
+            change,
+        } => {
+            use crate::WorkflowChange as C;
+            let task = state.check_revision(Some(*expected_revision))?;
+            if matches!(
+                task.status,
+                TaskStatus::Draft
+                    | TaskStatus::Delivered
+                    | TaskStatus::Delivering
+                    | TaskStatus::Cancelling
+            ) || !matches!(
+                change,
+                C::PlanRequest { .. }
+                    | C::Feedback { .. }
+                    | C::Retry { .. }
+                    | C::CandidateSelected { .. }
+            ) {
+                return Err(DeciderError::InvalidPlan("当前状态不可重新调度".into()));
+            }
+            if !matches!(change, C::PlanRequest { .. })
+                && task.plan.as_ref().is_none_or(|p| !p.frozen)
+            {
+                return Err(DeciderError::InvalidPlan("需先确认计划".into()));
+            }
+            let mut rev = task.revision;
+            let mut events = vec![];
+            for a in state
+                .approvals
+                .iter()
+                .filter(|a| a.status == ApprovalStatus::Pending)
+            {
+                rev += 1;
+                events.push(TaskDomainEvent::ApprovalDecided {
+                    approval_id: a.id.clone(),
+                    status: ApprovalStatus::Expired,
+                    actor: "seevon".into(),
+                    note: Some("已改为新一轮执行".into()),
+                    decided_at: now_ms,
+                    revision: rev,
+                });
+            }
+            events.push(TaskDomainEvent::Workflow {
+                change: change.clone(),
+            });
+            events.push(TaskDomainEvent::TaskStateChanged {
+                from: task.status,
+                to: TaskStatus::Queued,
+                revision: rev + 1,
+                reason: Some("按新决定继续执行".into()),
+                resume_target: None,
+            });
+            Ok(events)
+        }
+
+        TaskCommand::Workflow { change } => {
+            use crate::WorkflowChange as C;
+            let task = state.check_revision(None)?;
+            let mut events = vec![TaskDomainEvent::Workflow {
+                change: change.clone(),
+            }];
+            match change {
+                C::Attempt { record } => {
+                    let prior = state.workflow.iter().rev().find_map(|e| match e {
+                        C::Attempt { record: a } if a.node_id == record.node_id => Some(a),
+                        _ => None,
+                    });
+                    if record.task_id != task.id
+                        || (record.finished_at.is_none()
+                            && (task.status.is_terminal()
+                                || matches!(
+                                    task.status,
+                                    TaskStatus::Paused | TaskStatus::Cancelling
+                                )))
+                        || prior.is_some_and(|a| {
+                            if a.id == record.id {
+                                a.finished_at.is_some()
+                            } else {
+                                a.attempt >= record.attempt
+                            }
+                        })
+                    {
+                        return Err(DeciderError::InvalidPlan("节点执行已过期".into()));
+                    }
+                    if record.finished_at.is_some()
+                        && matches!(
+                            task.status,
+                            TaskStatus::NeedsInput | TaskStatus::AwaitingApproval
+                        )
+                        && state.requests().any(|r| {
+                            r.attempt_id == record.id
+                                && r.status != "delivered"
+                                && r.status != "expired"
+                        })
+                        && !state.requests().any(|r| {
+                            r.attempt_id != record.id
+                                && r.status != "delivered"
+                                && r.status != "expired"
+                        })
+                    {
+                        events.push(TaskDomainEvent::TaskStateChanged {
+                            from: task.status,
+                            to: state.resume_target_status.unwrap_or(TaskStatus::Running),
+                            revision: task.revision + 1,
+                            reason: Some("原执行已结束，关闭对应问题".into()),
+                            resume_target: None,
+                        });
+                    }
+                }
+                C::Request { request } => {
+                    if !state.workflow.iter().any(|e|matches!(e,C::Attempt{record} if record.id==request.attempt_id && record.node_id == request.node_id && record.finished_at.is_none())) {
+                        return Err(DeciderError::ApprovalNotPending(request.id.clone()));
+                    }
+                    let old = state.requests().find(|r| r.id == request.id);
+                    if old == Some(request.as_ref()) {
+                        return Ok(vec![]);
+                    }
+                    if old.is_some_and(|r| {
+                        r.attempt_id != request.attempt_id
+                            || r.provider_id != request.provider_id
+                            || r.status == "delivered"
+                            || r.status == "expired"
+                            || (r.status != "pending"
+                                && (r.answers != request.answers || r.approved != request.approved))
+                    }) {
+                        return Err(DeciderError::ApprovalNotPending(request.id.clone()));
+                    }
+                    let other = state.requests().any(|r| {
+                        r.id != request.id
+                            && matches!(r.status.as_str(), "pending" | "recorded" | "unknown")
+                    });
+                    let to = if request.status == "pending" {
+                        if request.permission.is_some() {
+                            TaskStatus::AwaitingApproval
+                        } else {
+                            TaskStatus::NeedsInput
+                        }
+                    } else if !other
+                        && request.status == "delivered"
+                        && matches!(
+                            task.status,
+                            TaskStatus::NeedsInput | TaskStatus::AwaitingApproval
+                        )
+                    {
+                        state.resume_target_status.unwrap_or(TaskStatus::Running)
+                    } else {
+                        task.status
+                    };
+                    if task.status != to && task.status.can_transition_to(to) {
+                        events.push(TaskDomainEvent::TaskStateChanged {
+                            from: task.status,
+                            to,
+                            revision: task.revision + 1,
+                            reason: Some(format!(
+                                "节点 {} 的请求{}",
+                                request.node_id, request.status
+                            )),
+                            resume_target: (request.status == "pending").then_some(task.status),
+                        });
+                    }
+                }
+                C::Review {
+                    version,
+                    attempt_id,
+                    candidate,
+                    ..
+                } if state.candidate_hash.as_ref() != Some(candidate)
+                    || task
+                        .plan
+                        .as_ref()
+                        .is_none_or(|p| !p.frozen || p.version != *version)
+                    || !state
+                        .workflow
+                        .iter()
+                        .rev()
+                        .find_map(|e| match e {
+                            C::Attempt { record } if record.role == "reviewer" => Some(
+                                record.id == *attempt_id
+                                    && record.status == "succeeded"
+                                    && record.output_hash.as_ref() == Some(candidate),
+                            ),
+                            _ => None,
+                        })
+                        .unwrap_or(false) =>
+                {
+                    return Err(DeciderError::InvalidPlan("审查结果不属于当前执行".into()));
+                }
+                _ => {}
+            }
+            Ok(events)
+        }
         TaskCommand::CreateTask {
             id,
             title,
@@ -492,6 +697,11 @@ pub fn decide(
             }
             let mut normalized_spec = spec.clone();
             normalized_spec.objective = objective.clone();
+            if normalized_spec.workflow_id == "dynamic-v1" {
+                normalized_spec.track = crate::ExecutionTrack::GovernedWorkflow;
+                normalized_spec.approval.plan_required = true;
+                normalized_spec.approval.delivery_required = true;
+            }
             let resolved_title = if title.trim().is_empty() {
                 derive_title(&objective)
             } else {
@@ -533,6 +743,11 @@ pub fn decide(
             let mut merged_spec = spec.clone();
             merged_spec.objective = objective.clone();
             merged_spec.source = task.spec.source.clone();
+            if merged_spec.workflow_id == "dynamic-v1" {
+                merged_spec.track = crate::ExecutionTrack::GovernedWorkflow;
+                merged_spec.approval.plan_required = true;
+                merged_spec.approval.delivery_required = true;
+            }
             let resolved_title = if title.trim().is_empty() {
                 derive_title(&objective)
             } else {
@@ -564,7 +779,21 @@ pub fn decide(
             }
             ensure_transition(task.status, *next_status)?;
             let resume_target = if *next_status == TaskStatus::Paused {
-                Some(task.status)
+                if matches!(
+                    task.status,
+                    TaskStatus::NeedsInput | TaskStatus::AwaitingApproval
+                ) {
+                    if state
+                        .approvals
+                        .iter()
+                        .any(|a| a.status == ApprovalStatus::Pending)
+                    {
+                        return Err(DeciderError::InvalidPlan("请先处理待审批项目".into()));
+                    }
+                    state.resume_target_status
+                } else {
+                    Some(task.status)
+                }
             } else {
                 None
             };
@@ -813,6 +1042,18 @@ pub fn decide(
                 revision: rev,
             }];
 
+            if existing.subject_type == "plan"
+                && task.spec.track == crate::ExecutionTrack::GovernedWorkflow
+                && task
+                    .plan
+                    .as_ref()
+                    .is_none_or(|p| p.version != existing.subject_version || p.frozen)
+            {
+                return Err(DeciderError::ApprovalNotPending(approval_id.clone()));
+            }
+            if existing.subject_type == "delivery" && existing.subject_id != state.candidate_hash {
+                return Err(DeciderError::ApprovalNotPending(approval_id.clone()));
+            }
             // 当方案审批通过时冻结当前计划并自动切回 Build/Running
             if *approved && existing.subject_type == "plan" {
                 if let Some(mut plan) = task.plan.clone()
@@ -1036,6 +1277,11 @@ pub fn decide(
             permission_mode,
         } => {
             let task = state.check_revision(*expected_revision)?;
+            if task.spec.track == crate::ExecutionTrack::GovernedWorkflow {
+                return Err(DeciderError::InvalidPlan(
+                    "受治理执行的角色与权限已绑定方案，不能在会话中切换".into(),
+                ));
+            }
             Ok(vec![TaskDomainEvent::ModesChanged {
                 interaction_mode: *interaction_mode,
                 permission_mode: *permission_mode,
@@ -1049,6 +1295,11 @@ pub fn decide(
             handoff_summary,
         } => {
             let task = state.check_revision(*expected_revision)?;
+            if task.spec.track == crate::ExecutionTrack::GovernedWorkflow {
+                return Err(DeciderError::InvalidPlan(
+                    "受治理执行的角色与权限已绑定方案，不能在会话中切换".into(),
+                ));
+            }
             Ok(vec![TaskDomainEvent::ProfileSwitched {
                 profile_id: profile_id.clone(),
                 handoff_summary: handoff_summary.clone(),
@@ -1120,6 +1371,8 @@ pub fn decide(
                 revision: rev,
             }];
             if result.is_passed()
+                && state.review_passes(&result.candidate_hash)
+                && !state.has_open_feedback()
                 && *require_delivery_approval
                 && let Some(aid) = delivery_approval_id
             {
@@ -1306,6 +1559,61 @@ pub fn decide(
 /// 纯函数状态折叠（Projector 内存态规约：重放事件序列必定收敛至一致的 `TaskAggregate`）。
 pub fn apply(state: &mut TaskAggregate, event: &TaskDomainEvent, timestamp: i64) {
     match event {
+        TaskDomainEvent::Workflow { change } => {
+            use crate::WorkflowChange as C;
+            match change {
+                C::Request { request } => state
+                    .workflow
+                    .retain(|e| !matches!(e,C::Request{request:old} if old.id==request.id)),
+                C::Attempt { record } => {
+                    state
+                        .workflow
+                        .retain(|e| !matches!(e,C::Attempt{record:old} if old.id==record.id));
+                    if record.finished_at.is_some() {
+                        for e in &mut state.workflow {
+                            if let C::Request { request: r } = e
+                                && r.attempt_id == record.id
+                                && r.status != "delivered"
+                            {
+                                r.status = "expired".into();
+                            }
+                        }
+                    }
+                }
+                C::PlanRequest {
+                    dynamic,
+                    allowed_paths,
+                    criteria,
+                    ..
+                } => {
+                    state.latest_validation = None;
+                    state.proposed_plan = None;
+                    if let Some(task) = &mut state.task {
+                        task.plan = None;
+                        task.spec.track = crate::ExecutionTrack::GovernedWorkflow;
+                        if let Some(paths) = allowed_paths {
+                            task.spec.execution.allowed_paths = paths.clone();
+                        }
+                        if let Some(acceptance) = criteria {
+                            task.spec.acceptance_criteria = acceptance.clone();
+                        }
+                        task.spec.workflow_id = if *dynamic {
+                            "dynamic-v1"
+                        } else {
+                            "parallel-fullstack-v1"
+                        }
+                        .into();
+                        task.spec.approval.plan_required = true;
+                        task.spec.approval.delivery_required = true;
+                    }
+                }
+                C::Feedback { .. } | C::Retry { .. } | C::CandidateSelected { .. } => {
+                    state.latest_validation = None
+                }
+                _ => {}
+            }
+            state.workflow.push(change.clone());
+        }
         TaskDomainEvent::TaskCreated { task } => {
             state.task = Some(task.clone());
         }
@@ -1334,6 +1642,19 @@ pub fn apply(state: &mut TaskAggregate, event: &TaskDomainEvent, timestamp: i64)
                 task.status = *to;
                 task.revision = *revision;
                 task.updated_at = timestamp;
+            }
+            if *to == TaskStatus::Queued && state.requires_review() {
+                state.latest_validation = None;
+            }
+            if *to == TaskStatus::Queued || to.is_terminal() {
+                for e in &mut state.workflow {
+                    if let crate::WorkflowChange::Request { request } = e
+                        && request.status != "delivered"
+                    {
+                        request.status = "expired".into();
+                    }
+                }
+                state.pending_questions.clear();
             }
             if resume_target.is_some() {
                 state.resume_target_status = *resume_target;
@@ -1475,6 +1796,12 @@ pub fn apply(state: &mut TaskAggregate, event: &TaskDomainEvent, timestamp: i64)
             ..
         } => {
             state.candidate_hash = Some(tree_hash.clone());
+            if state.requires_review() {
+                state.latest_validation = None;
+                state.workflow.push(crate::WorkflowChange::Invalidated {
+                    reason: "检查点已回退，需重新审查".into(),
+                });
+            }
             if let Some(ref mut task) = state.task {
                 task.revision = *revision;
                 task.updated_at = timestamp;
@@ -1568,7 +1895,7 @@ fn verify_candidate_gate(state: &TaskAggregate, requested_hash: &str) -> Result<
             "尚未完成 D-10 非 Agent 独立验收，禁止交付".into(),
         ));
     };
-    if !val.is_fresh_for(requested_hash) {
+    if !val.is_fresh_for(requested_hash) || !state.is_candidate_verified() {
         return Err(DeciderError::UnverifiedCandidate(
             "D-10 独立验收未通过或验收后发生了新代码变更，禁止跳过重验直接交付".into(),
         ));

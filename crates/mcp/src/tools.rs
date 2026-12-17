@@ -680,7 +680,7 @@ pub fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "enum": ["create", "update_draft", "submit", "steer", "queue_input", "interrupt", "revert_checkpoint", "provide_input", "decide_approval", "validate", "pause", "resume", "retry", "cancel"] },
+                    "action": { "type": "string", "enum": ["create", "update_draft", "submit", "steer", "queue_input", "interrupt", "revert_checkpoint", "provide_input", "coordinate", "validate", "pause", "resume", "retry", "cancel"] },
                     "task_id": { "type": "string", "description": "除 create 外必填" },
                     "expected_revision": { "type": "integer", "minimum": 1 },
                     "title": { "type": "string" },
@@ -699,6 +699,7 @@ pub fn catalog() -> Vec<ToolDef> {
                     "submit": { "type": "boolean", "description": "true 则进入 QUEUED 队列，默认 false 保存为 DRAFT 草稿" },
                     "message": { "type": "string", "description": "steer / queue_input 指令文本" },
                     "turn_seq": { "type": "integer", "minimum": 1, "description": "revert_checkpoint 目标轮次" },
+                    "operation":{"type":"object","description":"coordinate 节点操作，支持 reply、message、retry、rework、replan、resources、patch、pause、resume、hibernate、wake。审批、编辑计划、选定多方案胜出候选、范围和验收变更、关闭意见与回收由用户在工作台操作"},
                     "approval_id": { "type": "string", "description": "decide_approval 审批单 ID" },
                     "approved": { "type": "boolean", "description": "decide_approval 是否通过" },
                     "note": { "type": "string" },
@@ -2429,6 +2430,15 @@ async fn exec_mcp_task_delegate(
                         "turnSeq": seq,
                         "expectedRevision": args.get("expected_revision").and_then(Value::as_u64),
                     }),
+                )
+                .await
+        }
+        "coordinate" => {
+            backend
+                .call(
+                    caller,
+                    "task_coordinate",
+                    json!({"id":req_str("task_id")?,"input":args.get("operation")}),
                 )
                 .await
         }

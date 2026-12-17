@@ -7,8 +7,8 @@ mod detail_window;
 mod devbridge;
 mod shortcuts;
 mod state;
-mod tray;
 mod transfers;
+mod tray;
 mod viewer_window;
 
 #[cfg(feature = "intelligence")]
@@ -297,6 +297,10 @@ pub fn run() {
         tasks::task_list,
         tasks::task_get,
         tasks::task_workbench,
+        tasks::task_coordinate,
+        tasks::task_group_list,
+        tasks::task_group_create,
+        tasks::task_group_retry_failed,
         tasks::task_events,
         tasks::task_diff,
         tasks::task_create,

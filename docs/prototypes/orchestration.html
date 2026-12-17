@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Seevon · 智能工作编排演练</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#191c2d;--muted:#60667b;--line:#e3e6f0;--indigo:#4f46e5;--light:#eeedff;--ok:#087352;--warn:#9c5208;--bad:#bf343a}
+body{margin:0;background:#f0f2f8;color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+main{width:min(1140px,95%);margin:24px auto}
+header,.row,.title,.actions,.brand,.scenario,.legend,footer,.heading{display:flex;align-items:center;gap:10px}
+header,.title,footer,.heading{justify-content:space-between}
+header{padding:0 4px 18px}
+.brand{font-size:16px;font-weight:640;letter-spacing:-.25px}
+.mark{width:28px;height:28px;color:white;background:var(--indigo);border-radius:9px;display:grid;place-items:center}
+small,.muted,footer,.scenario label,.meta,.legend{color:var(--muted);font-size:12px}
+.meta,.actions,footer,.legend{flex-wrap:wrap}
+button,select{cursor:pointer;color:inherit;font:inherit;font-size:13px;font-weight:540;background:white;border:1px solid #d5d8e4;padding:7px 12px;border-radius:8px}
+select{padding-right:22px}
+button:hover,select:hover{border-color:#9490ed;background:#f8f8ff}
+button:focus-visible,select:focus-visible{outline:3px solid #8682fc;outline-offset:3px}
+button:disabled{opacity:.55;cursor:default}
+.box{background:white;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 38px #3443710a;overflow:hidden}
+.title{padding:21px 26px 19px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1,h2,h3,p{margin:0}
+h1{font-size:22px;letter-spacing:-.04em;line-height:1.45;margin-bottom:5px}
+h2{font-size:15px;letter-spacing:-.015em}
+h3{font-size:20px;line-height:1.45;margin:10px 0 7px}
+.title .meta{display:flex;align-items:center;gap:8px}
+.id,code{font:12px/1.5 ui-monospace,"SFMono-Regular",monospace;color:#5046bd}
+.id{letter-spacing:.04em;font-weight:bold}
+.number{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.split{display:grid;grid-template-columns:1.28fr 1fr}
+.flow{padding:20px 25px 22px;border-right:1px solid var(--line);background:radial-gradient(#dedff0 .75px, transparent .95px) 0 0/16px 16px,#fafbff}
+.heading{margin-bottom:17px}
+.diagram{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:70px;gap:24px 26px;position:relative;max-width:530px;margin:0 auto}
+.wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.wires path{fill:none;stroke:#b4b9d3;stroke-width:1.4;vector-effect:non-scaling-stroke}
+.node{z-index:1;display:flex;flex-direction:column;justify-content:center;gap:5px;align-items:stretch;background:white;border-color:#dce0ed;border-radius:11px;box-shadow:0 3px 7px #39446108;text-align:left;padding:9px 13px}
+.node.wide{grid-column:1/-1;width:calc(50% - 13px);justify-self:center}
+.node[aria-pressed=true]{border-color:var(--indigo);box-shadow:0 0 0 3px #4f46e51a}
+.node .top{display:flex;gap:5px;align-items:center;justify-content:space-between}
+.node strong{font-size:14px;font-weight:640}
+.node small{line-height:1.2;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tag{display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:3px 8px;font-size:12px;font-weight:560;color:var(--muted);background:#f0f2f7;white-space:nowrap}
+.tag:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.good{color:var(--ok);background:#e2f6ee}.ask{color:var(--warn);background:#fff1db}.bad{color:var(--bad);background:#ffebed}.work{color:var(--indigo);background:var(--light)}
+.node .tag{font-size:11px;padding:2px 6px}
+.legend{margin:20px auto 0;justify-content:center;gap:5px}
+.panel{padding:23px 24px 18px;min-width:0}
+.prompt{color:#41475c;min-height:44px;line-height:1.75}
+.facts{margin:15px 0;background:#f6f7fb;border-radius:10px;padding:9px 14px}
+.fact{display:grid;grid-template-columns:73px 1fr;padding:4px 0;font-size:13px;gap:8px}
+.fact span{color:var(--muted)}
+.actions button{padding:9px 13px}
+.primary{background:var(--indigo);border-color:var(--indigo);color:white}
+.primary:hover{background:#4338ca;border-color:#4338ca}
+.details{margin-top:21px;border-top:1px solid var(--line);padding-top:16px}
+.details .heading{margin-bottom:9px}
+.details p{font-size:13px;color:#41475c}
+.detail-title{font-weight:650;margin-bottom:4px}
+.history{border-top:1px solid var(--line);padding:14px 25px;display:grid;grid-template-columns:auto 1fr;gap:18px;font-size:13px}
+.history strong{white-space:nowrap}
+#log{color:#484e65;display:grid;gap:4px}
+#log i{font:12px ui-monospace,monospace;color:#646982;margin-right:10px}
+footer{padding:15px 3px}
+@media(max-width:880px){
+  .split{grid-template-columns:1fr}.flow{border-right:none;border-bottom:1px solid var(--line)}
+  .panel,.flow,.title{padding:18px}.prompt{min-height:0}.scenario,.brand{flex-wrap:wrap}
+  header{gap:12px;flex-wrap:wrap}.actions button{flex:1}.details{margin-top:18px}
+  .node.wide{width:55%}.panel{display:flex;flex-direction:column}
+}
+@media(max-width:530px){
+  main{margin:14px auto}.scenario{gap:6px}.title,.panel,.flow,.history{padding:14px}
+  .flow .heading{margin-bottom:12px}.heading{flex-wrap:wrap;gap:4px}
+  .node{padding:7px;gap:3px}.node .top{flex-wrap:wrap;gap:2px 4px}
+  .node strong{font-size:12px}.node small{font-size:11px}.node .tag{font-size:10px;padding:1px 4px}
+  .diagram{gap:24px 12px}.node.wide{width:62%}.history{display:block}#log{margin-top:6px}
+  .legend{margin-top:13px}.scenario label{display:none}h1{font-size:19px}h3{font-size:18px}
+  .fact{grid-template-columns:66px 1fr}.actions button{white-space:normal}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand"><span class="mark"><svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="white" stroke-width="1.7" d="M10 4 4 10l6 6 6-6Z"/><g fill="white"><circle cx="10" cy="4" r="2.6"/><circle cx="4" cy="10" r="2.6"/><circle cx="16" cy="10" r="2.6"/><circle cx="10" cy="16" r="2.6"/></g></svg></span>Seevon <span class="muted">/　智能工作　/　编排演练</span></div>
+  <div class="scenario"><label for="scene">切换场景</label>
+    <select id="scene" aria-label="切换演示场景"><option value="revise">审查要求修改</option><option value="ok">标准交付</option><option value="offline">答复未送达</option><option value="lost">审查中断</option><option value="conflict">合并冲突</option></select>
+    <button id="reset">从头演示</button>
+  </div>
+</header>
+<article class="box">
+  <div class="title">
+    <div><h1>工单列表支持将选中项导出为 CSV</h1><div class="meta"><span class="id">JIRA · SV-318</span><span> / </span>治理工作流<span> / </span>计划 v1<span> / </span>最多并行 2 个节点</div></div>
+    <div class="row"><span id="progress" class="number"></span><span id="state" class="tag"></span></div>
+  </div>
+  <div class="split">
+    <section class="flow">
+      <div class="heading"><h2>执行依赖</h2><small>点击节点查看职责和当前产物</small></div>
+      <div class="diagram" id="graph">
+        <svg class="wires" viewBox="0 0 400 446" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M200 68 V82 H97 V96 M200 82 H303 V96 M97 162 V176 H303 V162 M200 176 V190 M200 256 V270 H97 V284 M200 270 H303 V284 M97 350 V364 H303 V350 M200 364 V378"/>
+        </svg>
+      </div>
+      <div class="legend">节点可独立等待 · 审查与测试须对应同一候选版本</div>
+    </section>
+    <section class="panel" aria-label="任务操作">
+      <div id="decision" aria-live="polite"></div>
+      <div class="actions" id="actions"></div>
+      <div class="details" id="detail" aria-live="polite"></div>
+    </section>
+  </div>
+  <div class="history"><strong>最近记录</strong><div id="log" aria-live="polite"></div></div>
+</article>
+<footer><span>交互原型 v1 · 所有数据和操作均为本地模拟，不会修改文件或连接外部系统。</span><span>切换场景会重置演练</span></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const spec = [
+  ['技术方案','Planner · 只读','明确可导出的字段、选择范围与空状态。验收包含权限过滤、空列表和 CSV 格式。'],
+  ['导出逻辑','Codex · crates/export','仅处理已授权且选中的工单。独立分支 export，输出 CSV 及单元测试。'],
+  ['列表交互','Claude · apps/list','管理勾选、切页与下载入口。独立分支 list，只向导出接口传递选中项 ID。'],
+  ['集成候选','Seevon · 集成区','在独立目录合并两个已保存版本。任何冲突都保留双方引用和原候选。'],
+  ['只读审查','Reviewer · 新会话','独立检查导出是否符合可见字段约束。要求修改时指定责任节点并追踪意见。'],
+  ['独立测试','Seevon · 验收','在 Agent 会话外执行格式、选中范围与空列表测试。测试结果只对当前候选有效。'],
+  ['确认交付','用户 · 本地补丁','只有同一候选的必审意见与独立测试均通过，才可确认生成补丁和测试报告。']
+];
+const shades = {'待审批':'ask','待回答':'ask','待送达':'ask','待确认':'ask','已完成':'good','已通过':'good','已保留':'good','已交付':'good','执行中':'work','修复中':'work','待重验':'work','有冲突':'bad','需修改':'bad','已中断':'bad','已阻止':'bad'};
+const tags = x => '<span class="tag '+(shades[x] || '')+'">'+x+'</span>';
+const nodes = spec.map(([name,who],i)=>{
+  const el = document.createElement('button');
+  el.className = 'node'+([0,3,6].includes(i)?' wide':'');
+  el.innerHTML = '<span class="top"><strong>'+name+'</strong><span></span></span><small>'+who+'</small>';
+  el.addEventListener('click',()=>inspect(i));
+  $('graph').append(el);
+  return el;
+});
+let stage, trail, choice, fixed, retried, resolved, view;
+const ready = ['已完成','已完成','已完成','已完成'];
+const hash = () => fixed ? 'b72af90' : 'a41dc32';
+function add(message){trail.push(message)}
+function restart(){
+  choice=''; fixed=false; retried=false; resolved=false; trail=[];
+  step('plan','规划会话已提交只读方案，尚未启动写入。');
+}
+function step(next,message){
+  stage=next; add(message); render();
+}
+function submitAnswer(answer){
+  choice=answer;
+  if($('scene').value==='offline')step('offline','已记录“'+answer+'”，尚未收到界面节点回执。');
+  else step('parallel','界面节点已确认收到“'+answer+'”。');
+}
+function integrate(){
+  const mode=$('scene').value;
+  if(mode==='conflict'&&!resolved)return step('conflict','合并遇到冲突，两个子分支已保留，原基线不变。');
+  if(mode==='lost'&&!retried)return step('lost','独立测试已通过，审查会话未返回有效结果。');
+  if(mode==='revise'&&!fixed)return step('revise','只读审查要求修改，已阻止交付。');
+  step('verified','候选 '+hash()+' 已通过独立测试和审查，等待确认。');
+}
+function current(){
+  switch(stage){
+    case 'plan': return {
+      status:'待审批', target:0, label:'方案审批', title:'先确认范围，再开始并行开发',
+      text:'两名开发智能体将分开修改导出逻辑和列表界面。只导出选中工单的可见字段，空列表禁用下载。验收通过后由你确认交付。',
+      facts:[['写入范围','crates/export 与 apps/list'],['验收要求','独立测试通过，审查无阻塞意见'],['资源上限','60 分钟 · 最多修复 2 轮']],
+      states:['待审批','待启动','待启动','待集成','等待中','等待中','等待中'],
+      actions:[['批准方案并开始',()=>step('ask','方案 v1 已冻结，两个开发节点分别进入独立工作区。')],['退回重拟',()=>step('draft','方案已退回，仍未启动写入。')]]
+    };
+    case 'draft': return {
+      status:'待确认',target:0,label:'方案调整', title:'已退回只读规划节点',
+      text:'本次演练保留原稿供复核。真实任务中，规划节点会结合你的意见提交新版本，之前的批准不会自动沿用。',
+      states:['待确认','待启动','待启动','待集成','等待中','等待中','等待中'],
+      facts:[['写入节点','0 个已启动'],['当前权限','只读']], actions:[['重新查看原稿',restart]]
+    };
+    case 'ask': return {
+      status:'待回答',target:2,label:'列表交互 · 请求 Q1',title:'翻页时保留已选工单吗？',
+      text:'两种选择都只导出已勾选项。这个决定只影响界面。导出节点继续编写 CSV 格式测试，无需等待你回复。',
+      states:['已完成','执行中','待回答','待集成','等待中','等待中','等待中'],
+      facts:[['接收节点','列表交互 · 第 1 次执行'],['影响范围','切页时的勾选状态'],['需要重批','否，仍在已批准范围内']],
+      actions:[['跨页保留',()=>submitAnswer('跨页保留')],['翻页清空',()=>submitAnswer('翻页清空')]]
+    };
+    case 'offline': return {
+      status:'待送达',target:2,label:'请求 Q1 · 回执缺失',title:'答复已保存，原节点还在等',
+      text:'你选择了“'+choice+'”。连接中断后，系统尚未确认送达。恢复连接后先查询原请求，避免重复发送。',
+      states:['已完成','已完成','待送达','待集成','等待中','等待中','已阻止'],
+      facts:[['请求编号','Q1 · 列表交互 · 第 1 次执行'],['导出逻辑','已完成并保留'],['送达回执','等待连接恢复']],
+      actions:[['恢复连接并核对',()=>step('parallel','Q1 已核对，原节点确认收到一次答复。')]]
+    };
+    case 'parallel': return {
+      status:'执行中',target:2,label:'开发进度',title:'两份修改已准备好集成',
+      text:'界面节点已按“'+choice+'”实现切页逻辑。导出节点完成了格式测试。系统将保存双方提交，再进入独立集成区。',
+      states:['已完成','已完成','已完成','待集成','等待中','等待中','等待中'],
+      facts:[['导出逻辑','export · 5fc218a'],['列表交互','list · 81cf9d2'],['答复状态','请求 Q1 已送达']],
+      actions:[['模拟集成与检查',integrate]]
+    };
+    case 'conflict': return {
+      status:'有冲突',target:3,label:'集成暂停',title:'双方版本均已保留',
+      text:'目标分支有新提交，与导出节点修改了同一行。系统暂停集成，两个节点的提交都可以找回。接管后请比较差异、确认新基线并重新验收。',
+      states:['已完成','已保留','已保留','有冲突','等待中','等待中','已阻止'],
+      facts:[['冲突文件','crates/export/csv.rs'],['可恢复版本','5fc218a 和 81cf9d2'],['自动清理','已暂停 · 2 个工作区受保护']],
+      actions:[['模拟人工解决并重验',()=>{resolved=true;add('已人工解决冲突并复核写入范围。');integrate()}]]
+    };
+    case 'lost': return {
+      status:'已中断',target:4,label:'审查结果待核实',title:'测试通过，审查仍缺结果',
+      text:'审查进程异常退出，未返回有效结论。已确认原进程停止。可仅重试审查，代码和同版本的测试结果继续保留。',
+      states:[...ready,'已中断','已通过','已阻止'],
+      facts:[['候选版本',hash()],['独立测试','12 项通过'],['第 1 次审查','退出码 17 · 缺少完成信号']],
+      actions:[['只重试审查',()=>{retried=true;add('已创建第 2 次审查，沿用原候选和测试结果。');integrate()}]]
+    };
+    case 'revise': return {
+      status:'需修改',target:4,label:'审查意见 01',title:'CSV 中出现了隐藏字段',
+      text:'格式测试已通过，但导出逻辑仍包含不可见的内部备注。建议定向退回导出节点，保留界面版本并补充字段过滤测试。',
+      states:[...ready,'需修改','已通过','已阻止'],
+      facts:[['候选版本',hash()],['意见位置','crates/export/csv.rs · 行 42'],['接收节点','导出逻辑 · Codex']],
+      actions:[['发回导出节点修复',()=>step('repair','意见 01 已送达导出节点，原候选不能用于交付。')]]
+    };
+    case 'repair': return {
+      status:'修复中',target:1,label:'第 1 轮修复',title:'仅修复导出逻辑',
+      text:'界面依赖的接口没有变化，复用原提交。导出节点将移除隐藏字段并补充回归测试，生成新候选后重新检查。',
+      states:['已完成','修复中','已保留','待集成','待重验','待重验','已阻止'],
+      facts:[['原候选','a41dc32 · 仅供回看'],['复用版本','列表交互 · 81cf9d2'],['未解决意见','1 条 · 等待复审']],
+      actions:[['模拟修复并重新验收',()=>{fixed=true;add('候选版本已更新，意见 01 经复审解决。');integrate()}]]
+    };
+    case 'verified': return {
+      status:'待确认',target:6,label:'交付确认',title:'可以交付当前版本',
+      text:'必审结论和独立测试都指向同一版本。确认后将生成本地补丁与测试报告，保留关联记录。不会推送远程分支。',
+      states:[...ready,'已通过','已通过','待确认'],
+      facts:[['候选版本',hash()],['审查通过',(retried?'第 2 次执行':'无未解决意见')+' · '+hash()],['独立测试',(fixed?'13':'12')+' 项通过 · '+hash()]],
+      actions:[['模拟确认交付',()=>step('done','已生成模拟回执，关联 SV-318 和候选 '+hash()+'。')]]
+    };
+    case 'done': return {
+      status:'已交付',target:6,label:'本地交付回执',title:'补丁与测试报告已就绪',
+      text:'核对资源清单后再清理。演练保留必要的历史、检查点与交付凭证，原项目目录始终排除在外。',
+      states:[...ready,'已通过','已通过','已交付'],
+      facts:[['交付版本',hash()],['可回收','2 个已集成且不再使用的工作区'],['继续保留','原项目、检查点、审查与测试凭证']],
+      actions:[['再次演练',restart],['下一个场景',()=>{$('scene').selectedIndex=($('scene').selectedIndex+1)%$('scene').length;restart()}]]
+    };
+  }
+}
+function inspect(i){
+  nodes.forEach((item,index)=>item.setAttribute('aria-pressed',String(index===i)));
+  const [name,who,info]=spec[i];
+  const extra=[ 'v1 · 只读规划',fixed?'导出逻辑已修复':stage==='repair'?'第 2 次执行 · 正在修复':'工作区 export',
+    choice?'Q1 · '+choice+(stage==='offline'?' · 待送达':' · 已送达'):'工作区 list',
+    stage==='conflict'?'5fc218a ↔ 81cf9d2':view.states[3]==='已完成'?'候选 '+hash():'等待两份开发产物',
+    retried?'第 2 次执行 · '+hash():stage==='revise'?'意见 01 · 包含隐藏字段':view.states[4]==='已通过'?'已审查 '+hash():'独立会话',
+    view.states[5]==='已通过'?(fixed?'13':'12')+' 项通过 · '+hash():'等待有效候选',
+    stage==='done'?'已交付 · '+hash():'补丁和测试报告' ][i];
+  $('detail').innerHTML='<div class="heading"><h2>'+name+'</h2>'+tags(view.states[i])+'</div><p>'+info+'</p><div style="margin-top:9px"><code>'+extra+'</code></div>';
+}
+function render(){
+  view=current();
+  $('state').className='tag '+(shades[view.status]||'');
+  $('state').textContent=view.status;
+  const n=view.states.filter(x=>['已完成','已通过','已保留','已交付'].includes(x)).length;
+  $('progress').textContent=n+' / 7 个节点完成';
+  nodes.forEach((el,i)=>{el.querySelector('.top span').outerHTML=tags(view.states[i])});
+  $('decision').innerHTML='<span class="id">'+view.label+'</span><h3>'+view.title+'</h3><p class="prompt">'+view.text+'</p><div class="facts">'+view.facts.map(([key,value])=>'<div class="fact"><span>'+key+'</span><div>'+value+'</div></div>').join('')+'</div>';
+  $('actions').replaceChildren(...view.actions.map(([label,fn],index)=>{
+    const b=document.createElement('button'); b.textContent=label; b.onclick=fn; if(!index)b.className='primary'; return b;
+  }));
+  inspect(view.target);
+  $('log').innerHTML=trail.slice(-2).reverse().map((s,i)=>'<div><i>'+String(trail.length-i).padStart(2,'0')+'</i>'+s+'</div>').join('');
+}
+$('reset').onclick=restart;
+$('scene').onchange=restart;
+restart();
+</script>
+</body>
+</html>

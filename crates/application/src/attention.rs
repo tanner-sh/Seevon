@@ -87,10 +87,35 @@ fn extract_mr_project_path(base_url: &str, reference: &str, web_url: &str) -> Op
 
 pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
     let today_str = Local::now().format("%Y-%m-%d").to_string();
+    #[cfg_attr(not(feature = "intelligence"), allow(unused_variables))]
     let (attention_tasks, overdue_todos, active_jira_keys, active_gitlab_mrs) = ctx
         .run_ws(move |ws| {
             #[cfg(feature = "intelligence")]
-            let tasks = ws.tasks_needing_attention()?;
+            let tasks = ws
+                .tasks_needing_attention()?
+                .into_iter()
+                .map(|t| {
+                    let mut waiting = Vec::new();
+                    if matches!(
+                        t.status,
+                        TaskStatus::AwaitingApproval | TaskStatus::NeedsInput
+                    ) && let Some(agg) = ws.load_task_aggregate(&t.id)?
+                    {
+                        for request in agg.requests().filter(|r| {
+                            matches!(r.status.as_str(), "pending" | "recorded" | "unknown")
+                        }) {
+                            let title = t
+                                .plan
+                                .as_ref()
+                                .and_then(|p| p.nodes.iter().find(|n| n.id == request.node_id))
+                                .map(|n| n.title.clone())
+                                .unwrap_or_else(|| request.node_id.clone());
+                            waiting.push((title, request.created_at));
+                        }
+                    }
+                    Ok::<_, Error>((t, waiting))
+                })
+                .collect::<Result<Vec<_>>>()?;
             #[cfg(not(feature = "intelligence"))]
             let tasks = ();
             let overdue = ws.overdue_todos(&today_str)?;
@@ -113,14 +138,12 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
             Ok::<_, Error>((tasks, overdue, jira_keys, gitlab_mrs))
         })
         .await?;
-    #[cfg(not(feature = "intelligence"))]
-    let _ = attention_tasks;
 
     let mut items = Vec::new();
     let mut notes = Vec::new();
 
     #[cfg(feature = "intelligence")]
-    for task in attention_tasks {
+    for (task, waiting) in attention_tasks {
         let reason = match task.status {
             TaskStatus::AwaitingApproval => "等待审批",
             TaskStatus::NeedsInput => "等待补充信息",
@@ -134,8 +157,15 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
             system: Some("task".into()),
             key: Some(task.id),
             title: task.title,
-            reason: reason.into(),
-            at: task.updated_at,
+            reason: waiting.first().map_or_else(
+                || reason.to_string(),
+                |(name, _)| format!("{name} · {} 项待处理 · {reason}", waiting.len()),
+            ),
+            at: waiting
+                .iter()
+                .map(|(_, ts)| *ts)
+                .min()
+                .unwrap_or(task.updated_at),
             project_id: None,
             project_path: None,
             mr_iid: None,

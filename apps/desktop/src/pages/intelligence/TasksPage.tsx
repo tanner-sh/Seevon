@@ -1,6 +1,6 @@
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, Plus, Search, Sparkles } from "lucide-react";
+import { GitBranch, Layers, Plus, Search, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type AgentProfile, type Task } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import type { DelegateSeed } from "../../components/DelegateTaskGate";
@@ -9,6 +9,7 @@ import { toast } from "../../components/Toast";
 import { useNav } from "../../state/nav";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
 import { FastThreadComposer } from "./FastThreadComposer";
+import { CreateTaskGroupDialog, TaskGroupsPanel } from "./TaskGroupsPanel";
 import { STATUS_LABEL, TASK_QUEUE_HINT, TRACK_LABELS } from "./taskPresentation";
 import { TaskStatusPill } from "./TaskStatusPill";
 import { TaskWorkbench } from "./TaskWorkbench";
@@ -25,6 +26,8 @@ export function TasksPage() {
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "attention" | "done">("all");
   const [editor, setEditor] = useState<{ draft?: Task; seed?: DelegateSeed } | null>(null);
+  const [showGroups, setShowGroups] = useState(false);
+  const [creatingGroup, setCreatingGroup] = useState(false);
   const [deleting, setDeleting] = useState<Task | null>(null);
   const [error, setError] = useState<string | null>(null);
   const listRequest = useRef(0);
@@ -98,6 +101,13 @@ export function TasksPage() {
                 </button>
               </div>
               <span className="spacer" />
+              <button
+                className={`btn icon${showGroups ? " primary" : ""}`}
+                title="多仓库任务组"
+                onClick={() => setShowGroups((v) => !v)}
+              >
+                <Layers size={15} />
+              </button>
               <button className="btn primary icon" title="高级委托配置弹窗" onClick={() => setEditor({})}>
                 <Plus size={16} />
               </button>
@@ -131,8 +141,11 @@ export function TasksPage() {
               return (
                 <li key={t.id}>
                   <button
-                    className={`doc-item${selected?.id === t.id ? " selected" : ""}`}
-                    onClick={() => setSelectedId(t.id)}
+                    className={`doc-item${!showGroups && selected?.id === t.id ? " selected" : ""}`}
+                    onClick={() => {
+                      setShowGroups(false);
+                      setSelectedId(t.id);
+                    }}
                   >
                     <span className="doc-item-title">
                       {track === "governed_workflow" ? (
@@ -145,6 +158,7 @@ export function TasksPage() {
                     </span>
                     <span className="doc-item-excerpt muted small">{t.objective}</span>
                     <span className="muted small">
+                      {t.spec.groupTitle ? `组:${t.spec.groupTitle} · ` : ""}
                       {TRACK_LABELS[track]} · v{t.revision} · <Time value={t.updatedAt} />
                     </span>
                   </button>
@@ -160,7 +174,16 @@ export function TasksPage() {
         </>
       }
     >
-      {selected ? (
+      {showGroups ? (
+        <TaskGroupsPanel
+          onSelectTask={(id) => {
+            setShowGroups(false);
+            setSelectedId(id);
+          }}
+          onChanged={() => void load()}
+          onOpenCreate={() => setCreatingGroup(true)}
+        />
+      ) : selected ? (
         <TaskWorkbench
           key={selected.id}
           taskId={selected.id}
@@ -195,6 +218,19 @@ export function TasksPage() {
           onClose={() => setEditor(null)}
           onSaved={(task) => {
             setSelectedId(task.id);
+            void load();
+          }}
+        />
+      )}
+
+      {creatingGroup && (
+        <CreateTaskGroupDialog
+          profiles={profiles}
+          onClose={() => setCreatingGroup(false)}
+          onCreated={(firstId) => {
+            setCreatingGroup(false);
+            setShowGroups(true);
+            if (firstId) setSelectedId(firstId);
             void load();
           }}
         />
@@ -255,7 +291,7 @@ function DeleteTaskDialog({
     setError(null);
     try {
       await api.taskDelete(task.id);
-      toast("已删除任务并回收隔离工作区与检查点");
+      toast(task.spec.track==="governed_workflow"?"已删除任务记录，工作区与 Git 检查点已保留":"已删除任务并回收隔离工作区与检查点");
       onDeleted();
     } catch (e) {
       setError(errorMessage(e));
@@ -278,7 +314,7 @@ function DeleteTaskDialog({
         </>
       }
     >
-      <p>将永久删除「<strong>{task.title}</strong>」及其事件流、隔离 Worktree 和 Git 检查点。</p>
+      <p>将永久删除「<strong>{task.title}</strong>」及其事件流。{task.spec.track==="governed_workflow"?"将保留分支、工作区和 Git 检查点。若要回收已合并的子工作区，请先在分工页预览清理。":"将同时删除隔离 Worktree 和 Git 检查点。"}</p>
       {impact && (
         <p className="muted">
           同时清理 {impact.links} 条关联记录、{impact.approvals} 条审批记录和 {impact.artifacts} 条交付物归档。

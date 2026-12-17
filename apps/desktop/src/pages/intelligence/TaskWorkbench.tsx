@@ -81,9 +81,11 @@ import {
   STATUS_LABEL,
   TRACK_LABELS,
 } from "./taskPresentation";
+import { turnSource, unresolved } from "./workflowView";
+import { CoordinationPanel, NodeQuestions, PlanSummary } from "./CoordinationPanel";
 import { TaskStatusPill } from "./TaskStatusPill";
 
-type InspectorTab = "diff" | "validation" | "workspace" | "context";
+type InspectorTab = "flow" | "diff" | "validation" | "workspace" | "context";
 
 const FINISHED = new Set<TaskStatus>(["DELIVERED", "FAILED", "CANCELLED"]);
 const LINK_LABEL: Record<string, string> = {
@@ -97,6 +99,7 @@ const LINK_LABEL: Record<string, string> = {
 const INSPECTOR_OPEN_KEY = "seevon.workbench.inspectorOpen";
 
 const STRUCTURAL_EVENTS = new Set([
+  "workflow.changed",
   "task.created",
   "task.draft.updated",
   "task.state.changed",
@@ -122,9 +125,9 @@ const STRUCTURAL_EVENTS = new Set([
 ]);
 
 type TimelineEntry =
-  | { kind: "turn"; key: string; turnSeq: number; prompt: string; profileId: string | null; at: number }
+  | { kind: "turn"; source:ReturnType<typeof turnSource>; key: string; turnSeq: number; prompt: string; profileId: string | null; at: number }
   | { kind: "steer"; key: string; message: string; annotations: LineAnnotation[]; at: number }
-  | { kind: "agent"; key: string; itemId: string; streamKind: string; text: string; at: number }
+  | { kind: "agent"; turnId:string; key: string; itemId: string; streamKind: string; text: string; at: number }
   | { kind: "tool"; key: string; toolName: string; summary: string; ok: boolean; at: number }
   | { kind: "checkpoint"; key: string; checkpoint: TaskCheckpoint; at: number }
   | { kind: "validation"; key: string; result: ValidationResult; at: number }
@@ -155,6 +158,7 @@ function foldTimeline(events: TaskEventEnvelope[], previous?: Timeline): Timelin
       case "turn.started": {
         items.push({
           kind: "turn",
+          source:turnSource(p.turn_id),
           key: env.eventId,
           turnSeq: Number(p.turn_seq ?? 1),
           prompt: String(p.prompt ?? ""),
@@ -176,15 +180,17 @@ function foldTimeline(events: TaskEventEnvelope[], previous?: Timeline): Timelin
       }
       case "agent.message.delta": {
         const itemId = String(p.item_id ?? env.eventId);
+        const turnId=String(p.turn_id??"");
         const streamKind = String(p.stream_kind ?? "assistant");
         const delta = String(p.delta ?? "");
         if (!delta) break;
         const last = items[items.length - 1];
-        if (last && last.kind === "agent" && (last.itemId === itemId || last.streamKind === streamKind)) {
+        if (last && last.kind === "agent" && last.turnId===turnId && (last.itemId === itemId || last.streamKind === streamKind)) {
           items[items.length - 1] = { ...last, text: last.text + delta, at: env.timestamp };
         } else {
           items.push({
             kind: "agent",
+            turnId,
             key: env.eventId,
             itemId,
             streamKind,
@@ -212,6 +218,7 @@ function foldTimeline(events: TaskEventEnvelope[], previous?: Timeline): Timelin
         if (summary && (!last || last.kind !== "agent")) {
           items.push({
             kind: "agent",
+            turnId: String(p.turn_id ?? ""),
             key: env.eventId,
             itemId: env.eventId,
             streamKind: "assistant",
@@ -343,7 +350,7 @@ function foldTimeline(events: TaskEventEnvelope[], previous?: Timeline): Timelin
         inputTokens: totalInputTokens,
         outputTokens: totalOutputTokens,
         costUsdMicros: totalCostUsdMicros,
-        costUnknown: sawCostUnknown && totalCostUsdMicros === 0,
+        costUnknown: sawCostUnknown,
       }
     : null;
 
@@ -399,6 +406,12 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   } | null>(null);
   const [annotationDraft, setAnnotationDraft] = useState("");
   const [pendingAnnotations, setPendingAnnotations] = useState<LineAnnotation[]>([]);
+  const [annotationHash,setAnnotationHash]=useState<string|null>(null);
+  const [flowDraft,setFlowDraft]=useState("");
+  const openFlow=()=>{setInspectorOpen(true);setInspectorTab("flow")};
+  useEffect(()=>{ if(!pendingAnnotations.length)setAnnotationHash(null);
+    else if(!annotationHash)setAnnotationHash(workbench?.aggregate.candidateHash ?? null);
+  },[pendingAnnotations,annotationHash,workbench?.aggregate.candidateHash]);
 
   // 底部实时会话输入与排队追问编辑
   const [composerText, setComposerText] = useState("");
@@ -467,7 +480,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
     setWorkbench(null);
     setTimeline(foldTimeline([]));
     setDiffView(null);
-    setPendingAnnotations([]);
+    setPendingAnnotations([]);setFlowDraft("");setAnnotationHash(null);
     setAnnotatingLine(null);
     setAnswers({});
 
@@ -561,6 +574,12 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
   const handleSteer = async (overrideMessage?: string, overrideAnnotations?: LineAnnotation[]) => {
     const msg = (overrideMessage ?? composerText).trim();
+    if(workbench?.task.spec.track==="governed_workflow"){
+      if(overrideAnnotations) {setPendingAnnotations(overrideAnnotations);setAnnotationHash(candidateHash ?? null);}
+      setFlowDraft(msg);
+      openFlow();
+      return;
+    }
     const anns = overrideAnnotations ?? pendingAnnotations;
     if (!msg && anns.length === 0) return;
     const outcome = await runAction(() =>
@@ -574,6 +593,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   };
 
   const handleQueueInput = async () => {
+    if(workbench?.task.spec.track==="governed_workflow"){setFlowDraft(composerText);openFlow();return;}
     const msg = composerText.trim();
     if (!msg && pendingAnnotations.length === 0) return;
     const updated = await runAction(
@@ -649,7 +669,10 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const checkoutMode = latestRun?.checkoutMode ?? task.spec.checkoutMode ?? "isolated_worktree";
   const activeProfileId = latestRun?.activeProfileId ?? task.spec.defaultProfileId ?? "";
 
-  const verifiedFresh = isValidationFresh(latestValidation, candidateHash);
+  const verifiedFresh = isValidationFresh(latestValidation, candidateHash) && workbench.deliveryReady!==false;
+  const openIssues=unresolved(aggregate.workflow??[]).length;
+  const waitingForReview=!!openIssues||track==="governed_workflow" && isValidationFresh(latestValidation,candidateHash)&&!verifiedFresh;
+  const validateBlocked=track==="governed_workflow"&&(sessionLive||task.status!=="VERIFYING"||openIssues>0);
   const validationFailed = Boolean(latestValidation && !isValidationPassed(latestValidation));
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
   const activeFollowups = queuedFollowups.filter((f) => f.status === "queued");
@@ -671,6 +694,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 ● 会话在线
               </span>
             )}
+            <button className="btn small-btn" onClick={openFlow}><GitBranch size={13} />{track==="governed_workflow"?"节点与分工":"升级分工"}</button>
             <span className="pill small">{TRACK_LABELS[track]}</span>
             <span className="pill small">{CHECKOUT_MODE_LABELS[checkoutMode]}</span>
             {latestValidation ? (
@@ -701,13 +725,13 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 <button
                   type="button"
                   className="tone-chip warn clickable-chip"
-                  title="代码在验收后发生变动，交付前需重新执行 D-10 独立验收"
+                  title={waitingForReview?"需确认审查结论与未解决意见":"候选版本已变化，需重新验收"}
                   onClick={() => {
                     setInspectorOpen(true);
                     setInspectorTab("validation");
                   }}
                 >
-                  <Clock3 size={12} /> 候选版本待重验
+                  <Clock3 size={12} /> {waitingForReview?"审查待复核":"候选版本待重验"}
                 </button>
               )
             ) : candidateHash ? (
@@ -740,7 +764,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               </>
             )}
 
-            {(task.status === "RUNNING" || task.status === "PLANNING") && (sessionLive || aggregate.activeTurnId) && (
+            {track==="fast_thread" && (task.status === "RUNNING" || task.status === "PLANNING") && (sessionLive || aggregate.activeTurnId) && (
               <button
                 className="btn small-btn"
                 disabled={acting}
@@ -751,7 +775,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               </button>
             )}
 
-            {["RUNNING", "PLANNING", "CONTEXTUALIZING", "VERIFYING", "AWAITING_APPROVAL", "NEEDS_INPUT"].includes(task.status) && (
+            {["RUNNING", "PLANNING", "CONTEXTUALIZING", "VERIFYING", "AWAITING_APPROVAL", "NEEDS_INPUT"].includes(task.status) && !pendingApprovals.length && sessionLive && (
               <button
                 className="btn small-btn"
                 disabled={acting}
@@ -764,7 +788,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             {task.status === "PAUSED" && (
               <button
                 className="btn primary small-btn"
-                disabled={acting}
+                disabled={acting || sessionLive}
                 onClick={() => void runAction(() => api.taskResume(task.id, task.revision), "已恢复执行")}
               >
                 <Play size={13} /> 恢复执行
@@ -831,13 +855,13 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
         {showDeliverableStrip && (
           <div className="workbench-deliver-bar">
             <span className="muted small">
-              交付门禁：{verifiedFresh ? "候选产物已通过 D-10 独立验收，可安全落盘或创建 MR" : "须先通过针对当前候选版本的 D-10 独立验收（VAL-01）"}
+              {openIssues? <button className="btn small-btn" onClick={openFlow}>{openIssues} 项意见待复核</button> : waitingForReview?"独立验收已通过，审查尚未放行" : verifiedFresh ? "候选产物已通过 D-10 独立验收，可安全落盘或创建 MR" : "须先通过针对当前候选版本的 D-10 独立验收（VAL-01）"}
             </span>
             <span className="spacer" />
             <button
               type="button"
               className="btn small-btn"
-              disabled={acting || !hasWorkspace}
+              disabled={acting || !hasWorkspace || validateBlocked}
               onClick={() =>
                 void runAction(async () => {
                   const res = await api.taskValidate(task.id);
@@ -954,7 +978,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                   return (
                     <div key={item.key} className="timeline-turn">
                       <div className="timeline-turn-head">
-                        <span className="tone-chip info">Turn #{item.turnSeq}</span>
+                        <span className="tone-chip info" id={item.source?"node-turn-"+item.source.attempt:undefined}>{item.source?item.source.node+" · "+item.source.attempt.slice(0,8):"Turn #"+item.turnSeq}</span>
                         {item.profileId && <span className="muted small">Agent: {item.profileId}</span>}
                         <span className="spacer" />
                         <span className="muted small"><Time value={item.at} /></span>
@@ -995,7 +1019,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                   return (
                     <div key={item.key} className="timeline-agent-msg">
                       <div className="timeline-agent-avatar"><Bot size={14} /></div>
-                      <div className="timeline-agent-body pre-wrap">{item.text}</div>
+                      <div className="timeline-agent-body pre-wrap">{turnSource(item.turnId)&&<strong>{turnSource(item.turnId)?.node} · </strong>}{item.text}</div>
                     </div>
                   );
                 case "tool":
@@ -1132,6 +1156,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               />
             )}
 
+            {track==="governed_workflow" && <PlanSummary view={workbench} openFlow={openFlow} />}
             {/* 内联：待人工审批卡片（方案 / 高危工具 / Worktree Hook / 交付确认） */}
             {pendingApprovals.map((approval) => (
               <InlineApprovalCard
@@ -1158,7 +1183,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             ))}
 
             {/* 内联：NEEDS_INPUT 结构化澄清问答卡片 */}
-            {(task.status === "NEEDS_INPUT" || aggregate.pendingQuestions.length > 0) && (
+            <NodeQuestions key={task.id} view={workbench} run={op=>runAction(()=>api.taskCoordinate(task.id,op))} busy={acting}/>
+            {aggregate.pendingQuestions.length > 0 && (
               <InlineQuestionsCard
                 questions={aggregate.pendingQuestions}
                 answers={answers}
@@ -1292,7 +1318,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               <button
                 type="button"
                 className={`composer-pill${interactionMode === "plan" ? " warn" : ""}`}
-                disabled={acting}
+                disabled={acting || track==="governed_workflow"}
                 title="在只读规划模式与代码构建模式间实时切换"
                 onClick={() => {
                   const nextMode: InteractionMode = interactionMode === "build" ? "plan" : "build";
@@ -1309,7 +1335,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 className="composer-select"
                 aria-label="运行中权限门禁"
                 value={permissionMode}
-                disabled={acting}
+                disabled={acting || track==="governed_workflow"}
                 onChange={(e) => {
                   const nextPerm = e.target.value as PermissionMode;
                   void runAction(
@@ -1329,7 +1355,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                   <select
                     aria-label="切换执行 Agent"
                     value={activeProfileId}
-                    disabled={acting}
+                    disabled={acting || track==="governed_workflow"}
                     onChange={(e) => {
                       const nextId = e.target.value;
                       if (!nextId) return;
@@ -1353,7 +1379,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                     ? `${(usage.inputTokens + usage.outputTokens).toLocaleString()} tok`
                     : ""}
                   {usage.costUsdMicros > 0
-                    ? ` · $${(usage.costUsdMicros / 1_000_000).toFixed(4)}`
+                    ? ` · $${(usage.costUsdMicros / 1_000_000).toFixed(4)}` + (usage.costUnknown?"（部分费用未知）":"")
                     : usage.costUnknown
                       ? " · CLI 计费未知"
                       : ""}
@@ -1389,6 +1415,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
         {inspectorOpen && (
           <aside className="workbench-inspector" aria-label="任务检查器">
             <div className="inspector-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={inspectorTab==="flow"} className={inspectorTab==="flow"?"active":""} onClick={openFlow}>分工</button>
               <button
                 type="button"
                 role="tab"
@@ -1428,6 +1455,10 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             </div>
 
             <div className="inspector-body">
+              {inspectorTab==="flow" && <CoordinationPanel key={task.id} view={workbench}
+                run={op=>runAction(()=>api.taskCoordinate(task.id,op))} busy={acting} draft={flowDraft} setDraft={setFlowDraft}
+                annotations={pendingAnnotations} annotationHash={annotationHash} clear={()=>{setPendingAnnotations([]);setFlowDraft("");setComposerText("")}}
+                showDiff={()=>setInspectorTab("diff")} />}
               {inspectorTab === "diff" && (
                 <div className="inspector-section">
                   <div className="inspector-toolbar">

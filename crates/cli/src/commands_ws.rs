@@ -260,6 +260,14 @@ pub enum TaskCmd {
     Get { id: String },
     /// 查看自主任务完整工作台聚合视图
     Workbench { id: String },
+    /// 节点操作，传入 JSON 或用 - 从标准输入读取
+    Coordinate { id: String, input: String },
+    /// 列出多仓库任务组及逐仓状态
+    GroupList,
+    /// 创建多仓库任务组，传入 JSON 或用 - 从标准输入读取
+    GroupCreate { input: String },
+    /// 重试多仓库任务组内所有失败/已取消仓库
+    GroupRetryFailed { group_id: String },
     /// 创建自主任务草稿或提交进入本机编排队列
     Create {
         objective: String,
@@ -1098,6 +1106,39 @@ pub async fn run_task(
         TaskCmd::Get { id } => {
             let v = b.call(c, "task_get", json!({ "id": id })).await?;
             print_json(&v);
+        }
+        TaskCmd::Coordinate { id, input } => {
+            let raw = if input == "-" {
+                read_body_input(None, Some(input))?
+            } else {
+                input
+            };
+            let data: Value = serde_json::from_str(&raw)?;
+            print_json(
+                &b.call(c, "task_coordinate", json!({"id":id,"input":data}))
+                    .await?,
+            );
+        }
+        TaskCmd::GroupList => {
+            print_json(&b.call(c, "task_group_list", json!({})).await?);
+        }
+        TaskCmd::GroupCreate { input } => {
+            let raw = if input == "-" {
+                read_body_input(None, Some(input))?
+            } else {
+                input
+            };
+            let data: Value = serde_json::from_str(&raw)?;
+            print_json(
+                &b.call(c, "task_group_create", json!({ "input": data }))
+                    .await?,
+            );
+        }
+        TaskCmd::GroupRetryFailed { group_id } => {
+            print_json(
+                &b.call(c, "task_group_retry_failed", json!({ "groupId": group_id }))
+                    .await?,
+            );
         }
         TaskCmd::Workbench { id } => {
             let v = b.call(c, "task_workbench", json!({ "id": id })).await?;

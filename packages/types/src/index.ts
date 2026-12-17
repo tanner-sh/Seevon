@@ -89,6 +89,7 @@ export interface TaskExecutionConfig {
   maxParallelNodes: number;
   maxDurationSeconds: number;
   maxRepairAttempts: number;
+  idleHibernateSeconds?: number;
 }
 
 export interface TaskSpec {
@@ -108,6 +109,9 @@ export interface TaskSpec {
   approval: TaskApprovalPolicy;
   execution: TaskExecutionConfig;
   deliverables: DeliverableKind[];
+  groupId?: string | null;
+  groupTitle?: string | null;
+  customNodes?: PlanNode[];
 }
 
 export type RoleKind = "context" | "planner" | "developer" | "qa" | "reviewer" | "integrator" | "validator" | "delivery";
@@ -398,7 +402,108 @@ export interface ValidationResult {
   validatedAt: number;
 }
 
+export interface NodeRequest {
+  id: string; attemptId: string; nodeId: string; providerId: string; createdAt: number;
+  status: "pending" | "recorded" | "delivered" | "unknown" | "expired";
+  permission: string | null; questions: UserQuestion[]; answers: Record<string,string>; approved: boolean | null;
+}
+export type WorkflowChange =
+  | { type: "attempt"; record: NodeAttempt }
+  | { type: "request"; request: NodeRequest }
+  | { type: "review"; candidate: string; version: number; approved: boolean; summary: string; attemptId: string }
+  | { type: "integrated"; candidate: string; attempts: string[] }
+  | { type: "usage"; attemptId: string; input: number; output: number; cost: number | null }
+  | { type: "source"; nodeId: string; runId: string; base: string; dependencies: string[] }
+  | { type: "output"; nodeId: string; attemptId: string; version: number; files: string[]; commit: string; base: string; fingerprint: string }
+  | { type: "feedback"; id: string; nodeId: string; candidate: string; message: string; annotations: LineAnnotation[] }
+  | { type: "resolved"; id: string; candidate: string }
+  | { type: "message"; nodeId: string; from: string; message: string }
+  | { type: "notice"; nodeId: string; message: string }
+  | { type: "retry"; nodeId: string; id: string; fresh: boolean }
+  | { type: "invalidated"; reason: string }
+  | { type: "planRequest"; previousPaths?:string[]; criteria?:string[]|null; allowedPaths?:string[]|null; instruction: string; dynamic: boolean; version: number; previous: Plan | null; customNodes?: PlanNode[] | null; summary?: string | null }
+  | { type: "released"; attemptId: string }
+  | { type: "hibernated"; attemptId: string; nodeId: string; reason: string; externalSessionId: string | null; hibernatedAt: number }
+  | { type: "resumed"; attemptId: string; nodeId: string; mode: string; fromAttemptId: string }
+  | { type: "candidateEvaluated"; nodeId: string; attemptId: string; commit: string; treeHash: string; files: string[]; validationPassed: boolean; validationSummary: string; diffSummary: string }
+  | { type: "candidateSelected"; nodeId: string; attemptId: string; commit: string; treeHash: string };
+
+export interface TaskGroupMember {
+  taskId: string;
+  title: string;
+  repositoryLabel: string;
+  workspacePath: string | null;
+  targetBranch: string | null;
+  status: TaskStatus;
+  validationPassed: boolean | null;
+  deliveryReady: boolean;
+  mrUrl: string | null;
+  latestError: string | null;
+  updatedAt: number;
+}
+
+export interface TaskGroupView {
+  groupId: string;
+  groupTitle: string;
+  total: number;
+  delivered: number;
+  failed: number;
+  running: number;
+  needsAttention: number;
+  updatedAt: number;
+  members: TaskGroupMember[];
+}
+
+export interface GroupRepoInput {
+  workspacePath: string;
+  repositoryRef?: string;
+  targetBranch?: string;
+  validationCommands?: string[][];
+  objectiveNote?: string;
+}
+
+export interface CreateTaskGroupInput {
+  groupTitle: string;
+  objective: string;
+  workflowId?: string;
+  track?: ExecutionTrack;
+  defaultProfileId?: string;
+  submit?: boolean;
+  repos: GroupRepoInput[];
+}
+
+export interface CreateTaskGroupOutput {
+  groupId: string;
+  groupTitle: string;
+  tasks: Task[];
+}
+
+export interface RetryGroupOutput {
+  groupId: string;
+  retriedTaskIds: string[];
+}
+
+export interface NodeResource {
+  nodeId: string; attemptId: string; branch: string; path: string;
+  bytes: number | null; reason: string | null; patch: boolean;
+}
+export type NodeAction =
+  | {action: "reply"; requestId:string; answers?: Record<string,string>; approved?:boolean}
+  | {action: "pause" | "resume"; nodeId:string; runId:string}
+  | {action: "hibernate"; nodeId:string; runId:string; reason?:string}
+  | {action: "wake"; nodeId:string; revision:number; fresh:boolean}
+  | {action: "retry"; nodeId:string; revision:number; fresh:boolean}
+  | {action: "selectCandidate"; revision:number; nodeId:string; attemptId:string}
+  | {action: "editPlan"; revision:number; summary:string; nodes:PlanNode[]; allowedPaths?:string[]; criteria?:string[]}
+  | {action: "replan"; revision:number; dynamic:boolean; instruction:string; allowedPaths?:string[]; criteria?:string[]}
+  | {action: "rework"; nodeId:string; revision:number; candidate:string; message:string; annotations:LineAnnotation[]}
+  | {action: "resolve"; id:string; candidate:string}
+  | {action: "message"; nodeId:string; message:string; runId:string}
+  | {action: "resources"}
+  | {action: "patch" | "release"; attemptId:string};
+
 export interface TaskAggregate {
+  workflow?: WorkflowChange[];
   task: Task | null;
   contextSnapshot: ContextSnapshot | null;
   proposedPlan: ProposedPlan | null;
@@ -567,6 +672,8 @@ export interface IntelligenceSettingsView {
 }
 
 export interface TaskWorkbenchView {
+  heldNodes?: string[];
+  deliveryReady?: boolean;
   task: Task;
   aggregate: TaskAggregate;
   latestRun: WorkflowRun | null;

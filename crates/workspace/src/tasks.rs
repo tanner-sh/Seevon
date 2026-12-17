@@ -528,32 +528,7 @@ impl Workspace {
 
     pub fn save_node_attempt(&self, attempt: &NodeAttempt) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT OR REPLACE INTO node_attempts (
-                id, run_id, task_id, node_id, role, attempt, status, profile_id, worktree_path,
-                branch_name, external_session_id, output_hash, summary, error, started_at, finished_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-            params![
-                attempt.id,
-                attempt.run_id,
-                attempt.task_id,
-                attempt.node_id,
-                attempt.role,
-                attempt.attempt,
-                attempt.status,
-                attempt.profile_id,
-                attempt.worktree_path,
-                attempt.branch_name,
-                attempt.external_session_id,
-                attempt.output_hash,
-                attempt.summary,
-                attempt.error,
-                attempt.started_at,
-                attempt.finished_at,
-            ],
-        )
-        .db()?;
-        Ok(())
+        project_attempt(&conn, attempt)
     }
 
     pub fn list_node_attempts(&self, task_id: &str) -> Result<Vec<NodeAttempt>> {
@@ -1098,6 +1073,35 @@ fn load_aggregate_conn(conn: &Connection, task_id: &str) -> Result<TaskAggregate
     Ok(agg)
 }
 
+fn project_attempt(conn: &Connection, attempt: &NodeAttempt) -> Result<()> {
+    conn.execute(
+            "INSERT OR REPLACE INTO node_attempts (
+                id, run_id, task_id, node_id, role, attempt, status, profile_id, worktree_path,
+                branch_name, external_session_id, output_hash, summary, error, started_at, finished_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                attempt.id,
+                attempt.run_id,
+                attempt.task_id,
+                attempt.node_id,
+                attempt.role,
+                attempt.attempt,
+                attempt.status,
+                attempt.profile_id,
+                attempt.worktree_path,
+                attempt.branch_name,
+                attempt.external_session_id,
+                attempt.output_hash,
+                attempt.summary,
+                attempt.error,
+                attempt.started_at,
+                attempt.finished_at,
+            ],
+        )
+        .db()?;
+    Ok(())
+}
+
 fn project_event(
     conn: &Connection,
     task_id: &str,
@@ -1106,6 +1110,20 @@ fn project_event(
     now: i64,
 ) -> Result<()> {
     match event {
+        TaskDomainEvent::Workflow { change } => {
+            if let seevon_domain::WorkflowChange::Attempt { record } = change {
+                project_attempt(conn, record)?;
+            }
+            if matches!(change, seevon_domain::WorkflowChange::PlanRequest { .. })
+                && let Some(t) = &agg.task
+            {
+                conn.execute(
+                    "UPDATE tasks SET spec_json=?1,plan_json=NULL WHERE id=?2",
+                    params![serde_json::to_string(&t.spec)?, task_id],
+                )
+                .db()?;
+            }
+        }
         TaskDomainEvent::TaskCreated { task } => {
             let spec_json = serde_json::to_string(&task.spec)?;
             let plan_json = task.plan.as_ref().map(serde_json::to_string).transpose()?;

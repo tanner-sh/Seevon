@@ -4,6 +4,7 @@ import type {
   ExecutionTrack,
   InteractionMode,
   PermissionMode,
+  PlanNode,
   Task,
   TaskSource,
   TaskStatus,
@@ -21,6 +22,7 @@ export interface DelegateSeed {
   checkoutMode?: CheckoutMode;
   workspacePath?: string;
   defaultProfileId?: string | null;
+  customNodes?: PlanNode[];
 }
 
 export interface DelegateTaskDialogProps {

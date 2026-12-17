@@ -1,15 +1,22 @@
 import { PageHeader } from "../../components/PageHeader";
 import { useEffect, useState } from "react";
-import { GitBranch, Play, ShieldCheck, Sparkles } from "lucide-react";
-import { api, errorMessage, type WorkflowTemplate } from "../../api";
+import { GitBranch, Play, ShieldCheck, Sliders, Sparkles } from "lucide-react";
+import { api, errorMessage, type PlanNode, type WorkflowTemplate } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
+import { WorkflowEditor } from "./WorkflowEditor";
 import { DELIVERABLE_LABELS, ROLE_LABELS, TRACK_LABELS } from "./taskPresentation";
 
 /** 双轨工作流模板页（PRD §4.2 / §5.2 / §9.2：覆盖极速会话快轨与多角色并行 DAG 治理工作流）。 */
 export function WorkflowsPage() {
   const [templates, setTemplates] = useState<WorkflowTemplate[] | null>(null);
-  const [launchTpl, setLaunchTpl] = useState<WorkflowTemplate | null>(null);
+  const [launchTpl, setLaunchTpl] = useState<{
+    workflowId: string;
+    track: "fast_thread" | "governed_workflow";
+    objective?: string;
+    customNodes?: PlanNode[];
+  } | null>(null);
+  const [editorNodes, setEditorNodes] = useState<PlanNode[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -33,7 +40,41 @@ export function WorkflowsPage() {
     <section className="page">
       <PageHeader
         title="工作流"
-        description="内置交互快轨（Fast Thread）与多角色治理 DAG 模板。并行工作流会自动为各节点分配独立 Git Worktree 并在集成后强制重跑 D-10 独立验收。"
+        description="内置交互快轨（Fast Thread）、多角色治理 DAG、同题多方案比较与拖拽式自定义编排。并行工作流会自动分配独立 Git Worktree 并在集成后强制重跑 D-10 独立验收。"
+        actions={
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() =>
+              setEditorNodes([
+                {
+                  id: "backend",
+                  title: "后端模块开发",
+                  objective: "实现接口与核心逻辑",
+                  role: "developer",
+                  dependsOn: [],
+                  allowedPaths: [],
+                  writePaths: ["crates"],
+                  maxAttempts: 2,
+                  timeoutSeconds: 1800,
+                },
+                {
+                  id: "frontend",
+                  title: "前端界面开发",
+                  objective: "实现页面与状态联调",
+                  role: "developer",
+                  dependsOn: [],
+                  allowedPaths: [],
+                  writePaths: ["apps"],
+                  maxAttempts: 2,
+                  timeoutSeconds: 1800,
+                },
+              ])
+            }
+          >
+            <Sliders size={14} /> 拖拽式自定义编排
+          </button>
+        }
       />
 
       {error && <ErrorBox message={error} onRetry={() => setAttempt((n) => n + 1)} />}
@@ -52,7 +93,12 @@ export function WorkflowsPage() {
                 </span>
                 <span className="pill small">v{tpl.version}</span>
               </h2>
-              <button className="btn primary" onClick={() => setLaunchTpl(tpl)}>
+              <button
+                className="btn primary"
+                onClick={() =>
+                  setLaunchTpl({ workflowId: tpl.id, track: tpl.track ?? "fast_thread" })
+                }
+              >
                 <Play size={14} /> 使用模板创建任务
               </button>
             </div>
@@ -88,9 +134,33 @@ export function WorkflowsPage() {
         );
       })}
 
+      {editorNodes && (
+        <WorkflowEditor
+          title="拖拽式自定义工作流编排"
+          initialSummary="自定义多节点并行协作流程"
+          initialNodes={editorNodes}
+          submitLabel="以此流程创建任务"
+          onClose={() => setEditorNodes(null)}
+          onSubmit={(summary, nodes) => {
+            setEditorNodes(null);
+            setLaunchTpl({
+              workflowId: "dynamic-v1",
+              track: "governed_workflow",
+              objective: summary,
+              customNodes: nodes,
+            });
+          }}
+        />
+      )}
+
       {launchTpl && (
         <DelegateTaskDialog
-          seed={{ workflowId: launchTpl.id, track: launchTpl.track ?? "fast_thread" }}
+          seed={{
+            workflowId: launchTpl.workflowId,
+            track: launchTpl.track,
+            objective: launchTpl.objective,
+            customNodes: launchTpl.customNodes,
+          }}
           onClose={() => setLaunchTpl(null)}
         />
       )}

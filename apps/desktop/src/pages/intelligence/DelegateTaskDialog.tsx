@@ -103,6 +103,9 @@ export function DelegateTaskDialog({
   const [workspacePath, setWorkspacePath] = useState(initial.current.workspacePath);
   const [repositoryRef, setRepositoryRef] = useState(initial.current.repositoryRef);
   const [targetBranch, setTargetBranch] = useState(initial.current.targetBranch);
+  const [mapping, setMapping] = useState<Record<string,string>>(draft?.spec.roleProfiles ?? {});
+  const [parallel,setParallel]=useState(draft?.spec.execution.maxParallelNodes ?? 2);
+  const [allowed,setAllowed]=useState(draft?.spec.execution.allowedPaths?.join("\n") ?? "");
   const [validationText, setValidationText] = useState(initial.current.validationText);
   const [criteriaText, setCriteriaText] = useState(initial.current.criteriaText);
   const [contextRefs, setContextRefs] = useState<string[]>(initial.current.contextRefs);
@@ -133,6 +136,9 @@ export function DelegateTaskDialog({
     validationText !== initial.current.validationText ||
     criteriaText !== initial.current.criteriaText ||
     contextRefs.join(",") !== initial.current.contextRefs.join(",") ||
+    allowed !== (draft?.spec.execution.allowedPaths?.join("\n") ?? "") ||
+    parallel !== (draft?.spec.execution.maxParallelNodes ?? 2) ||
+    JSON.stringify(mapping)!==JSON.stringify(draft?.spec.roleProfiles ?? {}) ||
     planRequired !== initial.current.planRequired ||
     deliveryRequired !== initial.current.deliveryRequired ||
     deliverables.length !== initial.current.deliverables.length ||
@@ -253,6 +259,8 @@ export function DelegateTaskDialog({
     try {
       const trimmedWorkspace = workspacePath.trim();
       const effectiveCheckout: CheckoutMode = trimmedWorkspace ? checkoutMode : "scratch_workspace";
+      if ((workflowId === "dynamic-v1" || workflowId === "compare-candidates-v1") && (!trimmedWorkspace || checkoutMode !== "isolated_worktree"))
+        throw new Error("按需分工与同题多方案比较需要绑定本地仓库，并使用隔离工作区。");
       const validationCommands = parseCommandLines(validationText);
       const input: CreateTaskInput = {
         title: title.trim() || null,
@@ -268,25 +276,35 @@ export function DelegateTaskDialog({
           projectId: draft?.spec.projectId ?? null,
           workflowId,
           defaultProfileId: defaultProfileId || null,
-          roleProfiles: draft?.spec.roleProfiles ?? {},
+          roleProfiles: Object.fromEntries(Object.entries(mapping).filter(([,id])=>id)),
           acceptanceCriteria: criteriaText
             .split("\n")
             .map((l) => l.trim())
             .filter(Boolean),
           contextRefs,
-          approval: { planRequired, deliveryRequired },
+          approval: {
+            planRequired: workflowId === "dynamic-v1" || planRequired,
+            deliveryRequired:
+              workflowId === "dynamic-v1" || workflowId === "compare-candidates-v1" || deliveryRequired,
+          },
           execution: {
             runtime: "local_daemon",
-            maxParallelNodes: track === "governed_workflow" ? 2 : 1,
+
             maxDurationSeconds: 3600,
             maxRepairAttempts: 2,
+            idleHibernateSeconds: 900,
             ...draft?.spec.execution,
+            allowedPaths:allowed.split("\n").map(s=>s.trim()).filter(Boolean),
+            maxParallelNodes:track==="governed_workflow"?parallel:1,
             workspacePath: trimmedWorkspace || null,
             repositoryRef: repositoryRef.trim() || null,
             targetBranch: targetBranch.trim() || null,
             validationCommands: validationCommands.length > 0 ? validationCommands : draft?.spec.execution.validationCommands,
           },
           deliverables: deliverables.length > 0 ? deliverables : ["summary"],
+          groupId: draft?.spec.groupId ?? null,
+          groupTitle: draft?.spec.groupTitle ?? null,
+          customNodes: draft?.spec.customNodes?.length ? draft.spec.customNodes : seed?.customNodes,
         },
       };
       const task = draft ? await api.taskUpdateDraft(draft.id, input, draft.revision) : await api.taskCreate(input);
@@ -405,6 +423,23 @@ export function DelegateTaskDialog({
           </label>
         </div>
 
+        {track==="governed_workflow" && <details className="card" open={workflowId==="dynamic-v1"}>
+          <summary>分工与范围 · 最多 {parallel} 个并行节点</summary>
+          {workflowId==="dynamic-v1" && <p className="muted small">只读规划后确认方案。限单个隔离仓库，交付前需审查及人工确认。</p>}
+          <div className="delegate-field-grid">
+            {Object.entries({planner:"规划",developer:"开发",qa:"补测",reviewer:"审查"}).map(([role,label])=>
+              <label key={role} className="form-field">{label}
+                <select value={mapping[role]??""} onChange={e=>setMapping({...mapping,[role]:e.target.value})}>
+                  <option value="">使用默认 Agent</option>
+                  {profiles.filter(p=>p.enabled).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>)}
+            <label className="form-field">并发上限<select value={parallel} onChange={e=>setParallel(Number(e.target.value))}>
+              <option value={1}>1 · 串行</option><option value={2}>2 · 并行</option>
+            </select></label>
+            <label className="form-field">允许写入的相对路径<textarea rows={2} value={allowed} placeholder="每行一个目录或文件，留空沿用工作区范围" onChange={e=>setAllowed(e.target.value)} /></label>
+          </div>
+        </details>}
         <div className="form-field">
           <label htmlFor={`${id}-workspace`}>授权工作区 <small className="muted">留空则在临时隔离沙箱运行</small></label>
           <div className="row-actions">
@@ -570,7 +605,7 @@ export function DelegateTaskDialog({
                 <label className="checkbox small">
                   <input
                     type="checkbox"
-                    checked={planRequired}
+                    disabled={workflowId==="dynamic-v1"} checked={workflowId==="dynamic-v1"||planRequired}
                     onChange={(e) => {
                       planTouched.current = true;
                       setPlanRequired(e.target.checked);
@@ -579,7 +614,7 @@ export function DelegateTaskDialog({
                   执行前审批技术方案（快轨默认关闭，治理工作流默认开启）
                 </label>
                 <label className="checkbox small">
-                  <input type="checkbox" checked={deliveryRequired} onChange={(e) => setDeliveryRequired(e.target.checked)} />
+                  <input type="checkbox" disabled={workflowId==="dynamic-v1"} checked={workflowId==="dynamic-v1"||deliveryRequired} onChange={(e) => setDeliveryRequired(e.target.checked)} />
                   交付前人工确认（始终禁止自动合并保护分支）
                 </label>
               </div>

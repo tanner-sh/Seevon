@@ -484,3 +484,35 @@ pub async fn object_links_for(
     )
     .await
 }
+
+#[tauri::command]
+pub async fn task_coordinate(
+    state: State<'_, AppState>,
+    id: String,
+    input: Value,
+) -> Result<Value> {
+    desk_rpc(&state, "task_coordinate", json!({"id":id,"input":input})).await
+}
+
+#[tauri::command]
+pub async fn task_group_list(state: State<'_, AppState>) -> Result<Value> {
+    desk_rpc(&state, "task_group_list", json!({})).await
+}
+
+#[tauri::command]
+pub async fn task_group_create(state: State<'_, AppState>, input: Value) -> Result<Value> {
+    desk_rpc(&state, "task_group_create", json!({ "input": input })).await
+}
+
+#[tauri::command]
+pub async fn task_group_retry_failed(
+    state: State<'_, AppState>,
+    group_id: String,
+) -> Result<Value> {
+    desk_rpc(
+        &state,
+        "task_group_retry_failed",
+        json!({ "groupId": group_id }),
+    )
+    .await
+}
