@@ -9,6 +9,7 @@ use url::Url;
 use crate::adapter::{GatewayError, GatewayResult};
 
 const API: &str = "@deepseek-ai/dsh-llm-deepseek-api-key";
+const ACP: &str = "@deepseek-ai/dsh-acp";
 const DEFAULT: &str = "@deepseek-ai/dsh-agent-default-model";
 
 fn config_error() -> GatewayError {
@@ -36,27 +37,26 @@ fn desktop_patch(entries: &[Value]) -> GatewayResult<Option<Value>> {
             .find(|e| e["id"] == id && e["name"] == name && e["disabled"] != true)
             .and_then(|e| e.get("config"))
     };
-    let Some(api) = config("llm-deepseek", API) else {
-        return Ok(None);
-    };
-    let Some(base) = api["baseURL"].as_str().filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
+    let api = config("llm-deepseek", API).unwrap_or(&Value::Null);
+    let base = api["baseURL"].as_str().filter(|s| !s.is_empty());
     let default = config("agent-default-model", DEFAULT);
     if default.is_some_and(|d| d["provider"].is_string() && d["provider"] != "deepseek-official") {
         return Ok(None);
     }
-    let url = Url::parse(base).map_err(|_| config_error())?;
-    if !matches!(url.scheme(), "https" | "http")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(config_error());
-    }
+    let mut route = json!({});
+    if let Some(base) = base {
+        let url = Url::parse(base).map_err(|_| config_error())?;
+        if !matches!(url.scheme(), "https" | "http")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(config_error());
+        }
 
-    let mut route = json!({"baseURL": base});
+        route["baseURL"] = json!(base);
+    }
     if let Some(models) = api.get("models") {
         let mut models = models.as_array().ok_or_else(config_error)?.clone();
         for model in &mut models {
@@ -74,15 +74,21 @@ fn desktop_patch(entries: &[Value]) -> GatewayResult<Option<Value>> {
         }
         route["models"] = Value::Array(models);
     }
-    let mut patch = vec![json!({"id":"llm-deepseek", "name":API, "config":route})];
+    let mut patch = Vec::new();
+    if route != json!({}) {
+        patch.push(json!({"id":"llm-deepseek", "name":API, "config":route}));
+    }
     if let Some(d) = default
         && d["provider"] == "deepseek-official"
-        && d["model"].is_string()
+        && let Some(model) = d["model"].as_str().filter(|s| !s.trim().is_empty())
     {
-        patch.push(json!({"id":"agent-default-model", "name":DEFAULT,
-            "config":{"provider":"deepseek-official", "model":d["model"]}}));
+        // DSH 0.3 的 ACP 会话优先使用 acp.config.model，通用默认值不会覆盖它。
+        let selection = json!({"provider":"deepseek-official", "model":model});
+        for (id, name) in [("acp", ACP), ("agent-default-model", DEFAULT)] {
+            patch.push(json!({"id":id, "name":name, "config":selection}));
+        }
     }
-    Ok(Some(Value::Array(patch)))
+    Ok((!patch.is_empty()).then_some(Value::Array(patch)))
 }
 
 pub(super) fn append_desktop_patch(
@@ -98,7 +104,9 @@ pub(super) fn append_desktop_patch(
     // 用户指定的 ACP 路由作为整体优先，避免混用两个服务的地址、模型和认证。
     for file in ["acp/cordis.yml", "acp/cordis.patch.yml"] {
         if read_entries(&profiles.join(file))?.iter().any(|e| {
-            e["id"] == "agent-default-model"
+            ((e["id"] == "acp" || e["name"] == ACP)
+                && (e["config"].get("model").is_some() || e["config"].get("provider").is_some()))
+                || e["id"] == "agent-default-model"
                 || e["name"] == DEFAULT
                 || e["id"].as_str().is_some_and(|id| id.starts_with("llm-"))
                 || e["name"]
@@ -175,6 +183,8 @@ mod tests {
                 json!({"id":"llm-deepseek","name":API,"config":{
                 "baseURL":"https://example.invalid/v1",
                 "models":[{"id":"demo","contextWindow":8192,"inputModalities":["text","image"]}]}}),
+                json!({"id":"acp","name":"@deepseek-ai/dsh-acp",
+                "config":{"provider":"deepseek-official","model":"demo"}}),
                 json!({"id":"agent-default-model","name":DEFAULT,
                 "config":{"provider":"deepseek-official","model":"demo"}}),
             ]
@@ -199,11 +209,31 @@ mod tests {
         let mut custom = vec!["--profile".into(), "custom".into()];
         append_desktop_patch(root, root, &mut custom, false).unwrap();
         assert_eq!(custom, ["--profile", "custom"]);
-        for entry in ["- id: llm-deepseek", "- id: agent-default-model"] {
+        for entry in [
+            "- id: llm-deepseek",
+            "- id: agent-default-model",
+            "- id: acp\n  config: {model: custom}",
+            "- name: '@deepseek-ai/dsh-acp'\n  config: {provider: custom}",
+        ] {
             fs::write(root.join("acp/cordis.patch.yml"), entry).unwrap();
             append_desktop_patch(root, root, &mut args, false).unwrap();
             assert_eq!(args, ["--profile", "acp"]);
         }
+    }
+
+    #[test]
+    fn acp_inherits_model_even_without_custom_endpoint() {
+        let entry = json!({"id":"agent-default-model","name":DEFAULT,
+            "config":{"provider":"deepseek-official","model":"demo"}});
+        let patch = desktop_patch(&[entry]).unwrap().unwrap();
+        assert!(
+            patch
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == "acp" && e["config"]["model"] == "demo")
+        );
+        assert!(desktop_patch(&[]).unwrap().is_none());
     }
 
     #[test]
