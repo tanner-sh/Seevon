@@ -490,6 +490,11 @@ pub async fn task_coordinate(
 }
 
 #[tauri::command]
+pub async fn task_workspace_preview(state: State<'_, AppState>, path: String) -> Result<Value> {
+    desk_rpc(&state, "task_workspace_preview", json!({ "path": path })).await
+}
+
+#[tauri::command]
 pub async fn task_group_list(state: State<'_, AppState>) -> Result<Value> {
     desk_rpc(&state, "task_group_list", json!({})).await
 }

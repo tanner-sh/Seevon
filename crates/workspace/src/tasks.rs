@@ -95,7 +95,18 @@ impl Workspace {
     ) -> Result<(Task, Vec<TaskEventEnvelope>)> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction().db()?;
-        let mut agg = load_aggregate_conn(&tx, task_id)?;
+        let result = Self::execute_task_command_in(&tx, task_id, run_id, cmd)?;
+        tx.commit().db()?;
+        Ok(result)
+    }
+
+    fn execute_task_command_in(
+        tx: &Connection,
+        task_id: &str,
+        run_id: Option<&str>,
+        cmd: TaskCommand,
+    ) -> Result<(Task, Vec<TaskEventEnvelope>)> {
+        let mut agg = load_aggregate_conn(tx, task_id)?;
         let now = now_ms();
 
         let domain_events = decide_task_command(&agg, &cmd, now).map_err(map_decider_error)?;
@@ -103,7 +114,7 @@ impl Workspace {
 
         for ev in domain_events {
             apply_task_event(&mut agg, &ev, now);
-            project_event(&tx, task_id, &agg, &ev, now)?;
+            project_event(tx, task_id, &agg, &ev, now)?;
 
             let event_id = new_id();
             let event_type = ev.event_type().to_string();
@@ -127,8 +138,55 @@ impl Workspace {
         let updated_task = agg
             .task
             .ok_or_else(|| Error::Other("事件投影后任务状态为空".into()))?;
-        tx.commit().db()?;
         Ok((updated_task, envelopes))
+    }
+
+    /// A group becomes visible only when every member and its private references are ready.
+    pub fn create_task_batch(
+        &self,
+        inputs: Vec<CreateTaskInput>,
+        references: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(Vec<Task>, Vec<TaskEventEnvelope>)> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().db()?;
+        let mut tasks = Vec::with_capacity(inputs.len());
+        let mut events = Vec::new();
+        for input in inputs {
+            let id = new_id();
+            let (task, batch) = Self::execute_task_command_in(
+                &tx,
+                &id,
+                None,
+                TaskCommand::CreateTask {
+                    id: id.clone(),
+                    title: input.title.unwrap_or_default(),
+                    spec: input.spec,
+                    submit: input.submit,
+                },
+            )?;
+            for (name, body) in references {
+                tx.execute(
+                    "INSERT INTO task_reference_files (task_id, name, body) VALUES (?1, ?2, ?3)",
+                    params![id, name, body],
+                )
+                .db()?;
+            }
+            tasks.push(task);
+            events.extend(batch);
+        }
+        tx.commit().db()?;
+        Ok((tasks, events))
+    }
+
+    pub fn task_reference_files(&self, id: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT name, body FROM task_reference_files WHERE task_id = ?1 ORDER BY name")
+            .db()?;
+        stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()
     }
 
     pub fn load_task_aggregate(&self, task_id: &str) -> Result<Option<TaskAggregate>> {

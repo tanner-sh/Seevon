@@ -1,3 +1,7 @@
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type { DelegateSeed } from "../../components/DelegateTaskGate";
+import { memberFromPreview, repoName } from "./workspacePreview";
+import { repoStatus } from "./WorkspaceHint";
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, FolderGit2, Layers, Plus, RotateCcw, Trash2 } from "lucide-react";
 import {
@@ -5,6 +9,8 @@ import {
   errorMessage,
   type AgentProfile,
   type GroupRepoInput,
+  type Task,
+  type WorkspacePreview,
   type TaskGroupView,
 } from "../../api";
 import { ErrorBox, Modal } from "../../components/common";
@@ -157,24 +163,72 @@ export function TaskGroupsPanel({ onSelectTask, onChanged, onOpenCreate }: Panel
 interface CreateProps {
   profiles: AgentProfile[];
   onClose: () => void;
-  onCreated: (firstTaskId: string) => void;
+  seed?: DelegateSeed;
+  preview?: WorkspacePreview;
+  onCreated: (firstTask: Task) => void;
 }
 
-export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreateProps) {
-  const [groupTitle, setGroupTitle] = useState("");
-  const [objective, setObjective] = useState("");
-  const [workflowId, setWorkflowId] = useState("fast-thread-v1");
-  const [profileId, setProfileId] = useState(profiles[0]?.id ?? "");
-  const [submit, setSubmit] = useState(true);
-  const [repos, setRepos] = useState<GroupRepoInput[]>([
-    { workspacePath: "", repositoryRef: "", targetBranch: "main", objectiveNote: "" },
-    { workspacePath: "", repositoryRef: "", targetBranch: "main", objectiveNote: "" },
-  ]);
+export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, seed }: CreateProps) {
+  const [groupTitle, setGroupTitle] = useState(seed?.title || seed?.objective?.trim().slice(0, 48) || "");
+  const [objective, setObjective] = useState(seed?.objective ?? "");
+  const [workflowId, setWorkflowId] = useState(seed?.track === "governed_workflow" ? "software-delivery-v1" : "fast-thread-v1");
+  const [profileId, setProfileId] = useState(seed?.defaultProfileId ?? "");
+  const [submit, setSubmit] = useState(false);
+  const [found, setFound] = useState(preview);
+  const [repos, setRepos] = useState<GroupRepoInput[]>([]);
+  const [files, setFiles] = useState<Record<string, string>>({});
+  const [reading, setReading] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const updateRepo = (idx: number, patch: Partial<GroupRepoInput>) => {
     setRepos((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const discover = async () => {
+    setScanning(true);
+    setError(null);
+    try {
+      const path = await openDialog({ directory: true, multiple: false, title: "选择项目目录或单个 Git 仓库" });
+      if (typeof path !== "string") return;
+      const result = await api.taskWorkspacePreview(path);
+      if (!result.container && result.repositories.length && result.repositories[0].root !== result.path) {
+        setError("多仓库任务组仅接受仓库根目录。要限制在子目录执行，请创建单仓任务。");
+        return;
+      }
+      setFound(result);
+      if (!result.repositories.length) setError("未发现仓库，请选择项目目录或手动添加仓库。");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const addReferences = async (selection: File[]) => {
+    setError(null);
+    setReading(true);
+    try {
+      const next = new Map(Object.entries(files));
+      let bytes = [...next.values()].reduce((n, body) => n + new TextEncoder().encode(body).length, 0);
+      for (const file of selection) {
+        bytes += file.size;
+        if (next.size >= 8 || bytes > 32768) throw new Error("共享参考最多 8 份，合计不超过 32 KiB。");
+        if (next.has(file.name)) throw new Error("参考文件重名，请移除旧版本后再添加。");
+        if (!/^[^.].*\.(md|txt|java|ts|tsx|js|jsx|sql|rs|py|go|vue|csv)$/i.test(file.name)) {
+          throw new Error("请选择说明文档或源码文本，不能导入隐藏配置文件。");
+        }
+        const body = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
+        if (body.includes("\0")) throw new Error("共享参考仅支持 UTF-8 文本。");
+        next.set(file.name, body);
+      }
+      setFiles(Object.fromEntries(next));
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setReading(false);
+    }
   };
 
   const handleSave = async () => {
@@ -185,12 +239,17 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
         .filter((r) => r.workspacePath.trim())
         .map((r) => ({
           workspacePath: r.workspacePath.trim(),
+          expectedHead: r.expectedHead,
           repositoryRef: r.repositoryRef?.trim() || undefined,
           targetBranch: r.targetBranch?.trim() || undefined,
           objectiveNote: r.objectiveNote?.trim() || undefined,
         }));
       const res = await api.taskGroupCreate({
         groupTitle: groupTitle.trim(),
+        contextRefs: seed?.contextRefs,
+        referenceFiles: files,
+        interactionMode: seed?.interactionMode,
+        permissionMode: seed?.permissionMode,
         objective: objective.trim(),
         workflowId,
         track: workflowId === "fast-thread-v1" ? "fast_thread" : "governed_workflow",
@@ -199,7 +258,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
         repos: validRepos,
       });
       toast(`已创建多仓库任务组「${res.groupTitle}」（${res.tasks.length} 个仓库）`);
-      onCreated(res.tasks[0]?.id ?? "");
+      onCreated(res.tasks[0]);
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -208,7 +267,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
   };
 
   return (
-    <Modal title="新建多仓库任务组" onClose={onClose} wide>
+    <Modal title="新建多仓库任务组" onClose={onClose} busy={busy || scanning} wide>
       <div className="flow-panel">
         {error && <p className="flow-error">{error}</p>}
         <label className="wf-field">
@@ -233,6 +292,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
             <span>单仓工作流</span>
             <select value={workflowId} onChange={(e) => setWorkflowId(e.target.value)}>
               <option value="fast-thread-v1">交互快轨（Fast Thread）</option>
+              <option value="software-delivery-v1">软件交付</option>
               <option value="parallel-fullstack-v1">多角色并行研发</option>
               <option value="dynamic-v1">按需动态分工</option>
               <option value="compare-candidates-v1">同题多方案比较</option>
@@ -242,6 +302,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
             <label className="wf-field" style={{ flex: 1 }}>
               <span>默认 Agent</span>
               <select value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+                <option value="">自动选择可用 Agent</option>
                 {profiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -253,7 +314,10 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
         </div>
 
         <div className="flow-row" style={{ justifyContent: "space-between" }}>
-          <b>仓库列表（1–8 个）</b>
+          <b>执行仓库 · 已选 {repos.length} / 8</b>
+          <button className="btn small-btn" type="button" disabled={busy || scanning} onClick={() => void discover()}>
+            <FolderGit2 size={14} />{scanning ? "正在检查…" : "选择项目目录"}
+          </button>
           <button
             type="button"
             className="btn small-btn"
@@ -261,7 +325,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
             onClick={() =>
               setRepos((prev) => [
                 ...prev,
-                { workspacePath: "", repositoryRef: "", targetBranch: "main", objectiveNote: "" },
+                { workspacePath: "" },
               ])
             }
           >
@@ -269,24 +333,39 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
           </button>
         </div>
 
+        {found && <div className="flow-card">
+          <strong>{found.path}</strong>
+          <small>勾选的仓库各建一个独立 Worktree。未提交内容、父目录说明和未选仓库不会自动导入。</small>
+          {found.repositories.map(repo => {
+            const selected = repos.find(r => r.workspacePath === repo.root);
+            return <label key={repo.root} title={repo.root}>
+              <input type="checkbox" checked={!!selected} disabled={busy || (!selected && (!repo.head || repos.length >= 8))}
+                onChange={e => setRepos(e.target.checked ? [...repos, memberFromPreview(repo)] : repos.filter(r => r !== selected))} />
+              {" "}{repoName(repo.root)} · {repoStatus(repo)}
+              {repo.defaultBranch && <small>本地记录的远端默认分支 · {repo.defaultBranch}</small>}
+              {selected?.expectedHead && selected.expectedHead !== repo.head && <small>提交已变化，请取消勾选后重选。</small>}
+            </label>;
+          })}
+          {found.warnings.map((msg,i) => <small key={i}>{msg}</small>)}
+        </div>}
+        <small>任务从各仓当前提交开始。MR 目标分支仅用于交付，未探测到时留空，创建 MR 前再确认。</small>
         {repos.map((r, idx) => (
           <div key={idx} className="flow-card">
             <div className="flow-row" style={{ justifyContent: "space-between" }}>
-              <b>仓库 #{idx + 1}</b>
-              {repos.length > 1 && (
-                <button
-                  type="button"
-                  className="btn small-btn"
-                  onClick={() => setRepos((prev) => prev.filter((_, i) => i !== idx))}
-                >
-                  <Trash2 size={12} /> 移除
-                </button>
-              )}
+              <b>仓库 #{idx + 1} {r.workspacePath && repoName(r.workspacePath)}</b>
+              <button
+                type="button"
+                className="btn small-btn"
+                onClick={() => setRepos((prev) => prev.filter((_, i) => i !== idx))}
+              >
+                <Trash2 size={12} /> 移除
+              </button>
             </div>
             <div className="flow-row">
               <input
                 style={{ flex: 2 }}
                 value={r.workspacePath}
+                readOnly={!!r.expectedHead}
                 onChange={(e) => updateRepo(idx, { workspacePath: e.target.value })}
                 placeholder="本地 Git 仓库绝对路径（如 /Users/.../repo-api）"
               />
@@ -294,13 +373,14 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
                 style={{ flex: 1 }}
                 value={r.repositoryRef ?? ""}
                 onChange={(e) => updateRepo(idx, { repositoryRef: e.target.value })}
-                placeholder="仓库简称（可选）"
+                placeholder="GitLab 项目路径（可选）"
               />
               <input
                 style={{ width: 110 }}
                 value={r.targetBranch ?? ""}
                 onChange={(e) => updateRepo(idx, { targetBranch: e.target.value })}
-                placeholder="目标分支"
+                aria-label={`仓库 ${idx + 1} 的 MR 目标分支`}
+                placeholder="MR 目标分支"
               />
             </div>
             <input
@@ -311,6 +391,26 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
           </div>
         ))}
 
+        <div className="flow-card">
+          <label>共享只读参考（可选）
+            <input type="file" multiple disabled={busy || reading}
+              accept=".md,.txt,.java,.ts,.tsx,.js,.jsx,.sql,.rs,.py,.go,.vue,.csv"
+              onChange={e => {
+                const chosen = Array.from(e.target.files ?? []);
+                e.target.value = "";
+                void addReferences(chosen);
+              }} />
+          </label>
+          <small>可选父目录的 AGENTS.md 或其他仓库的接口源码。文本副本将保存在每个任务中并发送给所选 Agent，请先核对内容。共限 8 份、32 KiB。</small>
+          {Object.entries(files).map(([name, body]) => <div key={name}>
+            <details><summary>预览 {name}</summary><pre>{body}</pre></details>
+            <button type="button" className="btn subtle small-btn" disabled={busy || reading}
+              onClick={() => setFiles(Object.fromEntries(Object.entries(files).filter(([key]) => key !== name)))}>
+              移除 {name}
+            </button>
+          </div>)}
+        </div>
+
         <label className="flow-row">
           <input type="checkbox" checked={submit} onChange={(e) => setSubmit(e.target.checked)} />
           <span>创建后立即提交各仓库进入执行队列</span>
@@ -318,7 +418,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
       </div>
 
       <div className="modal-actions">
-        <button type="button" className="btn" onClick={onClose}>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>
           取消
         </button>
         <button
@@ -328,11 +428,11 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated }: CreatePr
             busy ||
             !groupTitle.trim() ||
             !objective.trim() ||
-            repos.every((r) => !r.workspacePath.trim())
+            scanning || reading || !repos.length || repos.some((r) => !r.workspacePath.trim())
           }
           onClick={() => void handleSave()}
         >
-          {busy ? "创建中…" : "创建多仓库任务组"}
+          {busy ? "创建中…" : submit ? "创建并启动任务组" : "保存任务组草稿"}
         </button>
       </div>
     </Modal>

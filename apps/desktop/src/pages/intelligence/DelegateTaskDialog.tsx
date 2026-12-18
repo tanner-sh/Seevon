@@ -16,6 +16,8 @@ import {
 import { ErrorBox, Modal } from "../../components/common";
 import type { DelegateSeed, DelegateTaskDialogProps } from "../../components/DelegateTaskGate";
 import { toast } from "../../components/Toast";
+import { WorkspaceHint, requireWorkspace, useWorkspacePreview } from "./WorkspaceHint";
+import { availableDeliverables } from "./workspacePreview";
 import { useNav } from "../../state/nav";
 import {
   CHECKOUT_MODE_LABELS,
@@ -101,6 +103,8 @@ export function DelegateTaskDialog({
   const [workflowId, setWorkflowId] = useState(initial.current.workflowId);
   const [defaultProfileId, setDefaultProfileId] = useState(initial.current.defaultProfileId ?? "");
   const [workspacePath, setWorkspacePath] = useState(initial.current.workspacePath);
+  const workspace = useWorkspacePreview(workspacePath);
+  const scratch = !workspacePath.trim() || checkoutMode === "scratch_workspace";
   const [repositoryRef, setRepositoryRef] = useState(initial.current.repositoryRef);
   const [targetBranch, setTargetBranch] = useState(initial.current.targetBranch);
   const [mapping, setMapping] = useState<Record<string,string>>(draft?.spec.roleProfiles ?? {});
@@ -158,7 +162,7 @@ export function DelegateTaskDialog({
         setProfiles(profs.filter((p) => p.enabled));
         if (settingsView && !draft) {
           const cfg = settingsView.config;
-          if (!initial.current.workspacePath && cfg.defaultWorkspacePath) {
+          if (seed?.workspacePath === undefined && !initial.current.workspacePath && cfg.defaultWorkspacePath) {
             initial.current.workspacePath = cfg.defaultWorkspacePath;
             setWorkspacePath(cfg.defaultWorkspacePath);
           }
@@ -192,7 +196,7 @@ export function DelegateTaskDialog({
     return () => {
       active = false;
     };
-  }, [draft, seed?.checkoutMode, seed?.permissionMode, templateAttempt]);
+  }, [draft, seed?.workspacePath, seed?.checkoutMode, seed?.permissionMode, templateAttempt]);
 
   const toggleDeliverable = (kind: DeliverableKind) => {
     deliverablesTouched.current = true;
@@ -261,6 +265,7 @@ export function DelegateTaskDialog({
       const effectiveCheckout: CheckoutMode = trimmedWorkspace ? checkoutMode : "scratch_workspace";
       if ((workflowId === "dynamic-v1" || workflowId === "compare-candidates-v1") && (!trimmedWorkspace || checkoutMode !== "isolated_worktree"))
         throw new Error("按需分工与同题多方案比较需要绑定本地仓库，并使用隔离工作区。");
+      if (submit) requireWorkspace(workspace, effectiveCheckout);
       const validationCommands = parseCommandLines(validationText);
       const input: CreateTaskInput = {
         title: title.trim() || null,
@@ -296,12 +301,13 @@ export function DelegateTaskDialog({
             ...draft?.spec.execution,
             allowedPaths:allowed.split("\n").map(s=>s.trim()).filter(Boolean),
             maxParallelNodes:track==="governed_workflow"?parallel:1,
-            workspacePath: trimmedWorkspace || null,
-            repositoryRef: repositoryRef.trim() || null,
-            targetBranch: targetBranch.trim() || null,
+            workspacePath: scratch ? null : trimmedWorkspace,
+            baseCommit: scratch || workspace.preview?.container ? null : workspace.preview?.repositories[0]?.head ?? null,
+            repositoryRef: scratch ? null : repositoryRef.trim() || null,
+            targetBranch: scratch ? null : targetBranch.trim() || null,
             validationCommands: validationCommands.length > 0 ? validationCommands : draft?.spec.execution.validationCommands,
           },
-          deliverables: deliverables.length > 0 ? deliverables : ["summary"],
+          deliverables: availableDeliverables(deliverables, scratch),
           groupId: draft?.spec.groupId ?? null,
           groupTitle: draft?.spec.groupTitle ?? null,
           customNodes: draft?.spec.customNodes?.length ? draft.spec.customNodes : seed?.customNodes,
@@ -457,7 +463,10 @@ export function DelegateTaskDialog({
               onClick={async () => {
                 try {
                   const dir = await openDialog({ directory: true, multiple: false, title: "选择授权工作区目录" });
-                  if (typeof dir === "string" && dir) setWorkspacePath(dir);
+                  if (typeof dir === "string" && dir) {
+                    setWorkspacePath(dir);
+                    if (checkoutMode === "scratch_workspace") setCheckoutMode("isolated_worktree");
+                  }
                 } catch (e) {
                   setError(errorMessage(e));
                 }
@@ -467,6 +476,13 @@ export function DelegateTaskDialog({
             </button>
           </div>
         </div>
+
+        <WorkspaceHint state={workspace} mode={checkoutMode} onSelect={repo => {
+          setWorkspacePath(repo.root);
+          setCheckoutMode("isolated_worktree");
+          setTargetBranch(repo.defaultBranch ?? "");
+          setError(null);
+        }} />
 
         {templatesError && <ErrorBox message={templatesError} onRetry={() => setTemplateAttempt((n) => n + 1)} />}
 
@@ -526,7 +542,7 @@ export function DelegateTaskDialog({
             </div>
 
             <label className="form-field">
-              <span>MR 目标基线分支 <small className="muted">可选，默认仓库主分支（禁止直接合并保护分支）</small></span>
+              <span>MR 目标基线分支 <small className="muted">创建 MR 时需确认</small></span>
               <input
                 value={targetBranch}
                 placeholder="例如：main 或 develop"
@@ -623,9 +639,9 @@ export function DelegateTaskDialog({
             <fieldset className="delegate-choice-group">
               <legend>期望交付物</legend>
               <div className="delegate-checks">
-                {(Object.keys(DELIVERABLE_LABELS) as DeliverableKind[]).map((kind) => (
+                {availableDeliverables(Object.keys(DELIVERABLE_LABELS) as DeliverableKind[], scratch).map((kind) => (
                   <label key={kind} className="checkbox small">
-                    <input type="checkbox" checked={deliverables.includes(kind)} onChange={() => toggleDeliverable(kind)} />
+                    <input type="checkbox" checked={availableDeliverables(deliverables, scratch).includes(kind)} onChange={() => toggleDeliverable(kind)} />
                     {DELIVERABLE_LABELS[kind]}
                   </label>
                 ))}

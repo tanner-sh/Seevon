@@ -537,9 +537,10 @@ impl IntelligenceRuntime {
             } else {
                 format!("{}-{}", node.id, uuid::Uuid::new_v4().simple())
             };
-            let ws = mgr
+            let mut ws = mgr
                 .prepare_node_worktree(&task.id, &name, repo, base, &approved)
                 .await?;
+            ws.working_subdir = main.working_subdir.clone();
             if ws.pending_recipe_approval.is_some() {
                 return Err(Error::PolicyDenied("工作区配方变更，需重新审批".into()));
             }
@@ -584,6 +585,9 @@ impl IntelligenceRuntime {
             mgr.check_ancestry(&ws, &start).await?;
             let files = mgr.changed_files(&ws, &start).await?;
             if let Some(bad) = files.iter().find(|p| {
+                let Some(p) = ws.relative_to_scope(p) else {
+                    return true;
+                };
                 !planning::covered(p, &node.write_paths)
                     || !planning::covered(p, &task.spec.execution.allowed_paths)
             }) {

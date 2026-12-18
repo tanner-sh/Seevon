@@ -3,6 +3,7 @@
 pub mod checkpoint;
 pub mod sandbox;
 pub mod validator;
+pub mod workspace_preview;
 pub mod worktree;
 
 pub use checkpoint::{
@@ -49,6 +50,130 @@ mod tests {
         .unwrap();
         run_git(dir, &["add", "-A"]).await.unwrap();
         run_git(dir, &["commit", "-m", "initial"]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn workspace_preview_discovers_only_direct_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["sim_fe", "sim_be", ".hidden", "logs", "folder/nested"] {
+            init_test_repo(&root.join(name)).await;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("sim_fe"), root.join("alias")).unwrap();
+        let fe = root.join("sim_fe");
+        std::fs::write(fe.join("notes.txt"), "draft").unwrap();
+        run_git(
+            &fe,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/release",
+            ],
+        )
+        .await
+        .unwrap();
+        let preview = workspace_preview::preview_workspace(root).await.unwrap();
+        assert!(preview.container);
+        assert_eq!(preview.repositories.len(), 2);
+        let repo = &preview.repositories[1];
+        assert_eq!(repo.root, fe.canonicalize().unwrap());
+        assert_eq!(repo.branch.as_deref(), Some("main"));
+        assert_eq!(repo.default_branch.as_deref(), Some("release"));
+        assert_eq!(repo.dirty, Some(true));
+        assert!(!root.join(".git").exists());
+        assert!(workspace_preview::resolve_repository(root).await.is_err());
+        let empty = root.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        run_git(&empty, &["init"]).await.unwrap();
+        assert!(workspace_preview::resolve_repository(&empty).await.is_err());
+        assert!(
+            workspace_preview::preview_workspace(&empty)
+                .await
+                .unwrap()
+                .repositories[0]
+                .head
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn subdirectory_task_uses_root_for_git_and_subtree_for_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(tmp.path().join("app"));
+        let repo = tmp.path().join("repo");
+        init_test_repo(&repo).await;
+        let sub = repo.join("src");
+        let mgr = WorktreeManager::new(paths.clone());
+        assert!(
+            mgr.prepare_workspace(
+                "bad",
+                CheckoutMode::InPlaceLocal,
+                Some(&sub),
+                &HashSet::new()
+            )
+            .await
+            .is_err()
+        );
+        assert!(!sub.join(".seevon").exists());
+        let ws = mgr
+            .prepare_workspace(
+                "sub",
+                CheckoutMode::IsolatedWorktree,
+                Some(&sub),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ws.repo_path.as_deref(),
+            Some(repo.canonicalize().unwrap().as_path())
+        );
+        let cwd = ws.working_dir().unwrap();
+        assert_eq!(cwd, ws.root_path.join("src").canonicalize().unwrap());
+        let cp = CheckpointStore::new(paths.clone());
+        std::fs::write(cwd.join("lib.rs"), "updated\n").unwrap();
+        std::fs::write(cwd.join("new.rs"), "new\n").unwrap();
+        let first = cp
+            .capture_turn_checkpoint(&ws, "sub", 1, "edit")
+            .await
+            .unwrap();
+        let patch = cp
+            .export_verified_patch(&ws, &first.checkpoint.tree_hash)
+            .await
+            .unwrap();
+        assert!(patch.contains("b/src/lib.rs") && patch.contains("b/src/new.rs"));
+        let validator = IndependentValidator::new(paths);
+        let spec = TaskSpec {
+            execution: TaskExecutionConfig {
+                allowed_paths: vec!["*.rs".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            validator
+                .validate("sub", &spec, &ws, &[])
+                .await
+                .unwrap()
+                .is_passed()
+        );
+        std::fs::rename(cwd.join("new.rs"), ws.root_path.join("outside.rs")).unwrap();
+        assert!(
+            !validator
+                .validate("sub", &spec, &ws, &[])
+                .await
+                .unwrap()
+                .is_passed()
+        );
+        cp.revert_to_checkpoint(&ws, "sub", 1).await.unwrap();
+        assert!(cwd.join("new.rs").exists());
+        assert!(!ws.root_path.join("outside.rs").exists());
+        assert!(!sub.join("new.rs").exists());
+        cp.apply_patch_to_repo(ws.repo_path.as_deref().unwrap(), &patch)
+            .await
+            .unwrap();
+        assert!(sub.join("new.rs").exists());
     }
 
     #[tokio::test]

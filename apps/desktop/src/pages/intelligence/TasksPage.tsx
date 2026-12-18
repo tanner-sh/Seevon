@@ -116,6 +116,7 @@ export function TasksPage() {
             <FastThreadComposer
               compact
               onCreated={(task) => {
+                setShowGroups(!!task.spec.groupId);
                 setSelectedId(task.id);
                 void load();
               }}
@@ -201,6 +202,7 @@ export function TasksPage() {
             <div style={{ width: "min(560px, 100%)", textAlign: "left" }}>
               <FastThreadComposer
                 onCreated={(task) => {
+                  setShowGroups(!!task.spec.groupId);
                   setSelectedId(task.id);
                   void load();
                 }}
@@ -227,10 +229,10 @@ export function TasksPage() {
         <CreateTaskGroupDialog
           profiles={profiles}
           onClose={() => setCreatingGroup(false)}
-          onCreated={(firstId) => {
+          onCreated={(first) => {
             setCreatingGroup(false);
             setShowGroups(true);
-            if (firstId) setSelectedId(firstId);
+            setSelectedId(first.id);
             void load();
           }}
         />

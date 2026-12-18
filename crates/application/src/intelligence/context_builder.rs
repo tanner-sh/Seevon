@@ -31,6 +31,24 @@ pub async fn build_context_snapshot(
     let mut items = Vec::new();
     let mut sections = Vec::new();
 
+    // Only explicitly selected text is shared. Never resolve a path on the host from this data.
+    let id = task.id.clone();
+    for (name, body) in ctx.run_ws(move |ws| ws.task_reference_files(&id)).await? {
+        let hash = sha256_hex(body.as_bytes());
+        sections.push(wrap_untrusted_external(
+            "project-reference",
+            &format!("{name}\n{body}"),
+        ));
+        items.push(ContextSnapshotItem {
+            kind: "project_reference".into(),
+            id: name.clone(),
+            title: name,
+            version_or_sha: hash[..12].to_owned(),
+            content_hash: hash,
+            untrusted_external: true,
+        });
+    }
+
     // 1. 自动纳入委托来源对象
     if let Some(ref ref_id) = task.spec.source.ref_id {
         let trimmed = ref_id.trim();

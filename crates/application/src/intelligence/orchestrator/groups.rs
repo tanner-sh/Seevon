@@ -13,6 +13,8 @@ use super::*;
 pub struct GroupRepoInput {
     pub workspace_path: String,
     #[serde(default)]
+    pub expected_head: Option<String>,
+    #[serde(default)]
     pub repository_ref: Option<String>,
     #[serde(default)]
     pub target_branch: Option<String>,
@@ -36,6 +38,14 @@ pub struct CreateTaskGroupInput {
     #[serde(default)]
     pub submit: bool,
     pub repos: Vec<GroupRepoInput>,
+    #[serde(default)]
+    pub context_refs: Vec<String>,
+    #[serde(default)]
+    pub reference_files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default)]
+    pub interaction_mode: Option<InteractionMode>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,7 +92,7 @@ fn repo_label(spec: &TaskSpec) -> String {
 impl IntelligenceRuntime {
     pub async fn create_task_group(
         self: &Arc<Self>,
-        input: CreateTaskGroupInput,
+        mut input: CreateTaskGroupInput,
     ) -> Result<CreateTaskGroupOutput> {
         let title = input.group_title.trim();
         let objective = input.objective.trim();
@@ -92,20 +102,52 @@ impl IntelligenceRuntime {
         if !(1..=8).contains(&input.repos.len()) {
             return Err(Error::Other("多仓库任务组支持 1 至 8 个仓库".into()));
         }
+        if input.reference_files.len() > 8
+            || input
+                .reference_files
+                .values()
+                .map(String::len)
+                .sum::<usize>()
+                > 32 * 1024
+            || input.reference_files.iter().any(|(name, body)| {
+                name.trim().is_empty()
+                    || name.len() > 160
+                    || name.contains(['/', '\\'])
+                    || name.chars().any(char::is_control)
+                    || body.contains('\0')
+            })
+        {
+            return Err(Error::Other(
+                "共享参考仅支持最多 8 份文本，合计不超过 32 KiB".into(),
+            ));
+        }
         let mut seen = HashSet::new();
-        for repo in &input.repos {
+        for repo in &mut input.repos {
             let trimmed = repo.workspace_path.trim();
             if trimmed.is_empty() {
                 return Err(Error::Other("每个仓库必须指定本地路径".into()));
             }
-            let key = std::fs::canonicalize(trimmed)
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| trimmed.to_string());
-            if !seen.insert(key) {
+            let (preview, sub) =
+                seevon_execution::workspace_preview::resolve_repository(Path::new(trimmed)).await?;
+            if !sub.as_os_str().is_empty() {
+                return Err(Error::Other(format!(
+                    "任务组成员请选择仓库根目录：{}",
+                    preview.root.display()
+                )));
+            }
+            if repo.expected_head.is_some() && repo.expected_head != preview.head {
+                return Err(Error::Conflict(format!(
+                    "仓库提交已变化，请重新检查：{trimmed}"
+                )));
+            }
+            repo.expected_head = preview.head;
+            let key = preview.root;
+            if !seen.insert(key.clone()) {
                 return Err(Error::Conflict(format!(
                     "任务组内存在重复仓库路径：{trimmed}"
                 )));
             }
+            repo.workspace_path = key.to_string_lossy().into_owned();
         }
 
         let group_id = format!("grp-{}", uuid::Uuid::new_v4().simple());
@@ -119,7 +161,7 @@ impl IntelligenceRuntime {
             ExecutionTrack::GovernedWorkflow
         });
 
-        let mut tasks = Vec::with_capacity(input.repos.len());
+        let mut inputs = Vec::with_capacity(input.repos.len());
         for repo in input.repos {
             let ws_path = repo.workspace_path.trim().to_string();
             let label = repo
@@ -146,11 +188,15 @@ impl IntelligenceRuntime {
             };
             let spec = TaskSpec {
                 objective: full_objective,
+                context_refs: input.context_refs.clone(),
+                permission_mode: input.permission_mode.unwrap_or_default(),
+                interaction_mode: input.interaction_mode.unwrap_or_default(),
                 track,
                 workflow_id: workflow_id.clone(),
                 default_profile_id: input.default_profile_id.clone(),
                 execution: TaskExecutionConfig {
                     workspace_path: Some(ws_path),
+                    base_commit: repo.expected_head,
                     repository_ref: repo.repository_ref.filter(|s| !s.trim().is_empty()),
                     target_branch: repo.target_branch.filter(|s| !s.trim().is_empty()),
                     validation_commands: repo.validation_commands,
@@ -160,14 +206,21 @@ impl IntelligenceRuntime {
                 group_title: Some(title.to_string()),
                 ..Default::default()
             };
-            let created = self
-                .create_task(CreateTaskInput {
-                    title: Some(format!("[{label}] {title}")),
-                    spec,
-                    submit: input.submit,
-                })
-                .await?;
-            tasks.push(created);
+            inputs.push(CreateTaskInput {
+                title: Some(format!("[{label}] {title}")),
+                spec,
+                submit: input.submit,
+            });
+        }
+        let ctx = self.upgrade_ctx()?;
+        let (tasks, events) = ctx
+            .run_ws(move |ws| ws.create_task_batch(inputs, &input.reference_files))
+            .await?;
+        ctx.publish_task_events(&events);
+        for task in &tasks {
+            if task.status == TaskStatus::Queued {
+                self.spawn_task_execution(task.id.clone()).await;
+            }
         }
 
         Ok(CreateTaskGroupOutput {

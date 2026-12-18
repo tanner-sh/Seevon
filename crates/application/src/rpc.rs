@@ -1975,6 +1975,18 @@ async fn dispatch_inner(
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
+        "task_workspace_preview" => {
+            if caller.channel == crate::policy::Channel::Mcp {
+                return Err(Error::PolicyDenied("MCP 不允许浏览本机工作区目录".into()));
+            }
+            guard(RiskLevel::ReadOnly, "task_workspace", "检查工作区")?;
+            let path = req_str(&params, "path")?;
+            out(
+                seevon_execution::workspace_preview::preview_workspace(std::path::Path::new(&path))
+                    .await?,
+            )
+        }
+        #[cfg(feature = "intelligence")]
         "task_group_list" => {
             guard(RiskLevel::ReadOnly, "task_group", "查询多仓库任务组列表")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
@@ -2909,6 +2921,8 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "daemon_active_count",
     #[cfg(feature = "intelligence")]
     "task_group_list",
+    #[cfg(feature = "intelligence")]
+    "task_workspace_preview",
     "object_links_for",
     // 出站 Webhook 只读查询（仅 Desktop / CLI 允许，MCP 通道按 L3 拦截）
     "webhook_settings_get",

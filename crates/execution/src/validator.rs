@@ -32,8 +32,9 @@ impl IndependentValidator {
         ws: &PreparedWorkspace,
         approved_commands: &[Vec<String>],
     ) -> Result<ValidationResult> {
+        let working_dir = ws.working_dir()?;
         let now = chrono::Utc::now().timestamp_millis();
-        let (candidate_hash, _) = self.checkpoints.snapshot_workspace_tree_hash(ws).await?;
+        let (candidate_hash, skipped) = self.checkpoints.snapshot_workspace_tree_hash(ws).await?;
         let mut checks = Vec::new();
 
         // 1. 必选安全检查：符号链接目录逃逸检测（SEC-02 / PRD §12）
@@ -59,7 +60,9 @@ impl IndependentValidator {
 
         // 2. Diff 允许路径范围检查（`allowed_paths` 配置非空或只读审查工作流时强制启用）
         let read_only_review = spec.workflow_id == "code-review-v1";
-        if !spec.execution.allowed_paths.is_empty() || read_only_review {
+        if ws.working_subdir.as_os_str().is_empty()
+            && (!spec.execution.allowed_paths.is_empty() || read_only_review)
+        {
             let diff_started = std::time::Instant::now();
             let branch_diff = self
                 .checkpoints
@@ -121,14 +124,14 @@ impl IndependentValidator {
         } else if !approved_commands.is_empty() {
             approved_commands.to_vec()
         } else {
-            discover_standard_validation_commands(&ws.root_path, ws.checkout_mode).await
+            discover_standard_validation_commands(&working_dir, ws.checkout_mode).await
         };
 
         if !effective_commands.is_empty() {
             let supervisor =
                 ProcessGroupSupervisor::new(&self.paths.cache_dir, &format!("val-{task_id}"))?;
-            let mut policy = SandboxPolicy::for_workspace(self.paths.clone(), ws.root_path.clone());
-            policy.git_common_dir = ws.git_common_dir.clone();
+            let mut policy = SandboxPolicy::for_workspace(self.paths.clone(), working_dir);
+            policy.git_common_dir = ws.agent_git_dir();
             policy.env_overrides = ws.shared_env.clone();
 
             let per_cmd_timeout =
@@ -198,11 +201,67 @@ impl IndependentValidator {
         }
 
         // 若执行验证过程中某个测试命令在工作区留下了脏产物，再次采样确保候选哈希精确反映验证后工作区
-        let (post_hash, _) = self
-            .checkpoints
-            .snapshot_workspace_tree_hash(ws)
-            .await
-            .unwrap_or((candidate_hash, Vec::new()));
+        let (post_hash, post_skipped) = self.checkpoints.snapshot_workspace_tree_hash(ws).await?;
+        if !ws.working_subdir.as_os_str().is_empty() {
+            let base = ws
+                .base_commit
+                .as_deref()
+                .ok_or_else(|| seevon_core::Error::Other("缺少子目录任务基线".into()))?;
+            // A skipped file is absent from the candidate tree and cannot be approved for delivery.
+            let mut violations = skipped;
+            violations.extend(post_skipped);
+            // Inspect both sides of renames, without relying on the human-readable diff parser.
+            for tree in [&candidate_hash, &post_hash] {
+                let out = crate::worktree::run_git(
+                    &ws.root_path,
+                    &[
+                        "diff",
+                        "--no-renames",
+                        "--name-only",
+                        "-z",
+                        base,
+                        tree,
+                        "--",
+                    ],
+                )
+                .await?;
+                let files = std::str::from_utf8(&out.stdout)
+                    .map_err(|_| seevon_core::Error::Other("无法核验非 UTF-8 文件名".into()))?;
+                for file in files.split_terminator('\0') {
+                    let permitted = !read_only_review
+                        && ws.relative_to_scope(file).is_some_and(|rel| {
+                            spec.execution.allowed_paths.is_empty()
+                                || find_disallowed_diff_paths(
+                                    std::iter::once(rel),
+                                    &spec.execution.allowed_paths,
+                                )
+                                .is_empty()
+                        });
+                    if !permitted {
+                        violations.push(file.to_string());
+                    }
+                }
+                if candidate_hash == post_hash {
+                    break;
+                }
+            }
+            violations.sort();
+            violations.dedup();
+            checks.push(ValidationCheckResult {
+                check_id: "subdirectory-scope".into(),
+                passed: violations.is_empty(),
+                required: true,
+                summary: if violations.is_empty() {
+                    "变更均在授权子目录内".into()
+                } else {
+                    format!("存在越界或未纳入快照的文件：{}", violations.join(", "))
+                },
+                command: None,
+                exit_code: None,
+                duration_ms: 0,
+                output_excerpt: violations.join("\n"),
+            });
+        }
 
         let evidence_payload = serde_json::json!({
             "taskId": task_id,

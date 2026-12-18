@@ -262,6 +262,8 @@ pub enum TaskCmd {
     Workbench { id: String },
     /// 节点操作，传入 JSON 或用 - 从标准输入读取
     Coordinate { id: String, input: String },
+    /// 只读检查本机工作区及其直接子仓库
+    WorkspacePreview { path: String },
     /// 列出多仓库任务组及逐仓状态
     GroupList,
     /// 创建多仓库任务组，传入 JSON 或用 - 从标准输入读取
@@ -1114,6 +1116,13 @@ pub async fn run_task(
             let data: Value = serde_json::from_str(&raw)?;
             print_json(
                 &b.call(c, "task_coordinate", json!({"id":id,"input":data}))
+                    .await?,
+            );
+        }
+        TaskCmd::WorkspacePreview { path } => {
+            let path = std::fs::canonicalize(path)?;
+            print_json(
+                &b.call(c, "task_workspace_preview", json!({ "path": path }))
                     .await?,
             );
         }

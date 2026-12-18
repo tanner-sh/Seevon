@@ -432,7 +432,23 @@ export interface TaskGroupView {
   members: TaskGroupMember[];
 }
 
+export interface RepositoryPreview {
+  root: string;
+  branch: string | null;
+  head: string | null;
+  defaultBranch: string | null;
+  dirty: boolean | null;
+}
+
+export interface WorkspacePreview {
+  path: string;
+  repositories: RepositoryPreview[];
+  warnings: string[];
+  container: boolean;
+}
+
 export interface GroupRepoInput {
+  expectedHead?: string;
   workspacePath: string;
   repositoryRef?: string;
   targetBranch?: string;
@@ -441,6 +457,10 @@ export interface GroupRepoInput {
 }
 
 export interface CreateTaskGroupInput {
+  referenceFiles?: Record<string, string>;
+  contextRefs?: string[];
+  permissionMode?: PermissionMode;
+  interactionMode?: InteractionMode;
   groupTitle: string;
   objective: string;
   workflowId?: string;

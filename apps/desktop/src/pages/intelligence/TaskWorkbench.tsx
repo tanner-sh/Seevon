@@ -873,17 +873,17 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             >
               <ShieldCheck size={13} /> 运行独立验收
             </button>
-            <button
+            {checkoutMode !== "scratch_workspace" && task.spec.execution.workspacePath && <button
               type="button"
               className="btn small-btn"
-              disabled={acting || !verifiedFresh || !task.spec.execution.workspacePath}
-              title={!verifiedFresh ? "需先通过 D-10 独立验收" : !task.spec.execution.workspacePath ? "临时沙箱任务未绑定本地目标仓库" : "将已验真补丁安全应用回原仓库"}
+              disabled={acting || !verifiedFresh}
+              title={!verifiedFresh ? "需先通过 D-10 独立验收" : "将已验真补丁安全应用回原仓库"}
               onClick={() =>
                 void runAction(() => api.taskApplyPatch(task.id), "已将验真补丁应用到本地仓库")
               }
             >
               <FileCode2 size={13} /> 应用补丁到本机
-            </button>
+            </button>}
             <button
               type="button"
               className="btn small-btn"
@@ -898,7 +898,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             >
               <BookOpen size={13} /> 沉淀知识库
             </button>
-            {gitlabReady && (
+            {gitlabReady && checkoutMode !== "scratch_workspace" && task.spec.execution.workspacePath && (
               <button
                 type="button"
                 className="btn small-btn"
@@ -2135,7 +2135,7 @@ function CreateTaskMrModal({
   onDelivered: () => Promise<void>;
 }) {
   const [gitlabProject, setGitlabProject] = useState(task.spec.execution.repositoryRef ?? "");
-  const [targetBranch, setTargetBranch] = useState(task.spec.execution.targetBranch ?? "main");
+  const [targetBranch, setTargetBranch] = useState(task.spec.execution.targetBranch ?? "");
   const [mrTitle, setMrTitle] = useState(task.title);
   const [mrDescription, setMrDescription] = useState(task.objective);
   const [syncJira, setSyncJira] = useState(true);

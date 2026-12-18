@@ -9,6 +9,36 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn task_batch_rolls_back_and_reference_lifetime_follows_each_member() {
+    let ws = Workspace::open(Path::new(":memory:")).unwrap();
+    let input = |name: &str| CreateTaskInput {
+        title: None,
+        spec: TaskSpec {
+            objective: name.into(),
+            ..Default::default()
+        },
+        submit: false,
+    };
+    let files = std::collections::BTreeMap::from([("AGENTS.md".to_string(), "shared".to_string())]);
+    assert!(
+        ws.create_task_batch(vec![input("first"), input("")], &files)
+            .is_err()
+    );
+    assert!(ws.list_tasks().unwrap().is_empty());
+    assert_eq!(ws.latest_task_event_seq().unwrap(), 0);
+    let (tasks, events) = ws
+        .create_task_batch(vec![input("first"), input("second")], &files)
+        .unwrap();
+    assert!(!events.is_empty());
+    ws.delete_task(&tasks[0].id).unwrap();
+    assert!(ws.task_reference_files(&tasks[0].id).unwrap().is_empty());
+    assert_eq!(
+        ws.task_reference_files(&tasks[1].id).unwrap()[0].1,
+        "shared"
+    );
+}
+
+#[test]
 fn schema_has_zero_inbox_table() {
     let dir = temp_dir("no-inbox");
     let ws = Workspace::open(&dir.join("workspace.db")).unwrap();

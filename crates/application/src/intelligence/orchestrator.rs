@@ -396,21 +396,22 @@ impl IntelligenceRuntime {
                 ws.root_path.display()
             )));
         }
-        let path_str = ws.root_path.to_string_lossy().to_string();
+        let working_dir = ws.working_dir()?;
+        let path_str = working_dir.to_string_lossy().to_string();
 
         #[cfg(target_os = "macos")]
         {
             let _ = std::process::Command::new("open")
                 .arg("-a")
                 .arg("Terminal")
-                .arg(&ws.root_path)
+                .arg(&working_dir)
                 .spawn();
         }
         #[cfg(target_os = "linux")]
         {
             for term in ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"] {
                 if std::process::Command::new(term)
-                    .current_dir(&ws.root_path)
+                    .current_dir(&working_dir)
                     .spawn()
                     .is_ok()
                 {
@@ -432,6 +433,9 @@ impl IntelligenceRuntime {
     pub async fn create_task(self: &Arc<Self>, mut input: CreateTaskInput) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
         apply_default_intelligence_settings(&ctx, &mut input.spec);
+        if input.submit {
+            check_task_workspace(&input.spec).await?;
+        }
         let (task, envs) = ctx
             .run_ws(move |ws| ws.create_task_with_events(input))
             .await?;
@@ -450,6 +454,9 @@ impl IntelligenceRuntime {
     ) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
         apply_default_intelligence_settings(&ctx, &mut input.spec);
+        if input.submit {
+            check_task_workspace(&input.spec).await?;
+        }
         let tid = id.to_string();
         let (task, envs) = ctx
             .run_ws(move |ws| {
@@ -484,6 +491,7 @@ impl IntelligenceRuntime {
             .await?
             .ok_or_else(|| Error::Other("自主任务不存在".into()))?;
 
+        check_task_workspace(&cur.spec).await?;
         let updated = if cur.status == TaskStatus::Queued {
             cur
         } else {
@@ -1657,7 +1665,7 @@ impl IntelligenceRuntime {
         }
 
         let built_ctx =
-            build_context_snapshot(ctx, task, &ws.root_path, ws.base_commit.clone()).await?;
+            build_context_snapshot(ctx, task, &ws.working_dir()?, ws.base_commit.clone()).await?;
         if agg.context_snapshot.is_none() || task.status == TaskStatus::Contextualizing {
             *task = exec_cmd(
                 ctx,
@@ -2227,8 +2235,8 @@ impl IntelligenceRuntime {
         let open = SessionOpenRequest {
                 task_id: format!("{}-{}", task.id, node.id),
                 app_paths: ctx.paths.clone(),
-                workspace_root: node_ws.root_path.clone(),
-                git_common_dir: node_ws.git_common_dir.clone(),
+                workspace_root: node_ws.working_dir()?,
+                git_common_dir: node_ws.agent_git_dir(),
                 interaction_mode: if node.role == RoleKind::Planner {
                     InteractionMode::Plan
                 } else {
@@ -2437,9 +2445,14 @@ impl IntelligenceRuntime {
         if let Some(existing) = self.load_or_reconstruct_workspace(ctx, &task.id).await?
             && existing.root_path.exists()
         {
+            if existing.checkout_mode == CheckoutMode::InPlaceLocal {
+                check_task_workspace(&task.spec).await?;
+            }
+            existing.working_dir()?;
             return Ok(existing);
         }
 
+        let recipe_root = check_task_workspace(&task.spec).await?;
         let repo_path = task
             .spec
             .execution
@@ -2448,7 +2461,7 @@ impl IntelligenceRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let approved_hashes = match &repo_path {
+        let approved_hashes = match &recipe_root {
             Some(rp) => load_approved_hook_hashes(ctx, rp).await?,
             None => HashSet::new(),
         };
@@ -2497,14 +2510,14 @@ impl IntelligenceRuntime {
             .await?;
 
             wait_until_unblocked(ctx, &task.id, ctl).await?;
-            if let Some(ref rp) = repo_path {
+            if let Some(ref rp) = recipe_root {
                 let refreshed_hashes = load_approved_hook_hashes(ctx, rp).await?;
                 if refreshed_hashes.contains(&pending_hook.config_sha256) {
                     ws = mgr
                         .prepare_workspace(
                             &task.id,
                             task.spec.effective_checkout_mode(),
-                            Some(rp.as_path()),
+                            repo_path.as_deref(),
                             &refreshed_hashes,
                         )
                         .await?;
@@ -2512,6 +2525,13 @@ impl IntelligenceRuntime {
             }
         }
 
+        if task.spec.execution.base_commit.is_some()
+            && task.spec.execution.base_commit != ws.base_commit
+        {
+            return Err(Error::Conflict(
+                "创建工作区期间仓库提交已变化，请重新检查".into(),
+            ));
+        }
         let meta_dir = ctx.paths.artifacts_dir().join(&task.id);
         std::fs::create_dir_all(&meta_dir)?;
         std::fs::write(
@@ -2532,8 +2552,20 @@ impl IntelligenceRuntime {
             .join(task_id)
             .join("workspace-meta.json");
         if let Ok(bytes) = std::fs::read(&meta_file)
-            && let Ok(ws) = serde_json::from_slice::<PreparedWorkspace>(&bytes)
+            && let Ok(mut ws) = serde_json::from_slice::<PreparedWorkspace>(&bytes)
         {
+            // Older isolated tasks stored the selected source subdirectory as repo_path.
+            if ws.checkout_mode == CheckoutMode::IsolatedWorktree
+                && ws.working_subdir.as_os_str().is_empty()
+                && let Some(path) = ws.repo_path.as_deref()
+                && !path.join(".git").exists()
+                && path.is_dir()
+            {
+                let (repo, sub) =
+                    seevon_execution::workspace_preview::resolve_repository(path).await?;
+                ws.repo_path = Some(repo.root);
+                ws.working_subdir = sub;
+            }
             return Ok(Some(ws));
         }
 
@@ -2557,7 +2589,16 @@ impl IntelligenceRuntime {
             .workspace_path
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
+        let (repo_path, working_subdir) = match repo_path {
+            Some(path) if run.checkout_mode == CheckoutMode::IsolatedWorktree => {
+                let (repo, sub) =
+                    seevon_execution::workspace_preview::resolve_repository(&path).await?;
+                (Some(repo.root), sub)
+            }
+            other => (other, PathBuf::new()),
+        };
         Ok(Some(PreparedWorkspace {
+            working_subdir,
             checkout_mode: run.checkout_mode,
             root_path: wt_path,
             git_common_dir: repo_path.as_ref().map(|r| r.join(".git")),
@@ -2932,8 +2973,8 @@ async fn open_or_resume_agent_session(
     let open_req = SessionOpenRequest {
         task_id: task_id.to_string(),
         app_paths: ctx.paths.clone(),
-        workspace_root: ws.root_path.clone(),
-        git_common_dir: ws.git_common_dir.clone(),
+        workspace_root: ws.working_dir()?,
+        git_common_dir: ws.agent_git_dir(),
         interaction_mode,
         permission_mode,
         model: profile.model.clone(),
@@ -3091,7 +3132,45 @@ fn build_provider_handoff_summary(agg: &TaskAggregate) -> String {
     format!("跨 Provider 热切换交接（任务：{title}，已完成 {turns} 轮，最近检查点：{latest_cp}）")
 }
 
+async fn check_task_workspace(spec: &TaskSpec) -> Result<Option<PathBuf>> {
+    let mode = spec.effective_checkout_mode();
+    if matches!(
+        spec.workflow_id.as_str(),
+        "dynamic-v1" | "compare-candidates-v1"
+    ) && mode != CheckoutMode::IsolatedWorktree
+    {
+        return Err(Error::Other("此工作流需要独立 Git Worktree".into()));
+    }
+    if mode == CheckoutMode::ScratchWorkspace {
+        return Ok(None);
+    }
+    let path = Path::new(
+        spec.execution
+            .workspace_path
+            .as_deref()
+            .unwrap_or_default()
+            .trim(),
+    );
+    let (repo, sub) = seevon_execution::workspace_preview::resolve_repository(path).await?;
+    if !sub.as_os_str().is_empty() && mode == CheckoutMode::InPlaceLocal {
+        return Err(Error::Other(
+            "原目录直改仅支持 Git 仓库根目录，子目录请使用独立 Worktree".into(),
+        ));
+    }
+    if spec.execution.base_commit.is_some() && spec.execution.base_commit != repo.head {
+        return Err(Error::Conflict("仓库提交已变化，请重新选择工作区".into()));
+    }
+    Ok(Some(repo.root))
+}
+
 fn apply_default_intelligence_settings(ctx: &AppContext, spec: &mut TaskSpec) {
+    if spec.checkout_mode == CheckoutMode::ScratchWorkspace {
+        spec.execution.workspace_path = None;
+        spec.execution.base_commit = None;
+        spec.execution.repository_ref = None;
+        spec.execution.target_branch = None;
+        return;
+    }
     let cfg = ctx.config().intelligence;
     if spec
         .execution

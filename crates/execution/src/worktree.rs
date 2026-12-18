@@ -47,6 +47,9 @@ pub struct PendingRecipeApproval {
 pub struct PreparedWorkspace {
     pub checkout_mode: CheckoutMode,
     pub root_path: PathBuf,
+    /// Git paths are relative to root_path. Agents start inside this subtree.
+    #[serde(default)]
+    pub working_subdir: PathBuf,
     pub repo_path: Option<PathBuf>,
     pub git_common_dir: Option<PathBuf>,
     pub branch_name: Option<String>,
@@ -70,6 +73,36 @@ pub enum IntegrationOutcome {
         conflicted_branch: String,
         conflicting_files: Vec<String>,
     },
+}
+
+impl PreparedWorkspace {
+    pub fn working_dir(&self) -> Result<PathBuf> {
+        if self.working_subdir.as_os_str().is_empty() {
+            return Ok(self.root_path.clone());
+        }
+        let root = self.root_path.canonicalize()?;
+        let dir = root.join(&self.working_subdir);
+        if !dir.is_dir() || !dir.starts_with(&root) || dir.canonicalize()? != dir {
+            return Err(Error::Conflict("任务子目录已缺失或被重定向".into()));
+        }
+        Ok(dir)
+    }
+
+    pub fn relative_to_scope<'a>(&self, path: &'a str) -> Option<&'a str> {
+        Path::new(path)
+            .strip_prefix(&self.working_subdir)
+            .ok()?
+            .to_str()
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn agent_git_dir(&self) -> Option<PathBuf> {
+        self.working_subdir
+            .as_os_str()
+            .is_empty()
+            .then(|| self.git_common_dir.clone())
+            .flatten()
+    }
 }
 
 pub struct WorktreeManager {
@@ -99,14 +132,29 @@ impl WorktreeManager {
             CheckoutMode::InPlaceLocal => {
                 let repo = repo_path
                     .ok_or_else(|| Error::Other("InPlaceLocal 模式必须指定本地仓库目录".into()))?;
-                self.prepare_in_place(task_id, repo).await
+                let (source, sub) = crate::workspace_preview::resolve_repository(repo).await?;
+                if !sub.as_os_str().is_empty() {
+                    return Err(Error::Other("原目录直改仅支持 Git 仓库根目录".into()));
+                }
+                self.prepare_in_place(task_id, &source.root).await
             }
             CheckoutMode::IsolatedWorktree => {
                 let repo = repo_path.ok_or_else(|| {
                     Error::Other("IsolatedWorktree 模式必须指定本地 Git 仓库目录".into())
                 })?;
-                self.prepare_isolated_worktree(task_id, None, repo, None, approved_recipe_hashes)
-                    .await
+                let (source, sub) = crate::workspace_preview::resolve_repository(repo).await?;
+                let mut ws = self
+                    .prepare_isolated_worktree(
+                        task_id,
+                        None,
+                        &source.root,
+                        source.head.as_deref(),
+                        approved_recipe_hashes,
+                    )
+                    .await?;
+                ws.working_subdir = sub;
+                ws.working_dir()?;
+                Ok(ws)
             }
         }
     }
@@ -136,6 +184,7 @@ impl WorktreeManager {
         let ctx_dir = root.join(".seevon").join("context");
         tokio::fs::create_dir_all(&ctx_dir).await?;
         Ok(PreparedWorkspace {
+            working_subdir: PathBuf::new(),
             checkout_mode: CheckoutMode::ScratchWorkspace,
             root_path: root,
             repo_path: None,
@@ -171,6 +220,7 @@ impl WorktreeManager {
         tokio::fs::create_dir_all(canon_repo.join(".seevon").join("context")).await?;
 
         Ok(PreparedWorkspace {
+            working_subdir: PathBuf::new(),
             checkout_mode: CheckoutMode::InPlaceLocal,
             root_path: canon_repo.clone(),
             repo_path: Some(canon_repo),
@@ -268,6 +318,7 @@ impl WorktreeManager {
             .await?;
 
         Ok(PreparedWorkspace {
+            working_subdir: PathBuf::new(),
             checkout_mode: CheckoutMode::IsolatedWorktree,
             root_path: worktree_dir,
             repo_path: Some(canon_repo),
@@ -862,6 +913,9 @@ async fn ensure_seevon_git_exclude(worktree_dir: &Path, git_common_dir: Option<&
 pub(crate) fn git_base_command(cwd: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "core.hooksPath")

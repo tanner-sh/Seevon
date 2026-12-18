@@ -220,3 +220,22 @@
   display: grid;
   gap: 4px;
 }
+
+.workspace-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  padding: 9px;
+  max-height: 185px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.workspace-hint strong { color: var(--text); }
+.workspace-hint .btn { max-width: 100%; white-space: normal; height: auto; text-align: left; }
+.workspace-hint > span:empty { display:none; }

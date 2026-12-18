@@ -161,7 +161,7 @@ pub async fn land_deliverables(
         )));
     }
 
-    let requested_kinds = input
+    let mut requested_kinds = input
         .deliverables
         .clone()
         .filter(|v| !v.is_empty())
@@ -173,8 +173,33 @@ pub async fn land_deliverables(
             }
         });
 
+    if ws.checkout_mode == CheckoutMode::ScratchWorkspace {
+        if input.apply_patch_to_repo
+            || input.deliverables.as_ref().is_some_and(|items| {
+                items.iter().any(|kind| {
+                    matches!(kind, DeliverableKind::Patch | DeliverableKind::MergeRequest)
+                })
+            })
+        {
+            return Err(Error::Other("临时沙箱不支持 Git 补丁或合并请求".into()));
+        }
+        requested_kinds
+            .retain(|kind| !matches!(kind, DeliverableKind::Patch | DeliverableKind::MergeRequest));
+        if requested_kinds.is_empty() {
+            requested_kinds.push(DeliverableKind::Summary);
+        }
+    }
+
     // 2. 预先检查外部 L2 写权限门禁（确保无权时不产生半成品状态）
     if requested_kinds.contains(&DeliverableKind::MergeRequest) {
+        if input
+            .target_branch
+            .as_deref()
+            .or(task.spec.execution.target_branch.as_deref())
+            .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(Error::Other("请先确认 MR 目标分支".into()));
+        }
         enforce_and_audit(
             ctx,
             caller,
@@ -263,11 +288,7 @@ pub async fn land_deliverables(
             DeliverableKind::Patch => {
                 let idem_key = format!("{task_id}:patch:{verified_hash}");
                 let existing = lookup_idempotent_artifact(ctx, task_id, &idem_key).await?;
-                let patch_text = if ws.checkout_mode == CheckoutMode::ScratchWorkspace {
-                    String::new()
-                } else {
-                    cp_store.export_verified_patch(ws, &verified_hash).await?
-                };
+                let patch_text = cp_store.export_verified_patch(ws, &verified_hash).await?;
                 let patch_file = art_dir.join(format!("patch-{short_hash}.diff"));
                 std::fs::write(&patch_file, patch_text.as_bytes())?;
 
@@ -721,7 +742,7 @@ async fn create_idempotent_gitlab_mr(
         .or(task.spec.execution.target_branch.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("main")
+        .ok_or_else(|| Error::Other("请先确认 MR 目标分支".into()))?
         .to_string();
 
     let source_branch = ws
@@ -742,7 +763,14 @@ async fn create_idempotent_gitlab_mr(
     }
 
     // 在隔离分支提交当前已验证快照（若存在未提交改动）并推送到远端
-    commit_and_push_feature_branch(ctx, &ws.root_path, &source_branch, &task.title).await?;
+    commit_and_push_feature_branch(
+        ctx,
+        &ws.root_path,
+        &source_branch,
+        &task.title,
+        &validation.candidate_hash,
+    )
+    .await?;
 
     let gl = ctx.gitlab()?;
     let title = input
@@ -816,6 +844,7 @@ async fn commit_and_push_feature_branch(
     repo_dir: &Path,
     branch_name: &str,
     title: &str,
+    expected_tree: &str,
 ) -> Result<()> {
     // 确保处于目标特性分支
     let _ = run_git_cmd(repo_dir, &["checkout", "-B", branch_name], &[]).await;
@@ -841,6 +870,16 @@ async fn commit_and_push_feature_branch(
         {
             return Err(e);
         }
+    }
+
+    if run_git_cmd(repo_dir, &["rev-parse", "HEAD^{tree}"], &[])
+        .await?
+        .trim()
+        != expected_tree
+    {
+        return Err(Error::Conflict(
+            "提交内容与验收版本不同，已停止推送，请重新验收".into(),
+        ));
     }
 
     // 检查是否存在 `origin` 远端；若存在则通过一次性 0700 GIT_ASKPASS 脚本安全注入 PAT（绝不污染 .git/config）

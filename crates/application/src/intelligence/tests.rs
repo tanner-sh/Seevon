@@ -1855,6 +1855,126 @@ while True:
 }
 
 #[tokio::test]
+async fn subdirectory_agent_and_validator_start_in_selected_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("home"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+    let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
+    let agent = make_executable_python(
+        tmp.path(),
+        "mock-subdir",
+        r#"
+import sys,json,pathlib
+if "--version" in sys.argv:
+    print("claude 2.1.0"); sys.exit(0)
+if "auth" in sys.argv:
+    print(json.dumps({"loggedIn":True,"authMethod":"api_key"})); sys.exit(0)
+print(json.dumps({"type":"system","subtype":"init","session_id":"session-subdir"}),flush=True)
+for raw in sys.stdin:
+    if json.loads(raw).get("type")=="user":
+        assert pathlib.Path("lib.rs").is_file()
+        pathlib.Path("lib.rs").write_text("updated")
+        print(json.dumps({"type":"assistant","message":{"content":[{"type":"text","text":"updated"}]}}),flush=True)
+        print(json.dumps({"type":"result","is_error":False,"result":"updated"}),flush=True)
+"#,
+    );
+    let caller = CallerInfo::desktop();
+    let profile = dispatch(&ctx,&caller,"agent_profile_save",json!({"input":{
+        "name":"Subdirectory agent","providerType":"claude_code","roleDefault":"developer","executablePath":agent,"enabled":true
+    }})).await.unwrap();
+    let task = ctx
+        .intelligence()
+        .create_task(seevon_workspace::CreateTaskInput {
+            title: None,
+            submit: true,
+            spec: TaskSpec {
+                objective: "modify lib.rs".into(),
+                default_profile_id: Some(profile["id"].as_str().unwrap().into()),
+                execution: TaskExecutionConfig {
+                    workspace_path: Some(repo.join("src").to_string_lossy().into_owned()),
+                    validation_commands: vec![vec![
+                        "/usr/bin/python3".into(),
+                        "-c".into(),
+                        "import pathlib; assert pathlib.Path('lib.rs').read_text()=='updated'"
+                            .into(),
+                    ]],
+                    allowed_paths: vec!["lib.rs".into()],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+    wait_for_status(&ctx, &task.id, &[TaskStatus::AwaitingApproval]).await;
+    let wb = ctx.intelligence().workbench_view(&task.id).await.unwrap();
+    assert!(wb.latest_validation.unwrap().is_passed());
+    let diff = dispatch(
+        &ctx,
+        &caller,
+        "task_diff",
+        json!({"id":task.id,"scope":"branch"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(diff["files"][0]["path"], "src/lib.rs");
+    assert_ne!(
+        std::fs::read_to_string(repo.join("src/lib.rs")).unwrap(),
+        "updated"
+    );
+}
+
+#[tokio::test]
+async fn explicit_scratch_never_inherits_default_and_plain_folders_are_not_writable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("home"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+    let mut cfg = ctx.config();
+    cfg.intelligence.default_workspace_path = tmp.path().display().to_string();
+    ctx.update_config(cfg).unwrap();
+    let mut spec = TaskSpec {
+        objective: "draft".into(),
+        checkout_mode: CheckoutMode::ScratchWorkspace,
+        ..Default::default()
+    };
+    let task = ctx
+        .intelligence()
+        .create_task(seevon_workspace::CreateTaskInput {
+            title: None,
+            spec: spec.clone(),
+            submit: false,
+        })
+        .await
+        .unwrap();
+    assert!(task.spec.execution.workspace_path.is_none());
+    spec.checkout_mode = CheckoutMode::InPlaceLocal;
+    let result = ctx
+        .intelligence()
+        .create_task(seevon_workspace::CreateTaskInput {
+            title: None,
+            spec,
+            submit: true,
+        })
+        .await;
+    assert!(result.is_err());
+    assert!(!tmp.path().join(".seevon").exists());
+}
+
+#[tokio::test]
 async fn multi_repo_task_group_tracks_repos_and_retries_only_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_home(tmp.path().join("seevon-grp"));
@@ -1882,6 +2002,40 @@ async fn multi_repo_task_group_tracks_repos_and_retries_only_failed() {
         .unwrap();
         run_git(repo, &["add", "-A"]).await;
         run_git(repo, &["commit", "-m", "init"]).await;
+    }
+
+    let caller = crate::policy::CallerInfo::desktop();
+    let preview = dispatch(
+        &ctx,
+        &caller,
+        "task_workspace_preview",
+        json!({"path":tmp.path()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["repositories"].as_array().unwrap().len(), 2);
+    for bad in [
+        json!({"workspacePath":tmp.path()}),
+        json!({"workspacePath":repo_b,"expectedHead":"stale"}),
+        json!({"workspacePath":repo_a}),
+    ] {
+        let result = dispatch(
+            &ctx,
+            &caller,
+            "task_group_create",
+            json!({"input":{
+                "groupTitle":"preflight","objective":"no partial creation",
+                "repos":[{"workspacePath":repo_a},bad]
+            }}),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            dispatch(&ctx, &caller, "task_list", json!({}))
+                .await
+                .unwrap(),
+            json!([])
+        );
     }
 
     let heal_flag = tmp.path().join("heal_web.flag");
@@ -1933,6 +2087,7 @@ while True:
         "task_group_create",
         json!({"input":{
             "groupTitle":"跨仓导出协议升级",
+            "referenceFiles":{"AGENTS.md":"read_only_protocol_v2"},
             "objective":"升级导出接口并更新前端适配",
             "workflowId":"fast-thread-v1",
             "defaultProfileId":pid,
@@ -1950,6 +2105,19 @@ while True:
     assert_eq!(tasks.len(), 2);
     let id_a = tasks[0]["id"].as_str().unwrap().to_string();
     let id_b = tasks[1]["id"].as_str().unwrap().to_string();
+    for id in [&id_a, &id_b] {
+        let task = ctx.workspace.get_task(id).unwrap().unwrap();
+        let built = super::build_context_snapshot(&ctx, &task, tmp.path(), None)
+            .await
+            .unwrap();
+        assert!(built.prompt_bundle.contains("read_only_protocol_v2"));
+        assert!(built.snapshot.items[0].untrusted_external);
+        assert!(
+            !serde_json::to_string(&task)
+                .unwrap()
+                .contains("read_only_protocol_v2")
+        );
+    }
 
     // repo-api 进入 AwaitingApproval（默认 delivery_required=true），repo-web 失败
     wait_for_status(&ctx, &id_a, &[TaskStatus::AwaitingApproval]).await;

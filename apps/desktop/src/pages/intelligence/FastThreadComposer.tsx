@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -23,9 +24,12 @@ import {
   type PermissionMode,
   type Task,
   type Todo,
+  type WorkspacePreview,
 } from "../../api";
 import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { toast } from "../../components/Toast";
+import { CreateTaskGroupDialog } from "./TaskGroupsPanel";
+import { WorkspaceHint, requireWorkspace, useWorkspacePreview } from "./WorkspaceHint";
 import { useSettings } from "../../state/settings";
 import {
   CHECKOUT_MODE_LABELS,
@@ -61,6 +65,8 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto_edit");
   const [checkoutMode, setCheckoutMode] = useState<CheckoutMode>("isolated_worktree");
   const [workspacePath, setWorkspacePath] = useState("");
+  const workspace = useWorkspacePreview(workspacePath);
+  const [group, setGroup] = useState<WorkspacePreview>();
   const [profileId, setProfileId] = useState("");
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [contextRefs, setContextRefs] = useState<ContextPickItem[]>([]);
@@ -159,6 +165,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
       const dir = await openDialog({ directory: true, multiple: false, title: "选择执行工作区目录" });
       if (typeof dir === "string" && dir) {
         setWorkspacePath(dir);
+        if (checkoutMode === "scratch_workspace") setCheckoutMode("isolated_worktree");
       }
     } catch (e) {
       setError(errorMessage(e));
@@ -173,6 +180,8 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
     try {
       const isGoverned = track === "governed_workflow";
       const effectiveCheckout = workspacePath.trim() ? checkoutMode : "scratch_workspace";
+      requireWorkspace(workspace, effectiveCheckout);
+      const scratch = effectiveCheckout === "scratch_workspace";
       const task = await api.taskCreate({
         title: null,
         submit: true,
@@ -195,19 +204,20 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           },
           execution: {
             runtime: "local_daemon",
-            workspacePath: workspacePath.trim() || null,
+            workspacePath: scratch ? null : workspacePath.trim(),
+            baseCommit: scratch ? null : workspace.preview?.repositories[0]?.head,
             repositoryRef: null,
             targetBranch: null,
             maxParallelNodes: isGoverned ? 2 : 1,
             maxDurationSeconds: 3600,
             maxRepairAttempts: 2,
           },
-          deliverables: ["patch", "test_report"],
+          deliverables: scratch ? ["summary"] : ["patch", "test_report"],
         },
       });
       setObjective("");
       setContextRefs([]);
-      toast(isGoverned ? "已启动多角色治理工作流" : "已拉起隔离快轨会话");
+      toast(isGoverned ? "已启动多角色治理工作流" : "已启动快轨会话");
       onCreated(task);
     } catch (e) {
       setError(errorMessage(e));
@@ -368,7 +378,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         <button
           type="button"
           className="composer-pill"
-          title={workspacePath || "点击选择授权本地代码仓库目录（未选则使用临时沙箱）"}
+          title={workspacePath || "选择项目目录、Git 仓库或仓库子目录（未选则使用临时沙箱）"}
           onClick={() => void pickDirectory()}
         >
           <FolderGit2 size={12} />
@@ -410,7 +420,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
               interactionMode,
               permissionMode,
               checkoutMode,
-              workspacePath: workspacePath || undefined,
+              workspacePath,
               defaultProfileId: profileId || null,
               contextRefs: contextRefs.map((c) => c.ref),
             })
@@ -431,6 +441,19 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         </button>
       </div>
 
+      <WorkspaceHint state={workspace} mode={checkoutMode}
+        onSelect={repo => { setWorkspacePath(repo.root); setCheckoutMode("isolated_worktree"); setError(null); }}
+        onGroup={setGroup} />
+      {group && createPortal(<CreateTaskGroupDialog profiles={profiles} preview={group}
+        seed={{ objective, track, interactionMode, permissionMode, defaultProfileId: profileId, contextRefs: contextRefs.map(c => c.ref) }}
+        onClose={() => setGroup(undefined)}
+        onCreated={first => {
+          setGroup(undefined);
+          setObjective("");
+          setContextRefs([]);
+          setError(null);
+          onCreated(first);
+        }} />, document.body)}
       {error && <div className="error-text small">{error}</div>}
     </div>
   );
