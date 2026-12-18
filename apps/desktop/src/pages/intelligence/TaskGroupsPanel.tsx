@@ -169,8 +169,10 @@ interface CreateProps {
 }
 
 export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, seed }: CreateProps) {
-  const [groupTitle, setGroupTitle] = useState(seed?.title || seed?.objective?.trim().slice(0, 48) || "");
-  const [objective, setObjective] = useState(seed?.objective ?? "");
+  const initialTitle = seed?.title || seed?.objective?.trim().slice(0, 48) || "";
+  const initialObjective = seed?.objective ?? "";
+  const [groupTitle, setGroupTitle] = useState(initialTitle);
+  const [objective, setObjective] = useState(initialObjective);
   const [workflowId, setWorkflowId] = useState(seed?.track === "governed_workflow" ? "software-delivery-v1" : "fast-thread-v1");
   const [profileId, setProfileId] = useState(seed?.defaultProfileId ?? "");
   const [submit, setSubmit] = useState(false);
@@ -181,10 +183,17 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
   const guides = suggestedGuides(found, groupTitle + " " + objective);
   const references = sharedReferences(files);
   const sharedCount = Object.keys(references).length;
+  const validRepoCount = repos.filter((r) => r.workspacePath.trim()).length;
   const [reading, setReading] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const modalBusy = busy || scanning || reading;
+  const dirty =
+    files.length > 0 ||
+    repos.length > 0 ||
+    groupTitle !== initialTitle ||
+    objective !== initialObjective;
 
   const updateRepo = (idx: number, patch: Partial<GroupRepoInput>) => {
     setRepos((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
@@ -258,7 +267,34 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
   };
 
   return (
-    <Modal title="新建多仓库任务组" onClose={onClose} busy={busy || scanning || reading} dirty={files.length > 0} wide>
+    <Modal
+      title="新建多仓库任务组"
+      onClose={onClose}
+      busy={modalBusy}
+      dirty={dirty}
+      wide
+      footer={
+        <>
+          <button type="button" className="btn" disabled={modalBusy} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={
+              modalBusy ||
+              !groupTitle.trim() ||
+              !objective.trim() ||
+              !repos.length ||
+              repos.some((r) => !r.workspacePath.trim())
+            }
+            onClick={() => void handleSave()}
+          >
+            {busy ? "创建中…" : submit ? "创建并启动任务组" : "保存任务组草稿"}
+          </button>
+        </>
+      }
+    >
       <div className="flow-panel">
         {error && <p className="flow-error">{error}</p>}
         <label className="wf-field">
@@ -419,7 +455,11 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
             <details><summary>预览 {name}</summary><pre>{body}</pre></details>
           </div>)}
           {files.length > 0 && <small role="status">
-            {sharedCount ? `将向组内全部 ${repos.length} 个仓库共享 ${sharedCount} 份参考。` : "未勾选文件，创建时不会附加参考。"}
+            {!sharedCount
+              ? "未勾选文件，创建时不会附加参考。"
+              : validRepoCount
+                ? `将向组内全部 ${validRepoCount} 个仓库共享 ${sharedCount} 份参考。`
+                : `已勾选 ${sharedCount} 份参考，请至少选择一个执行仓库。`}
           </small>}
         </div>
 
@@ -427,25 +467,6 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
           <input type="checkbox" checked={submit} onChange={(e) => setSubmit(e.target.checked)} />
           <span>创建后立即提交各仓库进入执行队列</span>
         </label>
-      </div>
-
-      <div className="modal-actions">
-        <button type="button" className="btn" disabled={busy} onClick={onClose}>
-          取消
-        </button>
-        <button
-          type="button"
-          className="btn primary"
-          disabled={
-            busy ||
-            !groupTitle.trim() ||
-            !objective.trim() ||
-            scanning || reading || !repos.length || repos.some((r) => !r.workspacePath.trim())
-          }
-          onClick={() => void handleSave()}
-        >
-          {busy ? "创建中…" : submit ? "创建并启动任务组" : "保存任务组草稿"}
-        </button>
       </div>
     </Modal>
   );

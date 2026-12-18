@@ -83,6 +83,7 @@ mod tests {
         assert_eq!(repo.dirty, Some(true));
         assert!(!root.join(".git").exists());
         assert!(workspace_preview::resolve_repository(root).await.is_err());
+        assert!(workspace_preview::preview_workspace(&fe.join(".git")).await.is_err());
         let empty = root.join("empty");
         std::fs::create_dir(&empty).unwrap();
         run_git(&empty, &["init"]).await.unwrap();
@@ -170,10 +171,88 @@ mod tests {
         assert!(cwd.join("new.rs").exists());
         assert!(!ws.root_path.join("outside.rs").exists());
         assert!(!sub.join("new.rs").exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../README.md", cwd.join("escape.rs")).unwrap();
+            assert!(
+                !validator
+                    .validate("sub", &spec, &ws, &[])
+                    .await
+                    .unwrap()
+                    .is_passed()
+            );
+            std::fs::remove_file(cwd.join("escape.rs")).unwrap();
+        }
         cp.apply_patch_to_repo(ws.repo_path.as_deref().unwrap(), &patch)
             .await
             .unwrap();
         assert!(sub.join("new.rs").exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_base_commit_guard_prevents_orphans_and_preserves_reentry_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(tmp.path().join("app"));
+        let repo = tmp.path().join("repo");
+        init_test_repo(&repo).await;
+        let initial_head = String::from_utf8(
+            run_git(&repo, &["rev-parse", "HEAD"])
+                .await
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+
+        let mgr = WorktreeManager::new(paths.clone());
+        // 1. 期望基线与当前 HEAD 不一致时，应在创建 Worktree 或分支前直接拒绝，不留孤儿资源
+        let drift_err = mgr
+            .prepare_workspace_with_base(
+                "drift-task",
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                Some("0000000000000000000000000000000000000000"),
+                &HashSet::new(),
+            )
+            .await;
+        assert!(matches!(drift_err, Err(seevon_core::Error::Conflict(_))));
+        assert!(!paths.worktrees_dir().join("drift-task").exists());
+        assert!(
+            run_git(&repo, &["rev-parse", "--verify", "refs/heads/seevon/task-drift-task"])
+                .await
+                .is_err()
+        );
+
+        // 2. 模拟 `.seevon/worktree.toml` 钩子审批期间源仓库前进了一个提交，重入应保留原 Worktree 基线
+        let first = mgr
+            .prepare_workspace_with_base(
+                "hook-reentry",
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                Some(&initial_head),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.base_commit.as_deref(), Some(initial_head.as_str()));
+
+        std::fs::write(repo.join("README.md"), "# Moved\n").unwrap();
+        run_git(&repo, &["add", "-A"]).await.unwrap();
+        run_git(&repo, &["commit", "-m", "advance source"]).await.unwrap();
+
+        let second = mgr
+            .prepare_workspace_with_base(
+                "hook-reentry",
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                first.base_commit.as_deref(),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.base_commit.as_deref(), Some(initial_head.as_str()));
+        assert_eq!(second.root_path, first.root_path);
     }
 
     #[tokio::test]

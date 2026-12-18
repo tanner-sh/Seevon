@@ -1975,6 +1975,125 @@ async fn explicit_scratch_never_inherits_default_and_plain_folders_are_not_writa
 }
 
 #[tokio::test]
+async fn in_place_local_followup_succeeds_after_head_advances() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("home"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+    let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
+    let initial_head = String::from_utf8(
+        tokio::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .await
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    let agent = make_executable_python(
+        tmp.path(),
+        "mock-inplace-commit",
+        r#"
+import sys, json, pathlib, subprocess
+if "--version" in sys.argv:
+    print("claude 2.1.0"); sys.exit(0)
+if "auth" in sys.argv:
+    print(json.dumps({"loggedIn": True, "authMethod": "api_key"})); sys.exit(0)
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "session-inplace"}), flush=True)
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    if msg.get("type") == "user":
+        text = str(msg)
+        if "followup-turn" in text:
+            pathlib.Path("src/lib.rs").write_text("turn-2\n")
+            out = "turn-2-done"
+        else:
+            pathlib.Path("src/lib.rs").write_text("turn-1\n")
+            subprocess.run(["git", "add", "src/lib.rs"], check=True)
+            subprocess.run(["git", "commit", "-m", "turn 1 commit"], check=True)
+            out = "turn-1-done"
+        print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": out}]}}), flush=True)
+        print(json.dumps({"type": "result", "is_error": False, "result": out}), flush=True)
+"#,
+    );
+    let caller = CallerInfo::desktop();
+    let profile = dispatch(
+        &ctx,
+        &caller,
+        "agent_profile_save",
+        json!({"input": {
+            "name": "In-place agent",
+            "providerType": "claude_code",
+            "roleDefault": "developer",
+            "executablePath": agent,
+            "enabled": true
+        }}),
+    )
+    .await
+    .unwrap();
+
+    let task = ctx
+        .intelligence()
+        .create_task(seevon_workspace::CreateTaskInput {
+            title: None,
+            submit: true,
+            spec: TaskSpec {
+                objective: "first turn commits in place".into(),
+                checkout_mode: CheckoutMode::InPlaceLocal,
+                default_profile_id: Some(profile["id"].as_str().unwrap().into()),
+                execution: TaskExecutionConfig {
+                    workspace_path: Some(repo.to_string_lossy().into_owned()),
+                    base_commit: Some(initial_head.clone()),
+                    validation_commands: vec![vec![
+                        "/usr/bin/python3".into(),
+                        "-c".into(),
+                        "import pathlib; assert pathlib.Path('src/lib.rs').exists()".into(),
+                    ]],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+    wait_for_status(&ctx, &task.id, &[TaskStatus::AwaitingApproval]).await;
+    let moved_head = String::from_utf8(
+        tokio::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .await
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    assert_ne!(moved_head, initial_head);
+
+    ctx.intelligence()
+        .steer_task(&task.id, "followup-turn".into(), vec![])
+        .await
+        .unwrap();
+    wait_for_status(&ctx, &task.id, &[TaskStatus::AwaitingApproval]).await;
+    assert_eq!(
+        std::fs::read_to_string(repo.join("src/lib.rs")).unwrap(),
+        "turn-2\n"
+    );
+}
+
+#[tokio::test]
 async fn workspace_guides_only_expose_known_names_in_the_selected_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_home(tmp.path().join("app"));
@@ -2086,6 +2205,25 @@ async fn multi_repo_task_group_tracks_repos_and_retries_only_failed() {
             json!([])
         );
     }
+
+    let hidden_ref = dispatch(
+        &ctx,
+        &caller,
+        "task_group_create",
+        json!({"input":{
+            "groupTitle":"hidden-ref","objective":"reject dotfiles",
+            "referenceFiles":{".env":"SECRET=1"},
+            "repos":[{"workspacePath":repo_a}]
+        }}),
+    )
+    .await;
+    assert!(hidden_ref.is_err());
+    assert_eq!(
+        dispatch(&ctx, &caller, "task_list", json!({}))
+            .await
+            .unwrap(),
+        json!([])
+    );
 
     let heal_flag = tmp.path().join("heal_web.flag");
     let mock_agent = make_executable_python(

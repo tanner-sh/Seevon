@@ -130,7 +130,7 @@ impl IndependentValidator {
         if !effective_commands.is_empty() {
             let supervisor =
                 ProcessGroupSupervisor::new(&self.paths.cache_dir, &format!("val-{task_id}"))?;
-            let mut policy = SandboxPolicy::for_workspace(self.paths.clone(), working_dir);
+            let mut policy = SandboxPolicy::for_workspace(self.paths.clone(), working_dir.clone());
             policy.git_common_dir = ws.agent_git_dir();
             policy.env_overrides = ws.shared_env.clone();
 
@@ -203,6 +203,8 @@ impl IndependentValidator {
         // 若执行验证过程中某个测试命令在工作区留下了脏产物，再次采样确保候选哈希精确反映验证后工作区
         let (post_hash, post_skipped) = self.checkpoints.snapshot_workspace_tree_hash(ws).await?;
         if !ws.working_subdir.as_os_str().is_empty() {
+            let canon_working_dir =
+                std::fs::canonicalize(&working_dir).unwrap_or_else(|_| working_dir.clone());
             let base = ws
                 .base_commit
                 .as_deref()
@@ -236,7 +238,9 @@ impl IndependentValidator {
                                     &spec.execution.allowed_paths,
                                 )
                                 .is_empty()
-                        });
+                        })
+                        && !symlink_escapes_scope(&ws.root_path.join(file), &canon_working_dir)
+                            .await;
                     if !permitted {
                         violations.push(file.to_string());
                     }
@@ -310,6 +314,43 @@ async fn discover_standard_validation_commands(
         }
     }
     cmds
+}
+
+async fn symlink_escapes_scope(path: &Path, canon_scope: &Path) -> bool {
+    let Ok(meta) = tokio::fs::symlink_metadata(path).await else {
+        return false;
+    };
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    match std::fs::canonicalize(path) {
+        Ok(resolved) => !resolved.starts_with(canon_scope),
+        Err(_) => {
+            let Ok(raw_target) = std::fs::read_link(path) else {
+                return true;
+            };
+            if raw_target.is_absolute() {
+                return true;
+            }
+            let parent = path
+                .parent()
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .unwrap_or_else(|| canon_scope.to_path_buf());
+            let mut normalized = std::path::PathBuf::new();
+            for comp in parent.join(&raw_target).components() {
+                match comp {
+                    std::path::Component::ParentDir => {
+                        if !normalized.pop() {
+                            return true;
+                        }
+                    }
+                    std::path::Component::CurDir => {}
+                    other => normalized.push(other.as_os_str()),
+                }
+            }
+            !normalized.starts_with(canon_scope)
+        }
+    }
 }
 
 async fn scan_escaped_symlinks(root: &Path) -> Result<Vec<String>> {

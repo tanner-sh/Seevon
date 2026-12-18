@@ -110,7 +110,9 @@ impl IntelligenceRuntime {
                 .sum::<usize>()
                 > 32 * 1024
             || input.reference_files.iter().any(|(name, body)| {
-                name.trim().is_empty()
+                let trimmed = name.trim();
+                trimmed.is_empty()
+                    || trimmed.starts_with('.')
                     || name.len() > 160
                     || name.contains(['/', '\\'])
                     || name.chars().any(char::is_control)
@@ -118,7 +120,7 @@ impl IntelligenceRuntime {
             })
         {
             return Err(Error::Other(
-                "共享参考仅支持最多 8 份文本，合计不超过 32 KiB".into(),
+                "共享参考仅支持最多 8 份非隐藏 UTF-8 文本，合计不超过 32 KiB".into(),
             ));
         }
         let mut seen = HashSet::new();

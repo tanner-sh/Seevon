@@ -434,7 +434,7 @@ impl IntelligenceRuntime {
         let ctx = self.upgrade_ctx()?;
         apply_default_intelligence_settings(&ctx, &mut input.spec);
         if input.submit {
-            check_task_workspace(&input.spec).await?;
+            check_task_workspace(&input.spec, true).await?;
         }
         let (task, envs) = ctx
             .run_ws(move |ws| ws.create_task_with_events(input))
@@ -455,7 +455,7 @@ impl IntelligenceRuntime {
         let ctx = self.upgrade_ctx()?;
         apply_default_intelligence_settings(&ctx, &mut input.spec);
         if input.submit {
-            check_task_workspace(&input.spec).await?;
+            check_task_workspace(&input.spec, true).await?;
         }
         let tid = id.to_string();
         let (task, envs) = ctx
@@ -491,7 +491,11 @@ impl IntelligenceRuntime {
             .await?
             .ok_or_else(|| Error::Other("自主任务不存在".into()))?;
 
-        check_task_workspace(&cur.spec).await?;
+        let has_existing_ws = self
+            .load_or_reconstruct_workspace(&ctx, task_id)
+            .await?
+            .is_some_and(|ws| ws.root_path.exists());
+        check_task_workspace(&cur.spec, !has_existing_ws).await?;
         let updated = if cur.status == TaskStatus::Queued {
             cur
         } else {
@@ -2446,13 +2450,13 @@ impl IntelligenceRuntime {
             && existing.root_path.exists()
         {
             if existing.checkout_mode == CheckoutMode::InPlaceLocal {
-                check_task_workspace(&task.spec).await?;
+                check_task_workspace(&task.spec, false).await?;
             }
             existing.working_dir()?;
             return Ok(existing);
         }
 
-        let recipe_root = check_task_workspace(&task.spec).await?;
+        let recipe_root = check_task_workspace(&task.spec, true).await?;
         let repo_path = task
             .spec
             .execution
@@ -2468,10 +2472,11 @@ impl IntelligenceRuntime {
 
         let mgr = WorktreeManager::new(ctx.paths.clone());
         let mut ws = mgr
-            .prepare_workspace(
+            .prepare_workspace_with_base(
                 &task.id,
                 task.spec.effective_checkout_mode(),
                 repo_path.as_deref(),
+                task.spec.execution.base_commit.as_deref(),
                 &approved_hashes,
             )
             .await?;
@@ -2513,11 +2518,13 @@ impl IntelligenceRuntime {
             if let Some(ref rp) = recipe_root {
                 let refreshed_hashes = load_approved_hook_hashes(ctx, rp).await?;
                 if refreshed_hashes.contains(&pending_hook.config_sha256) {
+                    let pinned_base = ws.base_commit.clone();
                     ws = mgr
-                        .prepare_workspace(
+                        .prepare_workspace_with_base(
                             &task.id,
                             task.spec.effective_checkout_mode(),
                             repo_path.as_deref(),
+                            pinned_base.as_deref(),
                             &refreshed_hashes,
                         )
                         .await?;
@@ -3132,7 +3139,7 @@ fn build_provider_handoff_summary(agg: &TaskAggregate) -> String {
     format!("跨 Provider 热切换交接（任务：{title}，已完成 {turns} 轮，最近检查点：{latest_cp}）")
 }
 
-async fn check_task_workspace(spec: &TaskSpec) -> Result<Option<PathBuf>> {
+async fn check_task_workspace(spec: &TaskSpec, check_base_commit: bool) -> Result<Option<PathBuf>> {
     let mode = spec.effective_checkout_mode();
     if matches!(
         spec.workflow_id.as_str(),
@@ -3157,7 +3164,10 @@ async fn check_task_workspace(spec: &TaskSpec) -> Result<Option<PathBuf>> {
             "原目录直改仅支持 Git 仓库根目录，子目录请使用独立 Worktree".into(),
         ));
     }
-    if spec.execution.base_commit.is_some() && spec.execution.base_commit != repo.head {
+    if check_base_commit
+        && spec.execution.base_commit.is_some()
+        && spec.execution.base_commit != repo.head
+    {
         return Err(Error::Conflict("仓库提交已变化，请重新选择工作区".into()));
     }
     Ok(Some(repo.root))

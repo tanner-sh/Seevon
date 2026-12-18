@@ -122,10 +122,32 @@ impl WorktreeManager {
         repo_path: Option<&Path>,
         approved_recipe_hashes: &HashSet<String>,
     ) -> Result<PreparedWorkspace> {
+        self.prepare_workspace_with_base(
+            task_id,
+            requested_mode,
+            repo_path,
+            None,
+            approved_recipe_hashes,
+        )
+        .await
+    }
+
+    /// 准备任务主工作区，并在新建工作区前校验期望的源仓库 `base_commit`，避免漂移时残留孤儿 Worktree。
+    pub async fn prepare_workspace_with_base(
+        &self,
+        task_id: &str,
+        requested_mode: CheckoutMode,
+        repo_path: Option<&Path>,
+        expected_base_commit: Option<&str>,
+        approved_recipe_hashes: &HashSet<String>,
+    ) -> Result<PreparedWorkspace> {
         let effective_mode = match repo_path {
             Some(p) if !p.as_os_str().is_empty() => requested_mode,
             _ => CheckoutMode::ScratchWorkspace,
         };
+        let expected_base = expected_base_commit
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         match effective_mode {
             CheckoutMode::ScratchWorkspace => self.prepare_scratch(task_id).await,
@@ -135,6 +157,13 @@ impl WorktreeManager {
                 let (source, sub) = crate::workspace_preview::resolve_repository(repo).await?;
                 if !sub.as_os_str().is_empty() {
                     return Err(Error::Other("原目录直改仅支持 Git 仓库根目录".into()));
+                }
+                if let Some(expected) = expected_base
+                    && source.head.as_deref() != Some(expected)
+                {
+                    return Err(Error::Conflict(
+                        "创建工作区期间仓库提交已变化，请重新检查".into(),
+                    ));
                 }
                 self.prepare_in_place(task_id, &source.root).await
             }
@@ -149,6 +178,7 @@ impl WorktreeManager {
                         None,
                         &source.root,
                         source.head.as_deref(),
+                        expected_base,
                         approved_recipe_hashes,
                     )
                     .await?;
@@ -173,6 +203,7 @@ impl WorktreeManager {
             Some(node_id),
             repo_path,
             Some(base_commit),
+            None,
             approved_recipe_hashes,
         )
         .await
@@ -240,6 +271,7 @@ impl WorktreeManager {
         node_id: Option<&str>,
         repo_path: &Path,
         explicit_base_commit: Option<&str>,
+        expected_new_base_commit: Option<&str>,
         approved_recipe_hashes: &HashSet<String>,
     ) -> Result<PreparedWorkspace> {
         let canon_repo = std::fs::canonicalize(repo_path).map_err(|e| {
@@ -248,17 +280,6 @@ impl WorktreeManager {
                 repo_path.display()
             ))
         })?;
-        let base_commit = match explicit_base_commit.filter(|s| !s.trim().is_empty()) {
-            Some(c) => c.trim().to_string(),
-            None => git_stdout(&canon_repo, &["rev-parse", "HEAD"])
-                .await
-                .map_err(|e| {
-                    Error::Other(format!(
-                        "目录 {} 不是具有初始提交的 Git 仓库：{e}",
-                        canon_repo.display()
-                    ))
-                })?,
-        };
         let git_common_dir = resolve_git_common_dir(&canon_repo).await?;
 
         let short_task = short_slug(task_id, 12);
@@ -283,15 +304,36 @@ impl WorktreeManager {
             tokio::fs::create_dir_all(parent).await?;
         }
 
-        // 若该任务的隔离 Worktree 尚不存在（非崩溃恢复重连），创建全新隔离检出
-        if !worktree_dir.join(".git").exists() {
+        // 若该任务的隔离 Worktree 尚不存在（非崩溃恢复/钩子审批重入），先核对期望基线再创建全新隔离检出
+        let created_base = if !worktree_dir.join(".git").exists() {
+            let base_commit = match explicit_base_commit.filter(|s| !s.trim().is_empty()) {
+                Some(c) => c.trim().to_string(),
+                None => git_stdout(&canon_repo, &["rev-parse", "HEAD"])
+                    .await
+                    .map_err(|e| {
+                        Error::Other(format!(
+                            "目录 {} 不是具有初始提交的 Git 仓库：{e}",
+                            canon_repo.display()
+                        ))
+                    })?,
+            };
+            if let Some(expected) = expected_new_base_commit
+                && base_commit != expected
+            {
+                return Err(Error::Conflict(
+                    "创建工作区期间仓库提交已变化，请重新检查".into(),
+                ));
+            }
             let wt_str = worktree_dir.to_string_lossy().to_string();
             run_git(
                 &canon_repo,
                 &["worktree", "add", "-b", &branch_name, &wt_str, &base_commit],
             )
             .await?;
-        }
+            Some(base_commit)
+        } else {
+            None
+        };
 
         if worktree_dir.is_symlink()
             || worktree_dir.parent().is_some_and(Path::is_symlink)
@@ -303,6 +345,14 @@ impl WorktreeManager {
                 "隔离工作区归属或分支发生变化，已停止写入".into(),
             ));
         }
+        // 复用已存在的 Worktree（如钩子审批重入）时保留 Worktree 自身基线，不被源仓库新提交覆盖
+        let base_commit = match created_base {
+            Some(c) => c,
+            None => match expected_new_base_commit {
+                Some(c) => c.to_string(),
+                None => git_stdout(&worktree_dir, &["rev-parse", "HEAD"]).await?,
+            },
+        };
         ensure_seevon_git_exclude(&worktree_dir, Some(&git_common_dir)).await;
         tokio::fs::create_dir_all(worktree_dir.join(".seevon").join("context")).await?;
 

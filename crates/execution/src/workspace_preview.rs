@@ -191,6 +191,14 @@ pub async fn preview_workspace(path: &Path) -> Result<WorkspacePreview> {
     let mut candidates = Vec::new();
     let enclosing = enclosing_root(&path)?;
     if let Some(root) = enclosing {
+        if path
+            .strip_prefix(root)
+            .expect("ancestor")
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+        {
+            return Err(Error::Other("不能在 Git 元数据目录运行任务".into()));
+        }
         repositories.push(inspect_git(root.to_owned(), true).await?);
     } else {
         let mut entries = tokio::fs::read_dir(&path).await?;
@@ -213,8 +221,13 @@ pub async fn preview_workspace(path: &Path) -> Result<WorkspacePreview> {
                 continue;
             }
             let child = entry.path();
-            if !entry.file_type().await?.is_dir() {
-                continue;
+            match entry.file_type().await {
+                Ok(ft) if ft.is_dir() => (),
+                Ok(_) => continue,
+                Err(e) => {
+                    warnings.push(format!("无法检查 {name}：{e}"));
+                    continue;
+                }
             }
             match tokio::fs::symlink_metadata(child.join(".git")).await {
                 Ok(m) if m.is_dir() || m.is_file() => (),
