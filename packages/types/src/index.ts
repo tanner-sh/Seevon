@@ -442,6 +442,8 @@ export interface RepositoryPreview {
 
 export interface WorkspacePreview {
   path: string;
+  /** Recognized relative names only. Contents require explicit file selection. */
+  projectGuides?: string[];
   repositories: RepositoryPreview[];
   warnings: string[];
   container: boolean;

@@ -1,6 +1,6 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { DelegateSeed } from "../../components/DelegateTaskGate";
-import { memberFromPreview, repoName } from "./workspacePreview";
+import { addReferenceDrafts, memberFromPreview, repoName, sharedReferences, suggestedGuides, type ReferenceDraft } from "./workspacePreview";
 import { repoStatus } from "./WorkspaceHint";
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, FolderGit2, Layers, Plus, RotateCcw, Trash2 } from "lucide-react";
@@ -176,7 +176,11 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
   const [submit, setSubmit] = useState(false);
   const [found, setFound] = useState(preview);
   const [repos, setRepos] = useState<GroupRepoInput[]>([]);
-  const [files, setFiles] = useState<Record<string, string>>({});
+  const [files, setFiles] = useState<ReferenceDraft[]>([]);
+  const [referenceError, setReferenceError] = useState<string | null>(null);
+  const guides = suggestedGuides(found, groupTitle + " " + objective);
+  const references = sharedReferences(files);
+  const sharedCount = Object.keys(references).length;
   const [reading, setReading] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -207,25 +211,12 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
   };
 
   const addReferences = async (selection: File[]) => {
-    setError(null);
+    setReferenceError(null);
     setReading(true);
     try {
-      const next = new Map(Object.entries(files));
-      let bytes = [...next.values()].reduce((n, body) => n + new TextEncoder().encode(body).length, 0);
-      for (const file of selection) {
-        bytes += file.size;
-        if (next.size >= 8 || bytes > 32768) throw new Error("共享参考最多 8 份，合计不超过 32 KiB。");
-        if (next.has(file.name)) throw new Error("参考文件重名，请移除旧版本后再添加。");
-        if (!/^[^.].*\.(md|txt|java|ts|tsx|js|jsx|sql|rs|py|go|vue|csv)$/i.test(file.name)) {
-          throw new Error("请选择说明文档或源码文本，不能导入隐藏配置文件。");
-        }
-        const body = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
-        if (body.includes("\0")) throw new Error("共享参考仅支持 UTF-8 文本。");
-        next.set(file.name, body);
-      }
-      setFiles(Object.fromEntries(next));
+      setFiles(await addReferenceDrafts(files, selection));
     } catch (e) {
-      setError(errorMessage(e));
+      setReferenceError(errorMessage(e));
     } finally {
       setReading(false);
     }
@@ -247,7 +238,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
       const res = await api.taskGroupCreate({
         groupTitle: groupTitle.trim(),
         contextRefs: seed?.contextRefs,
-        referenceFiles: files,
+        referenceFiles: references,
         interactionMode: seed?.interactionMode,
         permissionMode: seed?.permissionMode,
         objective: objective.trim(),
@@ -267,7 +258,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
   };
 
   return (
-    <Modal title="新建多仓库任务组" onClose={onClose} busy={busy || scanning} wide>
+    <Modal title="新建多仓库任务组" onClose={onClose} busy={busy || scanning || reading} dirty={files.length > 0} wide>
       <div className="flow-panel">
         {error && <p className="flow-error">{error}</p>}
         <label className="wf-field">
@@ -392,7 +383,13 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
         ))}
 
         <div className="flow-card">
-          <label>共享只读参考（可选）
+          <strong>共享只读参考（可选）</strong>
+          {found && guides.length > 0 && <div className="guide-hint">
+            <span>建议参考 · {guides.join("、")}</span>
+            <small>仅检查了 {found.path} 下的文件名。请自行选择要预览的文件。</small>
+          </div>}
+          <label className="flow-row reference-picker">
+            <span>从本机添加</span>
             <input type="file" multiple disabled={busy || reading}
               accept=".md,.txt,.java,.ts,.tsx,.js,.jsx,.sql,.rs,.py,.go,.vue,.csv"
               onChange={e => {
@@ -401,14 +398,29 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
                 void addReferences(chosen);
               }} />
           </label>
-          <small>可选父目录的 AGENTS.md 或其他仓库的接口源码。文本副本将保存在每个任务中并发送给所选 Agent，请先核对内容。共限 8 份、32 KiB。</small>
-          {Object.entries(files).map(([name, body]) => <div key={name}>
+          {reading && <small role="status">正在读取所选文件…</small>}
+          {referenceError && <p className="flow-error" role="alert">{referenceError} 本次选择未添加。</p>}
+          <small>最多预览 8 份 UTF-8 文本，共 32 KiB。只有勾选的副本会保存到组内每个任务，并在执行时发送给对应 Agent。请勿包含凭据。</small>
+          {files.map(({name, body, share}) => <div className="flow-spec" key={name}>
+            <div className="flow-row">
+              <label>
+                <input type="checkbox" checked={share} disabled={busy || reading}
+                  onChange={e => {
+                    const checked = e.target.checked;
+                    setFiles(prev => prev.map(d => d.name === name ? {...d, share: checked} : d));
+                  }} />
+                {" "}共享 {name}
+              </label>
+              <button type="button" className="btn subtle small-btn" disabled={busy || reading}
+                aria-label={`移除 ${name}`} onClick={() => setFiles(prev => prev.filter(d => d.name !== name))}>
+                移除
+              </button>
+            </div>
             <details><summary>预览 {name}</summary><pre>{body}</pre></details>
-            <button type="button" className="btn subtle small-btn" disabled={busy || reading}
-              onClick={() => setFiles(Object.fromEntries(Object.entries(files).filter(([key]) => key !== name)))}>
-              移除 {name}
-            </button>
           </div>)}
+          {files.length > 0 && <small role="status">
+            {sharedCount ? `将向组内全部 ${repos.length} 个仓库共享 ${sharedCount} 份参考。` : "未勾选文件，创建时不会附加参考。"}
+          </small>}
         </div>
 
         <label className="flow-row">

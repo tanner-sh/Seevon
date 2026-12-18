@@ -1975,6 +1975,55 @@ async fn explicit_scratch_never_inherits_default_and_plain_folders_are_not_writa
 }
 
 #[tokio::test]
+async fn workspace_guides_only_expose_known_names_in_the_selected_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("app"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(project.join("docs/agents")).unwrap();
+    for name in ["AGENTS.md", "docs/agents/ui.md", "docs/agents/private.md"] {
+        std::fs::write(project.join(name), "unselected_reference_body").unwrap();
+    }
+    std::fs::write(tmp.path().join("PRODUCT.md"), "parent").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path().join("PRODUCT.md"), project.join("PRODUCT.md")).unwrap();
+    let method = "task_workspace_preview";
+    for caller in [CallerInfo::desktop(), CallerInfo::cli(true)] {
+        let preview = dispatch(&ctx, &caller, method, json!({"path":project}))
+            .await
+            .unwrap();
+        assert_eq!(
+            preview["projectGuides"],
+            json!(["AGENTS.md", "docs/agents/ui.md"])
+        );
+        assert!(!preview.to_string().contains("unselected_reference_body"));
+    }
+    let other = tmp.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(project.join("docs"), other.join("docs")).unwrap();
+    let preview = dispatch(&ctx, &CallerInfo::desktop(), method, json!({"path":other}))
+        .await
+        .unwrap();
+    assert!(preview.get("projectGuides").is_none());
+    let denied = dispatch(
+        &ctx,
+        &CallerInfo::mcp("fixture", None),
+        method,
+        json!({"path":project}),
+    )
+    .await;
+    assert!(matches!(denied, Err(seevon_core::Error::PolicyDenied(_))));
+}
+
+#[tokio::test]
 async fn multi_repo_task_group_tracks_repos_and_retries_only_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_home(tmp.path().join("seevon-grp"));
@@ -2081,6 +2130,19 @@ while True:
     .unwrap();
     let pid = prof["id"].as_str().unwrap().to_string();
 
+    // Discovery must not attach the other guide or replace the supplied snapshot.
+    std::fs::write(tmp.path().join("AGENTS.md"), "changed_after_preview").unwrap();
+    std::fs::write(tmp.path().join("PRODUCT.md"), "not_selected").unwrap();
+    let preview = dispatch(
+        &ctx,
+        &desktop,
+        "task_workspace_preview",
+        json!({"path":tmp.path()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview["projectGuides"], json!(["AGENTS.md", "PRODUCT.md"]));
+
     let created = dispatch(
         &ctx,
         &desktop,
@@ -2107,10 +2169,16 @@ while True:
     let id_b = tasks[1]["id"].as_str().unwrap().to_string();
     for id in [&id_a, &id_b] {
         let task = ctx.workspace.get_task(id).unwrap().unwrap();
+        assert_eq!(
+            ctx.workspace.task_reference_files(id).unwrap(),
+            vec![("AGENTS.md".to_string(), "read_only_protocol_v2".to_string())]
+        );
         let built = super::build_context_snapshot(&ctx, &task, tmp.path(), None)
             .await
             .unwrap();
         assert!(built.prompt_bundle.contains("read_only_protocol_v2"));
+        assert!(!built.prompt_bundle.contains("not_selected"));
+        assert!(!built.prompt_bundle.contains("changed_after_preview"));
         assert!(built.snapshot.items[0].untrusted_external);
         assert!(
             !serde_json::to_string(&task)

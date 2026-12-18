@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { availableDeliverables, memberFromPreview, repoName, workspaceIssue } from "../src/pages/intelligence/workspacePreview.ts";
+import { addReferenceDrafts, availableDeliverables, memberFromPreview, repoName, sharedReferences, suggestedGuides, workspaceIssue } from "../src/pages/intelligence/workspacePreview.ts";
 
 const repo = { root: "/work/sim_fe", head: "01234", branch: "dev", defaultBranch: "release", dirty: true };
 
@@ -29,4 +29,41 @@ test("沙箱交付不生成 Git 补丁或合并请求", () => {
   assert.deepEqual(availableDeliverables(kinds, true), ["summary"]);
   assert.deepEqual(availableDeliverables([...kinds, "document"], true), ["document"]);
   assert.deepEqual(availableDeliverables(kinds, false), kinds);
+});
+
+test("只推荐实际发现且相关的规范，缺少新字段的旧服务仍可用", () => {
+  const preview = {projectGuides:["AGENTS.md","PRODUCT.md","docs/agents/ui.md","docs/agents/verification.md","other.md"]};
+  assert.deepEqual(suggestedGuides(undefined, "页面测试"), []);
+  assert.deepEqual(suggestedGuides({}, "界面"), []);
+  assert.deepEqual(suggestedGuides(preview, "重命名"), preview.projectGuides.slice(0, 2));
+  assert.deepEqual(suggestedGuides(preview, "修改 UI 并补测试"), preview.projectGuides.slice(0, 4));
+  assert.deepEqual(suggestedGuides({projectGuides:["docs/agents/ui.md"]}, "build"), []);
+});
+
+test("预览不发送正文，勾选、取消、移除再添加均以当前选择为准", async () => {
+  const file = new File(["示例规范"], "AGENTS.md");
+  const drafts = await addReferenceDrafts([], [file, new File(["未选文本"], "PRODUCT.md")]);
+  assert.deepEqual(sharedReferences(drafts), {});
+  drafts[0].share = true;
+  assert.deepEqual(sharedReferences(drafts), {"AGENTS.md":"示例规范"});
+  drafts[0].share = false;
+  assert.deepEqual(sharedReferences(drafts), {});
+  const replaced = await addReferenceDrafts(drafts.slice(1), [file]);
+  assert.deepEqual(sharedReferences(replaced), {});
+});
+
+test("共享参考限制 UTF-8 字节数、文件数和文件名，整批失败不改变原选择", async () => {
+  const first = [{name:"api.ts", body:"甲", share:true}];
+  const ok = await addReferenceDrafts(first, [new File(["a".repeat(32765)], "a.md")]);
+  await assert.rejects(addReferenceDrafts(ok, [new File(["a"],"b.md")]), /32 KiB/);
+  await assert.rejects(addReferenceDrafts(first, Array.from({length:8}, (_,i) => new File(["a"], i+".txt"))), /8 份/);
+  await assert.rejects(addReferenceDrafts(first, [new File(["draft"],"a.md"), new File(["x"],"api.ts")]), /重名/);
+  for (const input of [new Uint8Array([255]), "x\0y"]) {
+    await assert.rejects(addReferenceDrafts(first, [new File([input],"a.md")]), /UTF-8/);
+  }
+  await assert.rejects(addReferenceDrafts(first, [new File(["x"],".private.md")]), /隐藏/);
+  for (const name of ["文".repeat(53) + ".md", "path\\file.md", "file\t.md"]) {
+    await assert.rejects(addReferenceDrafts(first, [new File(["x"], name)]), /文件名/);
+  }
+  assert.deepEqual(sharedReferences(first), {"api.ts":"甲"});
 });

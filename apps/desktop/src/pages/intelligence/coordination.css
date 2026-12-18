@@ -239,3 +239,14 @@
 .workspace-hint strong { color: var(--text); }
 .workspace-hint .btn { max-width: 100%; white-space: normal; height: auto; text-align: left; }
 .workspace-hint > span:empty { display:none; }
+
+.guide-hint {
+  display: grid;
+  gap: 4px;
+  padding: var(--box-pad);
+  border-radius: var(--radius-sm);
+  background: var(--box);
+  overflow-wrap: anywhere;
+}
+.flow-card .reference-picker { display: flex; }
+.reference-picker input { max-width: 100%; }

@@ -23,6 +23,39 @@ pub struct WorkspacePreview {
     pub container: bool,
     pub repositories: Vec<RepositoryPreview>,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_guides: Vec<&'static str>,
+}
+
+/// Only advertise known names under this directory. Never open the files,
+/// follow document links, or search parent directories and sibling projects.
+async fn project_guides(root: &Path) -> Vec<&'static str> {
+    let mut guides = Vec::new();
+    for name in ["AGENTS.md", "PRODUCT.md"] {
+        if tokio::fs::symlink_metadata(root.join(name))
+            .await
+            .is_ok_and(|m| m.is_file())
+        {
+            guides.push(name);
+        }
+    }
+    for dir in ["docs", "docs/agents"] {
+        if !tokio::fs::symlink_metadata(root.join(dir))
+            .await
+            .is_ok_and(|m| m.is_dir())
+        {
+            return guides;
+        }
+    }
+    for name in ["docs/agents/ui.md", "docs/agents/verification.md"] {
+        if tokio::fs::symlink_metadata(root.join(name))
+            .await
+            .is_ok_and(|m| m.is_file())
+        {
+            guides.push(name);
+        }
+    }
+    guides
 }
 
 fn directory(path: &Path) -> Result<PathBuf> {
@@ -207,6 +240,7 @@ pub async fn preview_workspace(path: &Path) -> Result<WorkspacePreview> {
     }
     let container = enclosing.is_none() && !repositories.is_empty();
     Ok(WorkspacePreview {
+        project_guides: project_guides(&path).await,
         path,
         repositories,
         warnings,

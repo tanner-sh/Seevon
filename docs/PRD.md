@@ -7,8 +7,8 @@
 | --- | --- |
 | 产品名称 | Seevon（思沃，暂定） |
 | 文档版本 | V3.1 Draft 1 |
-| 文档状态 | 产品与架构评审定稿 |
-| 更新日期 | 2026-12-05 |
+| 文档状态 | 目标规格，含当前 Beta 实现说明 |
+| 更新日期 | 2026-12-18 |
 | 前序文档 | Seevon V3.0 PRD |
 | 技术基线 | NextWorkZone-Tauri（Rust + Tauri 2 + React） |
 | 产品参考 | NextWorkZone（Swift / SwiftUI）最新有效产品设计 |
@@ -18,7 +18,9 @@
 
 ## 00. 文档说明与本版决策
 
-本文件在 V3.0（已替代 V2.0 关于独立 Go/Python 运行时、旧功能机械合并及自研通用 Agent Loop 的建议）基础上演进为 V3.1。吸收业界并行编码智能体工作台（T3 Code、Orca 等）的工程验证经验与反模式教训，确立单内核渐进式双轨编排、有状态全双工会话协议、SQLite 事件溯源状态引擎以及前置至个人版 P0 的本地守护进程与极速隔离检查点底座。本文件定义统一目标规格，与 `docs/adr/0001` 至 `0003` 已落地基线协同演进。
+本文件在 V3.0（已替代 V2.0 关于独立 Go/Python 运行时、旧功能机械合并及自研通用 Agent Loop 的建议）基础上演进为 V3.1。吸收业界并行编码智能体工作台（T3 Code、Orca 等）的工程验证经验与反模式教训，确立单内核渐进式双轨编排、有状态全双工会话协议、SQLite 事件溯源状态引擎以及前置至个人版 P0 的本地守护进程与极速隔离检查点底座。本文件定义统一目标规格，与 [ADR-0001 至 0004](README.md) 协同演进。
+
+> **当前范围**。以 `9a6be7d` 为本次对照基线。智能工作仅在 Beta 提供。§8 记录本机 Agent 探测的调整，企业治理、分布式 Runner 和 HTTP 接口仍属目标设计。里程碑列出验收要求，实际覆盖见[审查记录](README.md)和[待办](../TODO.md)。
 
 | 编号 | 决策 | 状态 |
 | --- | --- | --- |
@@ -30,7 +32,7 @@
 | D-06 | Rust + TypeScript 统一核心技术栈；Go/Python 仅作为可选扩展 | 已采纳基线 |
 | D-07 | One Core, Multiple Runtimes：统一领域逻辑与协议，区别基础设施实现 | 本版设计基线 |
 | D-08 | 个人版不依赖企业服务端，由本地守护进程保障后台连续执行；企业版 Web-first、支持私有化部署 | 本版设计基线 |
-| D-09 | P1 允许通过 Antigravity 官方 ACP 接入用户已授权的原版 Antigravity CLI。各 Provider 仍按接口、认证、使用场景和适用条款评估 | 接入方向已确认，待实现 |
+| D-09 | 通过官方 `agy acp` 调用用户安装的 Antigravity CLI，登录由工具处理 | 已接入适配器，真实任务待验收 |
 | D-10 | 以独立验证证据而非 Agent 自报成功作为交付依据；默认不自动合并主分支或生产部署 | 本版设计基线 |
 | D-11 | 本地采用 SQLite 事件溯源持久化工作流先行（见 D-13）；企业分布式编排底座是否采用 Temporal Rust SDK，由 M5 前置 PoC 决定 | 待验证 |
 | D-12 | 单内核渐进式双轨编排：默认采用零前置审批阻塞的 `FastThread` 交互快轨（覆盖约 80% 日常任务），复杂任务与团队流程按需升级为 `GovernedWorkflow` 多节点治理轨；双轨共享同一内核并严格受 D-10 独立验证门禁约束 | 已确认 |
@@ -48,7 +50,7 @@
 - 05 统一任务入口与交互
 - 06 任务生命周期与工作流
 - 07 Agent Gateway 与 BYOA
-- 08 Provider 认证与合规
+- 08 本机 Agent 探测与认证边界
 - 09 多 Agent 协作与调度
 - 10 知识、文档、连接器与同步
 - 11 Runner、执行环境与安全隔离
@@ -76,7 +78,7 @@ Seevon 是面向个人与企业的智能工作空间及自主交付平台。它�
 - **Intelligence**：既支持即输即跑的多轮交互线程，也支持将复杂目标转化为可追踪、可审批的结构化计划。
 - **Orchestration**：以有状态全双工协议统一连接不同 Agent，支持运行中实时引导（Steer）、排队追问（Queue）、每轮检查点回退、依赖并行与人工接管。
 - **Delivery**：以非 Agent 独立验收证据为门禁，一键交付代码补丁、GitLab MR、知识文档与测试报告，并反向沉淀上下文。
-- **Governance**：权限门禁（L0–L3）、Provider 合规、OS 沙箱隔离与审计贯穿全生命周期。
+- **Governance**：权限门禁（L0–L3）、工具权限、OS 沙箱隔离与审计贯穿全生命周期。
 
 ### 1.3 首发场景与边界
 
@@ -179,8 +181,8 @@ Seevon
 | 知识库 | 分类、检索、引用、文档编辑与 Wiki 发布 | 展示来源、权限、更新时间与反向链接；支持作为上下文输入及任务文档沉淀目标 |
 | 自主任务列表与快速发起 | 顶部内联 **Fast Thread Composer**；按状态、轨道、项目、Provider 检索筛选 | 支持一句话带 `@` 上下文芯片与模式胶囊秒级启动任务；列表支持暂停/继续、取消、重试与打开工作台 |
 | 自主任务详情（三栏执行工作台） | **顶部一键交付栏** + **中部流式时间线与实时 Steer/Queue 输入栏** + **右侧四标签检视器** | 中部内联渲染非模态方案卡、问答卡与批量权限卡，支持运行中 `Steer`、`Queue`、`Interrupt` 与轮次检查点回退；右侧提供三态 Diff（含行级批注修正）、D-10 独立验收证据、Worktree/原生终端接管与关联图谱 |
-| 工作流 | 模板浏览、参数说明、版本、试运行 | P0 内置固定模板（含无 Planner 审查模板、研究文档模板与多角色交付模板）；P1 可视化编辑与发布回滚 |
-| Agents | 本机自动发现、启停、能力矩阵、官方认证探测、连接健康检查、Profile 管理 | 真实探测认证类型与二进制版本；未知认证、禁用个人订阅或策略过期明确提示原因并阻断自动调度 |
+| 工作流 | 模板浏览、参数说明、版本、试运行 | P0 内置固定模板（含无 Planner 审查模板、研究文档模板与多角色交付模板）；Beta 已有可视化编辑，发布回滚待实现 |
+| Agents | 本机 CLI 发现、协议能力、Profile 管理和探测 | 展示安装路径、可取得的版本、协议和启用状态。未找到程序或配置已停用时给出原因。探测通过不代表已登录或有剩余额度 |
 | 交付物 | 本地补丁、GitLab MR、知识文档、测试报告、执行摘要 | 按类型与验收状态筛选，支持应用内 Diff/Markdown 预览、补丁应用、跳转来源及回执核验 |
 | 企业管理 | 项目、Runner、审批策略、合规白名单、审计、配额 | 仅授权管理员可访问 |
 
@@ -217,6 +219,8 @@ Today 页面“需要关注”严格限定从四类需人工介入的任务状�
      - `in_place_local`（用户显式选定的原位工作区）：直接在目标仓库当前检出目录运行，必须获取仓库独占租约并受未提交文件保护约束。
      - `scratch_workspace`（无代码仓库任务默认项）：面向知识研究、周报汇总、故障排查或纯文档任务（`workspace_path = None`），自动分配 `<data_dir>/sandboxes/<task_id>/` 隔离沙箱目录，不强制绑定 Git 仓库。
 3. **可选高级配置（默认折叠）**：`@` 上下文引用（笔记、知识库、Jira、Confluence、GitLab MR）、本地附件、目标仓库与目标分支（交付 `merge_request` 时必填）、期望交付物、自定义验收标准、角色到 `AgentProfile` 映射、最大并行节点数、超时与最大修复轮次、允许读写路径及网络白名单。企业强制安全策略不可由任务级配置降低。
+
+**Beta 多仓库任务组的项目规范**。用户选择项目目录后，Seevon 只检查约定的规范文件名，结合任务组标题和总目标在本机推荐。用户手动选取文本后可预览、移除或逐份勾选。保存草稿时，仅将勾选的文本副本附到每个成员任务。执行时按不可信外部内容处理，不授予目录访问权，也不改变审批和验收要求。单任务入口未加入这项推荐。文件范围与限制见[工作区使用说明](task-workspace-plan.md#本轮使用说明)。
 
 ### 5.3 典型用户旅程
 
@@ -258,7 +262,7 @@ flowchart TD
 | RUNNING | 有状态 Agent 会话多轮执行或 DAG 子节点拓扑调度；支持实时 `Steer`、`Queue`、`Interrupt` 与检查点回退 |
 | VERIFYING | 候选产物集成、D-10 非 Agent 独立验收检查及可选独立审查；属于“需要关注”待确认验收态 |
 | DELIVERING | 执行受控交付副作用（补丁应用、分支推送、幂等创建 MR、文档/待办/Jira 回写）并核对外部回执 |
-| PAUSED | 用户主动暂停或无可用合规 Agent 时挂起；明确区分支持原会话恢复与需新开轮次的 Provider |
+| PAUSED | 用户主动暂停或执行挂起；明确区分支持原会话恢复与需新开轮次的 Provider |
 | CANCELLING | 正在终止进程组/作业对象、撤销运行租约、回收临时凭据并按留存策略清理工作区 |
 | DELIVERED | 终态：全部必选独立验收项通过（关联当前候选哈希）且指定交付物回执已确认 |
 | FAILED / CANCELLED | 终态：保留完整事件流、诊断日志与标记为“未验收”的检查点/补丁；显式重试创建新 `Attempt` |
@@ -290,7 +294,7 @@ flowchart TD
 
 ### 7.1 设计边界与反脆弱铁律
 
-Seevon 自研任务与双轨编排引擎、角色分配、上下文封装、协议适配器、权限与合规策略、事件归一化、每轮检查点、独立验收及交付；外部 Agent 提供模型推理、Agent Loop、文件编辑、工具选择与智能执行。`Context`、`Planner`、`Developer`、`QA`、`Reviewer` 等为逻辑角色，不等于不同的独立 Agent 产品；用户只安装一种合规 Agent，也能通过独立受控会话承担多个角色。
+Seevon 自研任务与双轨编排引擎、角色分配、上下文封装、协议适配器、执行权限控制、事件归一化、每轮检查点、独立验收及交付；外部 Agent 提供模型推理、Agent Loop、文件编辑、工具选择与智能执行。`Context`、`Planner`、`Developer`、`QA`、`Reviewer` 等为逻辑角色，不等于不同的独立 Agent 产品；用户只安装一种可用的 Agent，也能通过独立受控会话承担多个角色。
 
 **反脆弱接入铁律（吸取终端包装器反模式教训）**：
 1. **严禁篡改用户全局配置**：Seevon 绝不修改或注入用户主目录下的 `~/.claude/settings.json`、`~/.codex/hooks.json`、`~/.codex/config.toml` 等全局 Agent 配置文件，不安装全局回环 HTTP Hook 脚本，避免污染用户日常终端环境、触发额外工作区信任弹窗或破坏第三方工具。
@@ -314,7 +318,7 @@ Antigravity 适配在协商 ACP 版本和能力后，通过全双工 JSON-RPC �
 
 ### 7.3 本地发现、凭据隔离与跨 Provider 接力
 
-发现流程：检测 GUI 进程修正后的登录 Shell PATH、常见可信安装路径及用户显式指定路径；解析可执行文件身份、精确版本号和协议能力；按官方无副作用机制探测实际认证类型（`AuthKind`，绝不读取第三方私有 OAuth Token 文件）；计算并展示实时合规决策（`PolicyDecision`）；用户启用后可触发受控健康检查（`probe`）。不得静默安装或升级外部 CLI。macOS GUI 与终端 PATH 差异、Windows 进程树与作业对象、Linux 权限机制均纳入跨平台测试。
+[本机发现](../crates/agent-gateway/src/discovery.rs)在进程 PATH 和常用安装目录查找程序。Profile 可指定路径或命令名。尝试读取版本，无法取得时保留未知状态。Codex 另检查 `app-server --help`，其他能力按适配器声明。禁止静默安装或升级 CLI。探测结果的含义见 §8。
 
 BYOK API 密钥使用独立的系统钥匙串命名空间（`credentials:agent:<profile_id>`）安全存取，与 Jira、Confluence、GitLab 连接器凭据严格物理隔离，且绝不落盘至可同步配置文件。
 
@@ -322,13 +326,13 @@ BYOK API 密钥使用独立的系统钥匙串命名空间（`credentials:agent:<
 | --- | --- |
 | Provider | 实际工具类型，如 `CodexCli`、`ClaudeCode`、`Antigravity`、`AcpGeneric` |
 | ProviderInstallation | 本机或 Runner 上的可执行程序路径、版本与支持能力矩阵 |
-| Profile | 选定 Provider、模型参数、默认交互/权限模式、预算上限、合规及凭据引用 |
+| Profile | Provider、模型、程序路径、默认交互与权限模式、自定义参数、启用状态及密钥配置标记 |
 | Role | Context、Planner、Developer、QA、Reviewer、Integrator、Validator、Delivery 逻辑职责 |
 | Session | 绑定工作区的多轮有状态外部会话句柄（支持跨轮次保持上下文或按检查点恢复） |
 | Run / Turn | 会话内的一次具体轮次或节点执行尝试，关联任务、检查点序号与 Profile |
 | Adapter | 将各供应商有状态协议归一为统一多轮会话契约与标准领域事件 |
 
-**同一工作区跨 Provider 接力**：由于工作区状态与每轮检查点由 Seevon 独立托管，用户或工作流可在同一线程的不同轮次间无缝切换合规 `Profile`（例如第 1 轮使用擅长架构推理的 Profile 在 `Plan` 模式生成方案，第 2 轮切换高速编码 Profile 执行修改，验收阶段由独立只读 Profile 审查 Diff），切换时仅传递工作区文件状态与结构化轮次摘要，不共享私有会话凭据。没有符合条件的合规 Agent 时进入 `PAUSED` 等待配置，绝不静默替换为其他云服务。
+**同一工作区跨 Provider 接力**：由于工作区状态与每轮检查点由 Seevon 独立托管，用户或工作流可在同一线程的不同轮次间切换可用的 `Profile`（例如第 1 轮使用擅长架构推理的 Profile 在 `Plan` 模式生成方案，第 2 轮切换高速编码 Profile 执行修改，验收阶段由独立只读 Profile 审查 Diff），切换时仅传递工作区文件状态与结构化轮次摘要，不共享私有会话凭据。指定配置缺失、已停用或找不到程序时说明原因，不静默切换到其他云服务。
 
 ### 7.4 有状态多轮适配器契约（Rust 草案）
 
@@ -356,52 +360,23 @@ pub trait AgentSession: Send + Sync {
 
 能力矩阵显式区分：有状态多轮会话、运行中实时引导（`steer_turn`）、单轮中断（`interrupt_turn`）、只读 `Plan` 模式、结构化提问（`respond_input`）、动态权限审批（`respond_permission`）、跨重启会话恢复（`resume_session`）、Token/费用遥测与网络控制。对于仅支持批处理的回退适配器（如 `codex exec`），不支持的方法必须返回明确的 `Unsupported`（此时前端自动将运行中输入降级为 `Queue` 排队至下一轮），绝不虚构实时转向或费用数据。事件流内置密钥脱敏、背压控制与单调序号；进程监督器负责超时与整棵进程树回收。
 
-## 08. Provider 认证与合规
+## 08. 本机 Agent 探测与认证边界
 
-### 8.1 原则
+### 8.1 探测结果如何解读
 
-BYOA 不等于自动拥有第三方商业集成许可；BYOK 也不自动解除服务条款限制。必须严格区分工具安装探测、实际认证类型（`ConsumerOauth` / `OfficialApiKey` / `EnterpriseCredentials` / `Unknown`）、订阅额度、调用方式、部署位置、数据出口及组织策略。第三方个人订阅授权不能直接推导为无人值守后台批处理、大规模并行调度或企业多人共享额度许可。
+| 操作 | 可以判断 | 仍需实际运行确认 |
+| --- | --- | --- |
+| 发现工具 | 安装候选、路径、版本和适配器能力 | 进程能否在所选沙箱中启动 |
+| 探测 Profile | 找到程序且配置已启用时返回 `readyForExecution=true`。版本可为空 | 登录、余额、网络和服务可用性 |
+| 运行任务 | 根据协议事件记录成功、中断、失败或结果未知 | 交付前仍须核对当前候选的独立验收和必要审查 |
 
-Seevon 不提取或转发第三方 OAuth 私有 Token，不逆向私有接口，不篡改客户端全局配置，不通过共享账号或自动轮换规避限额，不默认代理个人订阅额度。每个 Provider 必须维护独立版本化的合规策略记录。
+例如探测到 CLI 后首次调用返回登录错误，应引导用户在对应工具中处理登录，保留已完成的工作。不要根据程序存在或配置了 API Key 推断账号状态。参见[探测契约](../crates/agent-gateway/src/adapter.rs)和[回归用例](../crates/agent-gateway/src/lib.rs)。
 
-| 场景 | 默认产品策略 |
-| --- | --- |
-| 检测已安装工具 | 可检测版本与路径；不代表允许调度执行 |
-| 官方 API / SDK + 合规 API Key | 条件允许：确认适用条款、自动化场景及数据出口授权 |
-| 原生个人账号登录（Consumer OAuth） | 默认待审查或拒绝后台自动编排；仅开放厂商条款明确允许的本机官方接口调用场景 |
-| Antigravity 个人账号通过官方 ACP 调用原版 CLI | 允许在本机调用，由官方 `agy` CLI 使用用户已登录会话按适用套餐执行 |
-| Antigravity 官方接口 + API Key / 企业凭据 | 按所选接口、适用条款及企业授权评估；企业账号遵循管理员接受的条款 |
-| Antigravity 模型代理、直接复用订阅凭据、多人共用个人额度 | 拒绝 |
-| 私有 API、凭据提取、账号轮换、篡改全局配置注入代理 | 拒绝 |
-| 未知认证类型、未知条款或策略记录过期 | 拒绝自动调度，界面明确提示原因并要求重新审核 |
+### 8.2 本机与企业边界
 
-Antigravity 服务条款允许第三方通过官方支持的接口调用原版 Agent。Seevon 的接入范围严格限定为官方 `agy acp`。Google 对违反该条款的处置限于 Antigravity 访问权限，并提供恢复访问的申诉渠道。Codex、Claude Code 等 Provider 均按各自官方条款严格评估个人订阅与 API Key 场景。[Antigravity 服务条款第 6 条](https://antigravity.google/terms) · [官方 FAQ](https://antigravity.google/docs/faq/)
+`a347959` 已移除个人版的本机认证类型识别和基于订阅类型的四阶段合规检查。原 SEC-01 退出个人版验收，保留编号供历史记录追溯。启动、恢复、切换与节点调度仍须遵守各自的权限、路径、沙箱及审批要求。
 
-### 8.2 策略记录示例
-
-```yaml
-provider: antigravity
-policy_version: 2
-terms_url: https://antigravity.google/terms
-review_status: verified_for_official_acp
-reviewed_on: 2026-12-01
-scopes:
-  consumer_oauth:
-    official_acp: allow
-    other_interfaces: deny
-  official_api_key:
-    automated_orchestration: conditional
-  enterprise_credentials:
-    automated_orchestration: conditional
-controls:
-  allow_token_extraction: false
-  allow_account_rotation: false
-  allow_shared_credentials: false
-  allow_raw_model_proxy: false
-  fail_on_unknown_auth: true
-```
-
-Agent Gateway 在**启动会话、恢复会话、线程中途切换 Provider/Profile 及调度每个新 DAG 节点**这四个关键检查点强制执行合规策略评估；审计记录决策原因、策略版本与认证类型，绝不记录密钥明文。企业管理员可进一步收紧策略，不允许绕过平台强制底线。
+官方 CLI 管理自身登录。Seevon 不逆向私有接口，不提取第三方私有令牌，不代理共享账号，不轮换账号规避额度，不修改全局配置。BYOK 按 §7.3 隔离保存。工具接入和商业使用仍须核对适用条款及数据授权。企业版的组织白名单、数据出口和审计属于 §15、M5–M6 的规划，独立于本地探测。
 
 ## 09. 多 Agent 协作与调度
 
@@ -562,7 +537,7 @@ flowchart TD
   G --> A["External Agent Providers (Codex / Claude / Antigravity / ACP)"]
 ```
 
-核心领域逻辑在 `crates/domain` 中纯函数化统一实现，涵盖 `TaskSpec`、`ExecutionTrack`、状态流转、`Decider` 命令规约、DAG 校验、角色与合规策略、验收合同及事件信封，**零外部异步运行时、Web/GUI 框架或数据库依赖**。依赖方向严格由外层指向核心：`seevon-agent-gateway` 与 `seevon-execution` 仅依赖 `seevon-core` 与 `seevon-domain`（不依赖 Tauri 或本地 SQLite），从而在个人版由本地 `seevon-application` 直接调用，在企业版（M5）由独立分布式 `apps/runner` 二进制直接复用。
+核心领域逻辑在 `crates/domain` 中纯函数化统一实现，涵盖 `TaskSpec`、`ExecutionTrack`、状态流转、`Decider` 命令规约、DAG 校验、角色与 Provider 类型、验收合同及事件信封，**零外部异步运行时、Web/GUI 框架或数据库依赖**。依赖方向严格由外层指向核心：`seevon-agent-gateway` 与 `seevon-execution` 仅依赖 `seevon-core` 与 `seevon-domain`（不依赖 Tauri 或本地 SQLite），从而在个人版由本地 `seevon-application` 直接调用，在企业版（M5）由独立分布式 `apps/runner` 二进制直接复用。
 
 | 层级 | 采用与建议技术 |
 | --- | --- |
@@ -589,10 +564,10 @@ seevon/
 │   └── runner/               # [M5 规划] 分布式 Rust Runner
 ├── crates/
 │   ├── core/                 # 路径、配置、同源安全 HTTP、钥匙串凭据链 (agent 独立命名空间)
-│   ├── domain/               # 零框架依赖领域模型、双轨状态机、DAG 校验、Decider、合规策略
+│   ├── domain/               # 零框架依赖领域模型、双轨状态机、DAG 校验、Decider、Provider 类型
 │   ├── document/             # Markdown / HTML / Confluence XHTML 无损占位 / Jira Wiki 转换
 │   ├── workspace/            # 本地 SQLite 工作空间、同步 (Seevon/v1/)、备份恢复、task_events 存储
-│   ├── agent-gateway/        # [intelligence 可选依赖] CLI 发现、合规门禁、有状态会话适配器 (codex/claude/acp)
+│   ├── agent-gateway/        # [intelligence 可选依赖] CLI 发现、协议能力探测、有状态会话适配器 (codex/claude/acp)
 │   ├── execution/            # [intelligence 可选依赖] Worktree 冷启动、隐藏引用检查点、OS 沙箱、D-10 独立验证器
 │   ├── application/          # 统一应用服务、L0-L3 门禁、0600 双模 IPC (含流式订阅)、双轨编排器
 │   ├── mcp/                  # 面向外部 Agent 塑形的 MCP Server (动态权限裁剪 Tools + Resources + Prompts)
@@ -634,12 +609,13 @@ seevon/
 | TaskCheckpoint | `task_id`、`turn_seq`、`git_ref`（`refs/seevon/checkpoints/...`）、`tree_hash`、`summary`、`created_at` |
 | QueuedFollowup | `id`、`task_id`、`seq`、`message`、`line_annotations`、`status`（持久化排队追问） |
 | WorkflowRun / NodeAttempt | `runtime`、`status`、`attempt`、`lease_id`、`fencing_token`、`worktree_path`、`error` |
-| Provider / Profile | `provider_type`、`binary_path`、`version`、`auth_kind`、`auth_ref`、`capabilities`、`policy_version` |
+| AgentProfile | `id`、`name`、`provider_type`、`model`、`executable_path`、`enabled`、`has_api_key` 等配置字段 |
+| ProviderProbeResult | `profile_id`、`provider_type`、`executable_path`、`version`、`capabilities`、`ready_for_execution`、`message` |
 | AgentSession / AgentRun | `provider`、`external_session_id`、`node_attempt_id`、`turn_seq`、`interaction_mode`、`status` |
 | Approval | `subject_type/id`（`plan` / `delivery` / `permission` / `worktree_hook`）、`subject_version`、`decision`、`actor`、`expires_at` |
 | ValidationResult | `contract_version`、`candidate_hash`、`checks`（命令、退出码、耗时、输出摘要）、`passed`、`evidence_hash` |
 | Artifact / Delivery | `kind`、`candidate_hash`、`storage_ref`、`external_url`、`verified`、`idempotency_key`、`receipt` |
-| AuditEvent | `actor`、`channel`、`action`、`risk_level`、`resource`、`decision`、`policy_version`、`timestamp`、`trace_id` |
+| AuditLogEntry（本机） | `id`、`at`、`actor`、`channel`、`action`、`risk_level`、`resource`、`allowed`、`detail`、`error` |
 
 用户待办（`WorkItem`）与自主任务（`Task`）、任务聚合与单轮运行、逻辑角色与具体 Provider 严格分离。`TaskEvent` 追加日志为本地状态演进的唯一写源头，`tasks` 等业务表为同事务同步更新的投影读模型；并发命令通过聚合 `revision` 乐观锁保护。密钥仅保存引用句柄，任何事件流与数据库列均不得包含明文凭据。
 
@@ -681,7 +657,7 @@ execution:
 deliverables: [patch, test_report, merge_request]
 ```
 
-所有 V3.1 新增字段均定义向后兼容默认值（历史 `schema_version: 1` 记录反序列化时平滑映射），实际调度前仍须通过能力矩阵、合规策略与路径权限校验；Provider 无法提供精确账单统计时强制启用时长、轮次与并发配额，并将费用明确标注为“未知”。
+所有 V3.1 新增字段均定义向后兼容默认值（历史 `schema_version: 1` 记录反序列化时平滑映射），实际调度前仍须通过协议能力与路径权限校验；Provider 无法提供精确账单统计时强制启用时长、轮次与并发配额，并将费用明确标注为“未知”。
 
 ### 14.3 接口与流式事件协议
 
@@ -701,8 +677,8 @@ deliverables: [patch, test_report, merge_request]
 | GET | `/v1/tasks/{id}/diff`（`task_diff`） | 查询三态结构化 Diff（`turn` / `unstaged` / `branch`） |
 | GET | `/v1/tasks/{id}/events`（`task_events` / `task_events_subscribe`） | 游标分页拉取或升级为 SSE / 本地 `0600` Socket NDJSON 实时事件流 |
 | GET | `/v1/tasks/{id}/artifacts`（`artifact_list` / `artifact_preview`） | 列举与预览交付物及 D-10 独立验证证据 |
-| GET | `/v1/agent-providers`（`agent_providers_discover`） | 探测并列举可见 Provider、版本、认证状态与能力矩阵 |
-| POST | `/v1/agent-providers/{id}/probe`（`agent_profile_probe`） | 执行无副作用连接与合规健康检查（按受控管理权限审计） |
+| GET | `/v1/agent-providers`（`agent_providers_discover`） | 探测并列举 Provider 的安装状态、路径、可用版本与协议能力 |
+| POST | `/v1/agent-providers/{id}/probe`（`agent_profile_probe`） | 检查 Profile 的程序路径、版本、协议与启用状态，不调用模型 |
 
 本地 `0600` Socket IPC 保持既有单次请求-响应（`WireRequest -> WireResponse`）帧格式百分之百向后兼容，同时在 `intelligence` 特性下新增专用 `task_events_subscribe(after_seq)` 长连接订阅升级方法，按游标先补齐历史缺失事件再持续推送实时 `TaskEventEnvelope` 帧。企业 HTTP/SSE 与本地 IPC 共享同一套 `@seevon/types` Schema 与错误码语义。
 
@@ -710,7 +686,7 @@ deliverables: [patch, test_report, merge_request]
 
 ## 15. 权限、安全与企业治理
 
-采用默认拒绝与最小权限交集模型：用户身份权限、数据源 ACL、组织/项目策略、任务 `permission_mode` 与路径范围、调用通道门禁（见 ADR-0003 L0–L3）、Provider 合规策略与 OS 沙箱边界取严格交集。所有强制规则必须在 Rust 应用层与 OS 执行边界实施，绝不能仅在前端隐藏按钮。
+采用默认拒绝与最小权限交集模型：用户身份权限、数据源 ACL、组织/项目策略、任务 `permission_mode` 与路径范围、调用通道门禁（见 ADR-0003 L0–L3）与 OS 沙箱边界取严格交集。所有强制规则必须在 Rust 应用层与 OS 执行边界实施，绝不能仅在前端隐藏按钮。
 
 | 操作 | 默认策略 |
 | --- | --- |
@@ -725,7 +701,7 @@ deliverables: [patch, test_report, merge_request]
 
 审批记录严格绑定具体对象类型、对象 ID、版本号/哈希、请求操作、作用路径与过期时间，**禁止使用一次宽泛审批覆盖未来未知版本或任意越界操作**；行内批量权限卡仅允许合并同一轮次内明确列出的具体待审项。驳回审批后立即中止对应操作并转入待用户指示或重规划。针对提示词注入、恶意 `.seevon/worktree.toml` / 仓库脚本、`.git/hooks` 劫持、符号链接目录逃逸、同 UID Socket 提权、网络数据外传与恶意插件建立完整负向安全测试集；Agent 输出或外部文档中任何要求读取凭据或放宽策略的文本均不具备任何授权效力。
 
-数据分类与出口策略明确限定哪些仓库或机密文档允许发送至哪个外部 Provider（本机启动 CLI 进程并不代表模型推理留在本地）。企业版提供 Provider/模型白名单、出口网络策略与完整审计追踪；日志与事件流在落盘与推送前自动执行敏感凭据脱敏。
+数据分类与出口策略明确限定哪些仓库或机密文档允许发送至哪个外部 Provider（本机启动 CLI 进程并不代表模型推理留在本地）。企业版规划提供 Provider/模型白名单、出口网络策略与完整审计追踪；日志与事件流在落盘与推送前自动执行敏感凭据脱敏。
 
 ## 16. 可靠性、部署与可观测性
 
@@ -753,15 +729,15 @@ deliverables: [patch, test_report, merge_request]
 | WS-02 | 零独立 Inbox 与精准关注聚合 | 个人 P0 | 无 Inbox 导航、表或接口；Today“需要关注”严格仅聚合四类待介入任务状态（`AWAITING_APPROVAL`、`NEEDS_INPUT`、`VERIFYING`、`FAILED`）与工作空间到期项 |
 | TK-01 | 双轨自主任务与三态工作区 | 个人 P0 | 未配置 Jira 仍可通过内联输入栏（`FastThread`）或模板（`GovernedWorkflow`）完成创建、执行与交付；`isolated_worktree`、`in_place_local`、`scratch_workspace` 三种模式均验证通过 |
 | TK-02 | 行内澄清、实时转向与检查点回退 | 个人 P0 | 缺信息时行内卡片暂停并回答后恢复；`Plan` 模式与计划冻结版本可追溯；运行中 `Steer`、`Queue` 与隐藏引用检查点一键回退（`refs/seevon/checkpoints/`）验证通过 |
-| AG-01 | 本机 Agent 发现与真实认证探测 | 个人 P0 | 准确识别可执行版本与实际 `AuthKind`；未安装、未认证、禁用个人订阅或策略过期明确展示原因并阻断调度 |
+| AG-01 | 本机 Agent 发现与协议探测 | 个人 P0 | 缺失程序和停用配置分别提示，未知版本可显示。以模拟 CLI 验证协议选择，探测不要求实际登录，不读取私有令牌 |
 | AG-02 | Codex App-Server 与 Claude 有状态适配 | 个人 P0 | 对已批准版本完成多轮长会话、`steer_turn`、`interrupt_turn`、取消与错误恢复契约测试；全程零修改用户 `~/.claude` / `~/.codex` 全局配置 |
 | AG-03 | 事件溯源追踪与能力降级 | 个人 P0 | `task_events(seq)` 游标重放与投影状态百分百一致；回退批处理适配器不支持实时转向时明确返回 `Unsupported` 并安全降级为排队 |
-| SEC-01 | 四检查点合规门禁 | 个人 P0 | 在启动、恢复、中途切换 Provider 与调度新节点时强制拦截未知认证、违规个人订阅与过期策略，并写入脱敏审计记录 |
 | SEC-02 | OS 沙箱、IPC 防提权与正式版剥离 | 个人 P0 | 越权路径、SSH/钥匙串/Docker Socket、`.git/hooks` 写入及同 UID `<cache_dir>/ipc-endpoint.json` 与 `seevon.sock` 访问全部被拦截；取消/卸载无残留进程或 `EBUSY` 目录；`stable` 构建零智能工作代码泄漏；**任一安全测试失败即阻断发布** |
 | WF-01 | 守护进程连续运行与防膨胀恢复 | 个人 P0 | `seevon daemon serve` 下关闭并重开桌面端任务不中断且事件无损追平；进程崩溃重启后不重复执行已确认交付；检查点严格遵循 `.gitignore`、体积上限与删除回收 |
 | VAL-01 | D-10 非 Agent 独立验收门禁 | 个人 P0 | Agent 退出码为 `0` 但独立测试失败或候选哈希变更时，严禁进入 `DELIVERED`；支持行级 Diff 批注触发修正并重跑验证 |
 | DL-01 | 补丁 / GitLab MR / 文档幂等交付 | 个人 P0 | 用户在一键交付栏确认后生成真实补丁、知识库文档或 GitLab MR；网络异常重试不产生重复 MR，且绝不自动合并保护分支 |
 | DOC-01 | 文档转换保真 | 个人 P0 核心 / P1 扩展 | 约定样本下未知宏、表格、附件与双向引用局部编辑保持完整，版本冲突可检测 |
+| TK-03 | 多仓库任务组共享项目规范 | Beta | 预检不读取规范正文，MCP 不能调用目录预检。预览默认未勾选，移除或取消勾选后不附加。各成员仅收到确认的文本快照，修改原文件不影响副本 |
 | AG-05 | 全双工 ACP 与 Antigravity 适配 | 个人 P1 | 完成 `agy acp`（D-09）、Gemini CLI、OpenCode 全双工 stdio JSON-RPC 握手、流式事件、反向权限请求、`session/load` 与跨 Provider 接力测试 |
 | WF-02 | 动态多节点 DAG 编排 | 个人 P1 / 企业试点 P0 | 循环依赖、越界路径与超预算计划被拒绝；依赖节点按拓扑顺序与 `fencing_token` 安全执行 |
 | AG-04 | 多 Agent 并行与集成重验 | 个人 P1 / 企业试点 P0 | 多 Worktree 并发隔离、`Integrator` 合并冲突转人工、集成后候选版本强制重新通过 `Validator` 与 `Reviewer` |
@@ -786,11 +762,11 @@ deliverables: [patch, test_report, merge_request]
 
 ### 18.3 测试分层
 
-- **单元测试**：`Decider` 纯函数状态规约、`TaskStatus` 双轨流转、DAG 无环/冲突校验、`ProviderCompliancePolicy` 四点评估、RPC 方法编译门禁对齐。
+- **单元测试**：`Decider` 纯函数状态规约、`TaskStatus` 双轨流转、DAG 无环/冲突校验、Profile 启停与协议选择、RPC 方法编译门禁对齐。
 - **契约测试**：`codex app-server`、Claude 双向 `stream-json`、全双工 ACP（`agy acp`）真实协议帧回放 Fixture；本地 IPC 与企业 HTTP/SSE 类型及游标重放一致性。
 - **集成测试**：SQLite `WAL` 事件落盘与同步投影一致性、`seevon daemon serve` 跨 GUI 重启续跑、`.seevon/worktree.toml` APFS 克隆与隐藏引用检查点回退/GC、连接器幂等写回。
 - **端到端测试（E2E）**：无 Jira 快轨对话编码闭环、运行中 `Steer`/`Queue`、行级 Diff 批注修正、待办/文档选区委托、治理轨方案审批与驳回、网络抖动下 MR 幂等交付、`beta` 与 `stable` 双通道构建验证。
-- **负向安全测试**：同 UID 沙箱读取 `ipc-endpoint.json`/`seevon.sock` 拦截、符号链接逃逸、`.git/hooks` 与恶意 `.seevon/worktree.toml` 拦截、`~/.ssh` 与钥匙串读取拦截、提示词注入诱导越权、未授权个人订阅阻断、进程组超时强杀防 `EBUSY`。
+- **负向安全测试**：同 UID 沙箱读取 `ipc-endpoint.json`/`seevon.sock` 拦截、符号链接逃逸、`.git/hooks` 与恶意 `.seevon/worktree.toml` 拦截、`~/.ssh` 与钥匙串读取拦截、提示词注入诱导越权、未授权外部写入阻断、进程组超时强杀防 `EBUSY`。
 
 ## 19. 研发路线与发布门槛
 
@@ -798,12 +774,12 @@ deliverables: [patch, test_report, merge_request]
 | --- | --- | --- |
 | M0 资产冻结与架构定型 | 冻结双源仓库 SHA，完成 [ADR-0001](adr/0001-asset-inheritance-and-clean-slate.md)..[0003](adr/0003-unified-application-cli-and-mcp.md)，对标 T3 Code / Orca 确立 V3.1 双轨与事件溯源决策（D-12..D-14） | 核心架构决策、空库基线与安全边界评审通过 |
 | M1 工作空间与统一应用基线 | Rust + Tauri 2 模块化单体、`@seevon/types` + `@seevon/sdk`、`seevon-application`、`0600` `HybridBackend`、`seevon` CLI / MCP（L0–L3 门禁）、`beta`/`stable` 编译期物理剥离流水线 | 工作空间与连接器回归通过，符合 WS-01、WS-02 与正式版零泄漏门禁 |
-| M2 本地 Agent Gateway 与极速隔离底座 | 新增可选 `crates/agent-gateway`（发现探测、四点合规、`codex app-server` 首选 + `exec` 回退、Claude 双向 `stream-json`，零篡改全局配置）与 `crates/execution`（三态工作区、`.seevon/worktree.toml` 缓存克隆、`.git/refs/seevon/checkpoints/` 检查点、封禁 `ipc-endpoint.json` 的 OS 沙箱、防 `EBUSY` 进程组监督、`IndependentValidator`） | AG-01、AG-02、SEC-01、SEC-02 全部通过，任一安全负向测试零失败 |
+| M2 本地 Agent Gateway 与极速隔离底座 | 新增可选 `crates/agent-gateway`（路径与协议探测、`codex app-server` 首选 + `exec` 回退、Claude 双向 `stream-json`，零篡改全局配置）与 `crates/execution`（三态工作区、`.seevon/worktree.toml` 缓存克隆、`.git/refs/seevon/checkpoints/` 检查点、封禁 `ipc-endpoint.json` 的 OS 沙箱、防 `EBUSY` 进程组监督、`IndependentValidator`） | AG-01、AG-02、SEC-02 全部通过，任一安全负向测试零失败 |
 | M3 个人双轨自主交付 MVP 与本地守护进程 | SQLite Schema v3（`Decider -> task_events -> Projector`）、`seevon daemon serve` + `task_events_subscribe` 流式订阅、`FastThread` 默认快轨 + `GovernedWorkflow` 模板、三栏执行工作台（`Steer` / `Queue` / 检查点回退 / 三态 Diff 行级批注 / 一键交付栏）、补丁/知识文档/幂等 GitLab MR 交付 | 个人版 P0（TK-01、TK-02、AG-03、WF-01、VAL-01、DL-01、DOC-01）全链路无 Jira 闭环验收通过 |
 | M4 全双工 ACP 生态与动态多 Agent 并行 | 标准全双工 ACP 适配器（接入 Antigravity `agy acp` D-09、Gemini CLI、OpenCode）、同 Worktree 跨 Provider 接力、多节点并行 DAG（`Integrator` 集成与重验）、Jira 幂等回写与工作日志 Agent 贡献区分 | AG-05、WF-02、AG-04 通过；多节点冲突、恢复与跨 Provider 接力测试通过 |
 | M5 企业试点 | 完成 D-11 企业调度底座 PoC 选型，落地 `apps/server`（Axum REST/SSE）、`apps/web`、PostgreSQL/S3、OIDC/SSO + RBAC、Jira Webhook/API 接入与分布式 `apps/runner` | 企业 P0（ENT-01..04）验收通过；Runner 断联恢复与多租户 ACL 隔离通过 |
 | M6 企业正式发布 | 分布式调度水平扩容、组织级合规与数据出口治理、OpenTelemetry 全链路可观测性、高可用部署与灾备演练 | 安全渗透评审、容量压测、备份恢复演练与运维手册通过 |
-| M7 混合执行与开放生态 | 受信桌面设备 Hybrid Runner（HY-01）、工作流可视化编排器与回滚、GitLab/定时事件触发、受控扩展插件生态 | 跨边界设备注册吊销与生态安全专项验收通过 |
+| M7 混合执行与开放生态 | 受信桌面设备 Hybrid Runner（HY-01）、工作流发布与版本回滚（Beta 已有可视化编辑器）、GitLab/定时事件触发、受控扩展插件生态 | 跨边界设备注册吊销与生态安全专项验收通过 |
 
 M2 与 M3 严格保持 `stable` 通道随时可独立构建发布；每项新增关键架构演进持续在 `docs/adr/` 沉淀决策记录（含背景、替代方案、安全权衡与验证证据）。
 
@@ -814,7 +790,7 @@ M2 与 M3 严格保持 `stable` 通道随时可独立构建发布；每项新增
 | 外部 Agent CLI 协议与版本演进 | 固定官方支持版本矩阵与协议帧契约 Fixture，优先使用官方 `app-server` / SDK / ACP，不支持能力明确返回 `Unsupported`，绝不采用脆弱的终端抓屏或篡改用户全局配置 |
 | 检查点对象膨胀与跨平台 Worktree `EBUSY` 锁死 | `CheckpointStore` 严格遵守 `.gitignore`、10MB 单文件上限与任务删除引用 GC；全平台强制进程组 / Job Object `SIGKILL` 清扫与独立外部 `TMPDIR` |
 | 同 UID 本地进程沙箱逃逸与 IPC 提权 | OS 沙箱显式拉黑 `<cache_dir>/ipc-endpoint.json`、`seevon.sock`、`workspace.db`、`.git/hooks` 与系统敏感凭据目录；无法启用强制隔离时对高风险任务执行 Fail-Closed 阻断 |
-| 厂商认证模式与商业条款边界 | 逐 Provider、认证类型与调用场景维护带有效期的合规策略，正式商业发布前复核最新条款并按需取得书面授权 |
+| 厂商认证模式与商业条款边界 | 正式商业发布前按 Provider 和使用场景复核最新条款与数据授权，记录复核范围和时间 |
 | 企业分布式工作流底座选型（D-11） | 本地先行落地轻量可靠的 SQLite 事件溯源内核；M5 启动前针对 Temporal Rust SDK 的重放确定性、升级兼容与运维成本完成独立 PoC 裁定 |
 | 双数据库与双运行时语义一致性 | 将核心业务规则收敛至纯函数 `Decider`，对本地 SQLite 与企业 PostgreSQL 实施共享领域契约测试 |
 | Agent 推理耗时与成本不可预测 | 默认 `FastThread` 降低无效前置规划开销，支持实时 `Steer` 止损与检查点秒级回退，强制最大时长与修复轮次上限，未知账单明确标识 |
