@@ -28,6 +28,8 @@ import {
   TRACK_LABELS,
 } from "./taskPresentation";
 
+import { confirmTaskStart, taskPermissions } from "./taskPermissions";
+
 export type { DelegateSeed };
 
 const OBJECTIVE_ERROR = "请填写任务目标";
@@ -71,7 +73,7 @@ export function DelegateTaskDialog({
     title: draft?.title ?? seed?.title ?? "",
     track: initialTrack,
     interactionMode: (draft?.spec.interactionMode ?? seed?.interactionMode ?? "build") as InteractionMode,
-    permissionMode: (draft?.spec.permissionMode ?? seed?.permissionMode ?? "auto_edit") as PermissionMode,
+    permissionMode: (draft?.spec.permissionMode ?? seed?.permissionMode ?? "supervised") as PermissionMode,
     checkoutMode: (draft?.spec.checkoutMode ?? seed?.checkoutMode ?? "isolated_worktree") as CheckoutMode,
     workflowId: initialWorkflow,
     defaultProfileId: draft?.spec.defaultProfileId ?? seed?.defaultProfileId ?? "",
@@ -82,12 +84,13 @@ export function DelegateTaskDialog({
     criteriaText: draft?.spec.acceptanceCriteria.join("\n") ?? "",
     contextRefs: draft?.spec.contextRefs ?? seed?.contextRefs ?? [],
     planRequired: draft?.spec.approval.planRequired ?? initialTrack === "governed_workflow",
-    deliveryRequired: draft?.spec.approval.deliveryRequired ?? true,
+    deliveryRequired: draft?.spec.approval.deliveryRequired,
     deliverables: draft?.spec.deliverables ?? (["patch", "test_report"] as DeliverableKind[]),
   });
 
   const deliverablesTouched = useRef(Boolean(draft));
   const planTouched = useRef(Boolean(draft));
+  const permissionTouched = useRef(Boolean(draft || seed?.permissionMode));
 
   const [templates, setTemplates] = useState<WorkflowTemplate[] | null>(null);
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
@@ -116,8 +119,12 @@ export function DelegateTaskDialog({
   const [newContextRef, setNewContextRef] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [planRequired, setPlanRequired] = useState(initial.current.planRequired);
-  const [deliveryRequired, setDeliveryRequired] = useState(initial.current.deliveryRequired);
+  const [deliveryPreference, setDeliveryRequired] = useState(initial.current.deliveryRequired);
   const [deliverables, setDeliverables] = useState(initial.current.deliverables);
+  const effectiveCheckout = scratch ? "scratch_workspace" : checkoutMode;
+  const effectiveDeliverables = availableDeliverables(deliverables, scratch);
+  const access = taskPermissions(permissionMode, effectiveCheckout, effectiveDeliverables, workflowId);
+  const deliveryRequired = access.mustConfirm || (deliveryPreference ?? (!access.autoArchive || !!seed?.source));
   const [submitting, setSubmitting] = useState<"draft" | "queue" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -144,7 +151,7 @@ export function DelegateTaskDialog({
     parallel !== (draft?.spec.execution.maxParallelNodes ?? 2) ||
     JSON.stringify(mapping)!==JSON.stringify(draft?.spec.roleProfiles ?? {}) ||
     planRequired !== initial.current.planRequired ||
-    deliveryRequired !== initial.current.deliveryRequired ||
+    deliveryPreference !== initial.current.deliveryRequired ||
     deliverables.length !== initial.current.deliverables.length ||
     deliverables.some((kind) => !initial.current.deliverables.includes(kind));
 
@@ -170,7 +177,7 @@ export function DelegateTaskDialog({
             initial.current.checkoutMode = cfg.defaultCheckoutMode;
             setCheckoutMode(cfg.defaultCheckoutMode);
           }
-          if (!seed?.permissionMode && (cfg.defaultPermissionMode === "auto_edit" || cfg.defaultPermissionMode === "supervised" || cfg.defaultPermissionMode === "auto")) {
+          if (!permissionTouched.current && (cfg.defaultPermissionMode === "auto_edit" || cfg.defaultPermissionMode === "supervised" || cfg.defaultPermissionMode === "auto")) {
             initial.current.permissionMode = cfg.defaultPermissionMode;
             setPermissionMode(cfg.defaultPermissionMode);
           }
@@ -262,10 +269,10 @@ export function DelegateTaskDialog({
     setError(null);
     try {
       const trimmedWorkspace = workspacePath.trim();
-      const effectiveCheckout: CheckoutMode = trimmedWorkspace ? checkoutMode : "scratch_workspace";
       if ((workflowId === "dynamic-v1" || workflowId === "compare-candidates-v1") && (!trimmedWorkspace || checkoutMode !== "isolated_worktree"))
         throw new Error("按需分工与同题多方案比较需要绑定本地仓库，并使用隔离工作区。");
       if (submit) requireWorkspace(workspace, effectiveCheckout);
+      if (submit && !(await confirmTaskStart(effectiveCheckout))) return;
       const validationCommands = parseCommandLines(validationText);
       const input: CreateTaskInput = {
         title: title.trim() || null,
@@ -276,7 +283,7 @@ export function DelegateTaskDialog({
           objective: objective.trim(),
           track,
           interactionMode,
-          permissionMode,
+          permissionMode: access.permissionMode,
           checkoutMode: effectiveCheckout,
           projectId: draft?.spec.projectId ?? null,
           workflowId,
@@ -289,8 +296,7 @@ export function DelegateTaskDialog({
           contextRefs,
           approval: {
             planRequired: workflowId === "dynamic-v1" || planRequired,
-            deliveryRequired:
-              workflowId === "dynamic-v1" || workflowId === "compare-candidates-v1" || deliveryRequired,
+            deliveryRequired,
           },
           execution: {
             runtime: "local_daemon",
@@ -307,7 +313,7 @@ export function DelegateTaskDialog({
             targetBranch: scratch ? null : targetBranch.trim() || null,
             validationCommands: validationCommands.length > 0 ? validationCommands : draft?.spec.execution.validationCommands,
           },
-          deliverables: availableDeliverables(deliverables, scratch),
+          deliverables: effectiveDeliverables,
           groupId: draft?.spec.groupId ?? null,
           groupTitle: draft?.spec.groupTitle ?? null,
           customNodes: draft?.spec.customNodes?.length ? draft.spec.customNodes : seed?.customNodes,
@@ -514,7 +520,14 @@ export function DelegateTaskDialog({
               </label>
               <label className="form-field">
                 <span>权限门禁</span>
-                <select value={permissionMode} onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}>
+                <select
+                  disabled={effectiveCheckout === "in_place_local"}
+                  value={access.permissionMode}
+                  onChange={(e) => {
+                    permissionTouched.current = true;
+                    setPermissionMode(e.target.value as PermissionMode);
+                  }}
+                >
                   {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((k) => (
                     <option key={k} value={k}>{PERMISSION_MODE_LABELS[k]}</option>
                   ))}
@@ -630,8 +643,8 @@ export function DelegateTaskDialog({
                   执行前审批技术方案（快轨默认关闭，治理工作流默认开启）
                 </label>
                 <label className="checkbox small">
-                  <input type="checkbox" disabled={workflowId==="dynamic-v1"} checked={workflowId==="dynamic-v1"||deliveryRequired} onChange={(e) => setDeliveryRequired(e.target.checked)} />
-                  交付前人工确认（始终禁止自动合并保护分支）
+                  <input type="checkbox" disabled={access.mustConfirm} checked={deliveryRequired} onChange={(e) => setDeliveryRequired(e.target.checked)} />
+                  交付前人工确认（关闭后自动归档本地成果，不自动应用补丁）
                 </label>
               </div>
             </fieldset>
@@ -641,7 +654,7 @@ export function DelegateTaskDialog({
               <div className="delegate-checks">
                 {availableDeliverables(Object.keys(DELIVERABLE_LABELS) as DeliverableKind[], scratch).map((kind) => (
                   <label key={kind} className="checkbox small">
-                    <input type="checkbox" checked={availableDeliverables(deliverables, scratch).includes(kind)} onChange={() => toggleDeliverable(kind)} />
+                    <input type="checkbox" checked={effectiveDeliverables.includes(kind)} onChange={() => toggleDeliverable(kind)} />
                     {DELIVERABLE_LABELS[kind]}
                   </label>
                 ))}

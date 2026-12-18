@@ -234,6 +234,7 @@ export function IntelligenceSettingsCard() {
               <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode]}</option>
             ))}
           </select>
+          <small className="muted">受控全自动可在隔离区内读取、编辑，运行白名单中的常用构建和测试命令。原目录使用逐步审批，发布仍需确认。</small>
         </div>
       </div>
 

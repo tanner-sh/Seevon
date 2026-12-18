@@ -163,6 +163,14 @@ impl IntelligenceRuntime {
             ExecutionTrack::GovernedWorkflow
         });
 
+        let ctx = self.upgrade_ctx()?;
+        let permission_mode = input.permission_mode.unwrap_or_else(|| {
+            match ctx.config().intelligence.default_permission_mode.as_str() {
+                "auto" => PermissionMode::Auto,
+                "auto_edit" => PermissionMode::AutoEdit,
+                _ => PermissionMode::Supervised,
+            }
+        });
         let mut inputs = Vec::with_capacity(input.repos.len());
         for repo in input.repos {
             let ws_path = repo.workspace_path.trim().to_string();
@@ -191,7 +199,7 @@ impl IntelligenceRuntime {
             let spec = TaskSpec {
                 objective: full_objective,
                 context_refs: input.context_refs.clone(),
-                permission_mode: input.permission_mode.unwrap_or_default(),
+                permission_mode,
                 interaction_mode: input.interaction_mode.unwrap_or_default(),
                 track,
                 workflow_id: workflow_id.clone(),
@@ -214,7 +222,6 @@ impl IntelligenceRuntime {
                 submit: input.submit,
             });
         }
-        let ctx = self.upgrade_ctx()?;
         let (tasks, events) = ctx
             .run_ws(move |ws| ws.create_task_batch(inputs, &input.reference_files))
             .await?;

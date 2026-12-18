@@ -365,6 +365,21 @@ impl Default for TaskSpec {
 }
 
 impl TaskSpec {
+    /// 原目录只接受逐步审批。外部合并请求绝不能通过本地自动归档触发。
+    pub(crate) fn enforce_permission_limits(&mut self) {
+        if self.effective_checkout_mode() == CheckoutMode::InPlaceLocal {
+            self.permission_mode = PermissionMode::Supervised;
+        }
+        self.approval.delivery_required = self.requires_delivery_approval();
+    }
+
+    /// 执行时也检查，覆盖旧事件回放得到的任务。
+    pub fn requires_delivery_approval(&self) -> bool {
+        self.approval.delivery_required
+            || self.effective_checkout_mode() == CheckoutMode::InPlaceLocal
+            || self.deliverables.contains(&DeliverableKind::MergeRequest)
+    }
+
     pub fn is_research(&self) -> bool {
         self.track == ExecutionTrack::FastThread && self.workflow_id == "research-v1"
     }

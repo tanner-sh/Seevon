@@ -207,7 +207,7 @@ impl Default for IntelligenceConfig {
             daemon_enabled: true,
             default_workspace_path: String::new(),
             default_checkout_mode: "isolated_worktree".into(),
-            default_permission_mode: "auto_edit".into(),
+            default_permission_mode: "auto".into(),
             auto_complete_source_todo: true,
             approved_validation_commands: Vec::new(),
         }
@@ -403,6 +403,18 @@ mod tests {
     fn rejects_invalid() {
         assert!(normalize_base_url("ftp://host").is_err());
         assert!(normalize_base_url("http://").is_err());
+    }
+
+    #[test]
+    fn default_task_permissions_preserve_existing_preferences() {
+        let config: super::IntelligenceConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.default_permission_mode, "auto");
+        assert_eq!(config.default_checkout_mode, "isolated_worktree");
+        for mode in ["supervised", "auto_edit", "auto"] {
+            let saved: super::IntelligenceConfig =
+                serde_json::from_value(serde_json::json!({"defaultPermissionMode":mode})).unwrap();
+            assert_eq!(saved.default_permission_mode, mode);
+        }
     }
 
     #[test]

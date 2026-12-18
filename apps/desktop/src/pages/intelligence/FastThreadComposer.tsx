@@ -1,3 +1,4 @@
+import { confirmTaskStart, taskPermissions } from "./taskPermissions";
 import { compactTitle, suggestsResearch } from "./research";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
@@ -18,6 +19,7 @@ import {
   errorMessage,
   type AgentProfile,
   type CheckoutMode,
+  type DeliverableKind,
   type DocSummary,
   type ExecutionTrack,
   type InteractionMode,
@@ -65,10 +67,22 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
   const [intent, setIntent] = useState<"auto" | "research" | InteractionMode>("auto");
   const research = track === "fast_thread" && (intent === "research" || (intent === "auto" && suggestsResearch(objective)));
   const interactionMode: InteractionMode = intent === "plan" ? "plan" : "build";
-  const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto_edit");
+  const [configuredMode, setConfiguredMode] = useState<PermissionMode>("supervised");
+  const [selectedMode, setSelectedMode] = useState<PermissionMode>();
+  const [savingMode, setSavingMode] = useState(false);
   const [checkoutMode, setCheckoutMode] = useState<CheckoutMode>("isolated_worktree");
   const [workspacePath, setWorkspacePath] = useState("");
   const workspace = useWorkspacePreview(workspacePath);
+  const effectiveCheckout = !workspacePath.trim() ? "scratch_workspace"
+    : research && checkoutMode === "in_place_local" ? "isolated_worktree" : checkoutMode;
+  const scratch = effectiveCheckout === "scratch_workspace";
+  const workflowId = research ? "research-v1" : track === "governed_workflow" ? "software-delivery-v1" : "fast-thread-v1";
+  const deliverables: DeliverableKind[] = research
+    ? ["summary", "test_report"]
+    : scratch ? ["summary"] : ["patch", "test_report"];
+  const { permissionMode, autoArchive } = taskPermissions(
+    selectedMode ?? configuredMode, effectiveCheckout, deliverables, workflowId,
+  );
   const [group, setGroup] = useState<WorkspacePreview>();
   const [profileId, setProfileId] = useState("");
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
@@ -84,7 +98,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
 
   useEffect(() => {
     let active = true;
-    Promise.all([api.intelligenceGetSettings(), api.agentProfiles()]).then(
+    Promise.all([api.intelligenceGetSettings(), api.agentProfiles().catch((): AgentProfile[] => [])]).then(
       ([settings, profs]) => {
         if (!active) return;
         setProfiles(profs.filter((p) => p.enabled));
@@ -97,7 +111,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         }
         const cfgPerm = settings.config.defaultPermissionMode;
         if (cfgPerm === "auto_edit" || cfgPerm === "supervised" || cfgPerm === "auto") {
-          setPermissionMode(cfgPerm);
+          setConfiguredMode(cfgPerm);
         }
       },
       () => {},
@@ -175,6 +189,21 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
     }
   };
 
+  const saveDefaultMode = async () => {
+    setSavingMode(true);
+    setError(null);
+    try {
+      const { config } = await api.intelligenceGetSettings();
+      await api.intelligenceSaveSettings({ ...config, defaultPermissionMode: permissionMode });
+      setConfiguredMode(permissionMode);
+      toast(`新任务默认使用「${PERMISSION_MODE_LABELS[permissionMode]}」`);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
   const submitFast = async () => {
     const text = objective.trim();
     if (!text || submitting) return;
@@ -182,9 +211,8 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
     setError(null);
     try {
       const isGoverned = track === "governed_workflow";
-      const effectiveCheckout = !workspacePath.trim() ? "scratch_workspace" : research && checkoutMode==="in_place_local" ? "isolated_worktree" : checkoutMode;
       requireWorkspace(workspace, effectiveCheckout);
-      const scratch = effectiveCheckout === "scratch_workspace";
+      if (!(await confirmTaskStart(effectiveCheckout))) return;
       const task = await api.taskCreate({
         title: compactTitle(text),
         submit: true,
@@ -194,16 +222,16 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           objective: text,
           track,
           interactionMode,
-          permissionMode: research ? "supervised" : permissionMode,
+          permissionMode,
           checkoutMode: effectiveCheckout,
-          workflowId: research ? "research-v1" : isGoverned ? "software-delivery-v1" : "fast-thread-v1",
+          workflowId,
           defaultProfileId: profileId || null,
           roleProfiles: {},
           acceptanceCriteria: [],
           contextRefs: contextRefs.map((c) => c.ref),
           approval: {
             planRequired: isGoverned || interactionMode === "plan",
-            deliveryRequired: !research,
+            deliveryRequired: !autoArchive,
           },
           execution: {
             runtime: "local_daemon",
@@ -215,7 +243,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
             maxDurationSeconds: 3600,
             maxRepairAttempts: research ? 0 : 2,
           },
-          deliverables: research ? ["summary","test_report"] : scratch ? ["summary"] : ["patch", "test_report"],
+          deliverables,
         },
       });
       setObjective("");
@@ -336,18 +364,32 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           <option value="plan">{INTERACTION_MODE_LABELS.plan}</option>
         </select>
 
-        {!research && <select
+        <select
           className="composer-select"
           aria-label="权限模式"
+          title={effectiveCheckout === "in_place_local" ? "原目录仅支持逐步审批" : autoArchive ? "验收通过后自动归档，不会自动应用补丁或发布" : "交付前需确认"}
+          disabled={effectiveCheckout === "in_place_local"}
           value={permissionMode}
-          onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
+          onChange={(e) => setSelectedMode(e.target.value as PermissionMode)}
         >
           {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((mode) => (
             <option key={mode} value={mode}>
-              {PERMISSION_MODE_LABELS[mode]}
+              {research && mode !== "supervised" ? (mode === "auto" ? "只读自动" : "自动读取") : PERMISSION_MODE_LABELS[mode]}
             </option>
           ))}
-        </select>}
+        </select>
+
+        {!research && selectedMode && permissionMode !== configuredMode && effectiveCheckout !== "in_place_local" && (
+          <button
+            type="button"
+            className="btn subtle small-btn"
+            disabled={savingMode}
+            title={`新建自主任务默认使用「${PERMISSION_MODE_LABELS[permissionMode]}」`}
+            onClick={() => void saveDefaultMode()}
+          >
+            {savingMode ? "保存中…" : "设为默认权限"}
+          </button>
+        )}
 
         {workspacePath.trim() && (
           <select
@@ -422,7 +464,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
               track,
               interactionMode,
               permissionMode,
-              checkoutMode,
+              checkoutMode: effectiveCheckout,
               workspacePath,
               defaultProfileId: profileId || null,
               contextRefs: contextRefs.map((c) => c.ref),
@@ -444,6 +486,8 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         </button>
       </div>
 
+      {!research && autoArchive && <small className="muted">可自动运行已批准的常用构建和测试。验收通过后自动归档，写回原目录和发布需确认。</small>}
+      {effectiveCheckout === "in_place_local" && <small className="muted">将直接修改原目录，使用逐步审批并保留交付确认。</small>}
       {research && <small className="muted">只读调研 · {workspacePath && checkoutMode!=="scratch_workspace"?"读取已提交版本，归档后尝试回收干净副本":"空沙箱，不读取项目文件"}。自动保存回答，不生成补丁。</small>}
       <WorkspaceHint state={workspace} mode={research && checkoutMode==="in_place_local"?"isolated_worktree":checkoutMode}
         onSelect={repo => { setWorkspacePath(repo.root); setCheckoutMode("isolated_worktree"); setError(null); }}

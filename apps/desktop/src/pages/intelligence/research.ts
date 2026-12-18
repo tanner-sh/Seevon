@@ -37,7 +37,7 @@ export function researchFollowup(
     track: "fast_thread",
     workflowId: "research-v1",
     interactionMode: "build",
-    permissionMode: "supervised",
+    permissionMode: task.spec.permissionMode ?? "supervised",
     defaultProfileId: profile || null,
     roleProfiles: {},
     contextRefs: ["task:" + task.id],

@@ -2686,6 +2686,7 @@ for line in sys.stdin:
     .unwrap();
     let spec = TaskSpec {
         objective: "Explain greeting".into(),
+        permission_mode: seevon_domain::PermissionMode::Auto,
         workflow_id: "research-v1".into(),
         track: ExecutionTrack::FastThread,
         checkout_mode: CheckoutMode::IsolatedWorktree,
@@ -2716,6 +2717,10 @@ for line in sys.stdin:
     wait_for_status(&ctx, id, &[TaskStatus::Delivered]).await;
     let wb = wait_for_idle_workbench(&ctx, id).await;
     assert!(wb.delivery_ready);
+    assert_eq!(
+        wb.task.spec.permission_mode,
+        seevon_domain::PermissionMode::Auto
+    );
     assert!(wb.latest_run.unwrap().worktree_path.is_none());
     assert!(!paths.worktrees_dir().join(id).exists());
     assert_eq!(wb.artifacts.len(), 2);

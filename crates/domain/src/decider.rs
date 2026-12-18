@@ -709,6 +709,7 @@ pub fn decide(
             }
             let mut normalized_spec = spec.clone();
             normalized_spec.objective = objective.clone();
+            normalized_spec.enforce_permission_limits();
             if normalized_spec.workflow_id == "dynamic-v1" {
                 normalized_spec.track = crate::ExecutionTrack::GovernedWorkflow;
                 normalized_spec.approval.plan_required = true;
@@ -754,6 +755,7 @@ pub fn decide(
             }
             let mut merged_spec = spec.clone();
             merged_spec.objective = objective.clone();
+            merged_spec.enforce_permission_limits();
             merged_spec.source = task.spec.source.clone();
             if merged_spec.workflow_id == "dynamic-v1" {
                 merged_spec.track = crate::ExecutionTrack::GovernedWorkflow;
@@ -1296,6 +1298,11 @@ pub fn decide(
             permission_mode,
         } => {
             let task = state.check_revision(*expected_revision)?;
+            if task.spec.effective_checkout_mode() == crate::CheckoutMode::InPlaceLocal
+                && *permission_mode != PermissionMode::Supervised
+            {
+                return Err(DeciderError::InvalidPlan("原目录修改需要逐步审批".into()));
+            }
             if task.spec.track == crate::ExecutionTrack::GovernedWorkflow || task.spec.is_research()
             {
                 return Err(DeciderError::InvalidPlan(
@@ -1956,6 +1963,55 @@ mod tests {
             apply(state, ev, ts);
         }
         Ok(events)
+    }
+
+    #[test]
+    fn automatic_tasks_cannot_skip_external_or_in_place_approvals() {
+        for checkout in [
+            crate::CheckoutMode::InPlaceLocal,
+            crate::CheckoutMode::IsolatedWorktree,
+        ] {
+            let mut spec = TaskSpec {
+                objective: "local test".into(),
+                checkout_mode: checkout,
+                permission_mode: PermissionMode::Auto,
+                ..Default::default()
+            };
+            spec.execution.workspace_path = Some("project".into());
+            spec.approval.delivery_required = false;
+            if checkout == crate::CheckoutMode::IsolatedWorktree {
+                spec.deliverables = vec![crate::DeliverableKind::MergeRequest];
+            }
+            let mut state = TaskAggregate::default();
+            run_cmd(
+                &mut state,
+                TaskCommand::CreateTask {
+                    id: "task".into(),
+                    title: String::new(),
+                    spec,
+                    submit: true,
+                },
+                1,
+            )
+            .unwrap();
+            let task = state.task.as_ref().unwrap();
+            assert!(task.spec.approval.delivery_required);
+            if checkout == crate::CheckoutMode::InPlaceLocal {
+                assert_eq!(task.spec.permission_mode, PermissionMode::Supervised);
+                assert!(
+                    run_cmd(
+                        &mut state,
+                        TaskCommand::SwitchModes {
+                            expected_revision: None,
+                            interaction_mode: InteractionMode::Build,
+                            permission_mode: PermissionMode::Auto
+                        },
+                        2
+                    )
+                    .is_err()
+                );
+            }
+        }
     }
 
     #[test]

@@ -123,6 +123,7 @@ impl Drop for RpcGuard {
 }
 
 struct AcpSession {
+    gate: crate::permissions::ToolGate,
     session_id: String,
     stdin: Arc<Mutex<ChildStdin>>,
     next_id: AtomicU64,
@@ -226,7 +227,8 @@ impl AcpSession {
         let reader_ev = ev_tx.clone();
         let reader_redactor = redactor.clone();
         let ws_root = req.workspace_root.clone();
-        let auto_perm = req.permission_mode;
+        let gate = crate::permissions::ToolGate::new(&req);
+        let reader_gate = gate.clone();
 
         tokio::spawn(async move {
             let mut tools = HashMap::<String, String>::new();
@@ -279,8 +281,17 @@ impl AcpSession {
                                 .and_then(Value::as_str)
                                 .unwrap_or("tool");
 
-                            if auto_perm == PermissionMode::Auto
-                                || (auto_perm == PermissionMode::AutoEdit && kind == "edit")
+                            let once_offered =
+                                params["options"].as_array().is_some_and(|options| {
+                                    options.iter().any(|o| {
+                                        o["kind"] == "allow_once"
+                                            && o["optionId"] == allow_once
+                                            && !allow_once.is_empty()
+                                    })
+                                });
+                            if once_offered
+                                && params["toolCall"]["rawInput"].is_object()
+                                && reader_gate.allows(kind, &params["toolCall"])
                             {
                                 let _ = write_acp_line(
                                     &reader_stdin,
@@ -353,7 +364,7 @@ impl AcpSession {
                             }
                         }
                         "fs/write_text_file" => {
-                            if read_only {
+                            if read_only || reader_gate.modes().0 == InteractionMode::Plan {
                                 let _ = write_acp_error(
                                     &reader_stdin,
                                     raw_id,
@@ -552,6 +563,7 @@ impl AcpSession {
         });
 
         let mut sess = Self {
+            gate,
             session_id: String::new(),
             stdin: stdin_arc,
             next_id: AtomicU64::new(1),
@@ -796,8 +808,13 @@ impl AgentSession for AcpSession {
     async fn set_modes(
         &self,
         interaction: InteractionMode,
-        _permission: PermissionMode,
+        permission: PermissionMode,
     ) -> GatewayResult<()> {
+        let previous = self.gate.modes().0;
+        self.gate.set_modes(interaction, permission);
+        if previous == interaction {
+            return Ok(());
+        }
         let mode_id = match interaction {
             InteractionMode::Plan => "plan",
             InteractionMode::Build => "code",

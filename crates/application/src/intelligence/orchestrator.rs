@@ -1307,7 +1307,7 @@ impl IntelligenceRuntime {
 
         let tid_rec = task_id.to_string();
         let val_clone = val_res.clone();
-        let require_deliv_approval = task.spec.approval.delivery_required;
+        let require_deliv_approval = task.spec.requires_delivery_approval();
         let deliv_aid = require_deliv_approval.then(|| uuid::Uuid::new_v4().to_string());
         let (_, envs) = ctx
             .run_ws(move |w| {
@@ -1893,10 +1893,8 @@ impl IntelligenceRuntime {
                 ws,
                 wf_run.external_session_id.as_deref(),
                 InteractionMode::Plan,
-                task.spec.permission_mode,
+                &task.spec,
                 true,
-                !task.spec.execution.allowed_domains.is_empty()
-                    || task.spec.execution.allowed_domains.is_empty(),
             )
             .await?;
             wf_run.external_session_id = boxed_sess.external_session_id();
@@ -2012,13 +2010,8 @@ impl IntelligenceRuntime {
                 ws,
                 resume_id,
                 task.spec.interaction_mode,
-                if task.spec.is_research() {
-                    PermissionMode::Supervised
-                } else {
-                    task.spec.permission_mode
-                },
+                &task.spec,
                 read_only_ws,
-                true,
             )
             .await?;
 
@@ -2138,7 +2131,7 @@ impl IntelligenceRuntime {
                         return Err(Error::Conflict("会话关闭未确认，保留调研工作区".into()));
                     }
                     *ctl.session.lock().unwrap() = None;
-                    if !task.spec.approval.delivery_required {
+                    if !task.spec.requires_delivery_approval() {
                         let _ = self
                             .land_task_deliverables(
                                 &CallerInfo::desktop(),
@@ -2217,7 +2210,7 @@ impl IntelligenceRuntime {
             *ctl.session.lock().unwrap() = None;
             let val_res = self.validate_candidate(&task.id).await?;
             *task = reload_task(ctx, &task.id).await?;
-            if val_res.is_passed() && !task.spec.approval.delivery_required {
+            if val_res.is_passed() && !task.spec.requires_delivery_approval() {
                 let _ = self
                     .land_task_deliverables(
                         &CallerInfo::desktop(),
@@ -2292,7 +2285,7 @@ impl IntelligenceRuntime {
                 "仍有未解决的审查意见或候选版本不匹配，请核对后重新验收".into(),
             ));
         }
-        if !task.spec.approval.delivery_required {
+        if !task.spec.requires_delivery_approval() {
             let _ = self
                 .land_task_deliverables(
                     &CallerInfo::desktop(),
@@ -2383,7 +2376,13 @@ impl IntelligenceRuntime {
                 } else {
                     InteractionMode::Build
                 },
-                permission_mode: if read_only_node { PermissionMode::Supervised } else {task.spec.permission_mode},
+                permission_mode: if node_ws.checkout_mode == CheckoutMode::InPlaceLocal {
+                    PermissionMode::Supervised
+                } else {
+                    task.spec.permission_mode
+                },
+                approved_commands: ctx.config().intelligence.approved_validation_commands,
+                restricted_paths: !task.spec.execution.allowed_paths.is_empty(),
                 model: profile.model.clone(),
                 system_instructions: Some(format!(
                     "当前执行工作流节点 [{}] ({})，职责角色：{}。",
@@ -3134,9 +3133,8 @@ async fn open_or_resume_agent_session(
     ws: &PreparedWorkspace,
     external_session_id: Option<&str>,
     interaction_mode: InteractionMode,
-    permission_mode: PermissionMode,
+    spec: &TaskSpec,
     read_only_workspace: bool,
-    allow_network: bool,
 ) -> Result<(Box<dyn AgentSession>, AgentCapabilities)> {
     let api_key = ctx.agent_secret(&profile.id).ok().flatten();
     let (adapter, caps) = create_adapter_for_profile(profile)
@@ -3149,12 +3147,18 @@ async fn open_or_resume_agent_session(
         workspace_root: ws.working_dir()?,
         git_common_dir: ws.agent_git_dir(),
         interaction_mode,
-        permission_mode,
+        permission_mode: if ws.checkout_mode == CheckoutMode::InPlaceLocal {
+            PermissionMode::Supervised
+        } else {
+            spec.permission_mode
+        },
+        approved_commands: ctx.config().intelligence.approved_validation_commands,
+        restricted_paths: !spec.execution.allowed_paths.is_empty(),
         model: profile.model.clone(),
         system_instructions: None,
         api_key,
         extra_args: Vec::new(),
-        allow_network,
+        allow_network: true,
         read_only_workspace,
     };
 
@@ -3358,7 +3362,6 @@ async fn check_task_workspace(spec: &TaskSpec, check_base_commit: bool) -> Resul
 
 fn apply_default_intelligence_settings(ctx: &AppContext, spec: &mut TaskSpec) {
     if spec.is_research() {
-        spec.permission_mode = PermissionMode::Supervised;
         spec.execution.max_repair_attempts = 0;
         spec.deliverables = vec![DeliverableKind::Summary, DeliverableKind::TestReport];
     }

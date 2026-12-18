@@ -104,6 +104,10 @@ pub struct SessionOpenRequest {
     pub extra_args: Vec<String>,
     pub allow_network: bool,
     pub read_only_workspace: bool,
+    /// Only explicitly approved validation commands may run unattended.
+    pub approved_commands: Vec<Vec<String>>,
+    /// Tasks with narrower path policies must request permission for mutations.
+    pub restricted_paths: bool,
 }
 
 #[derive(Clone, Debug)]

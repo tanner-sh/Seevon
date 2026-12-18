@@ -3,6 +3,7 @@ import { answerTurn, compactTitle, isEmptyPatch, reconcileAnswer, researchFollow
 import { createEventReader } from "../../lib/paging";
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { confirmTaskStart } from "./taskPermissions";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
@@ -715,8 +716,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const { task, aggregate, latestRun, nodeAttempts, checkpoints, queuedFollowups, approvals, latestValidation, artifacts, links, sessionLive } = workbench;
   const track = task.spec.track ?? "fast_thread";
   const interactionMode = task.spec.interactionMode ?? "build";
-  const permissionMode = task.spec.permissionMode ?? "auto_edit";
   const checkoutMode = latestRun?.checkoutMode ?? task.spec.checkoutMode ?? "isolated_worktree";
+  const permissionMode = checkoutMode === "in_place_local" ? "supervised" : task.spec.permissionMode ?? "auto_edit";
   const activeProfileId = latestRun?.activeProfileId ?? task.spec.defaultProfileId ?? "";
 
   const verifiedFresh = isValidationFresh(latestValidation, candidateHash) && workbench.deliveryReady!==false;
@@ -818,7 +819,11 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 <button
                   className="btn primary small-btn"
                   disabled={acting}
-                  onClick={() => void runAction(() => api.taskSubmit(task.id, task.revision), "已提交并开始执行")}
+                  onClick={async () => {
+                    if (await confirmTaskStart(checkoutMode)) {
+                      void runAction(() => api.taskSubmit(task.id, task.revision), "已提交并开始执行");
+                    }
+                  }}
                 >
                   <Play size={13} /> 提交执行
                 </button>
@@ -860,7 +865,11 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               <button
                 className="btn primary small-btn"
                 disabled={acting}
-                onClick={() => void runAction(() => api.taskRetry(task.id, task.revision), "已重新启动任务")}
+                onClick={async () => {
+                  if (await confirmTaskStart(checkoutMode)) {
+                    void runAction(() => api.taskRetry(task.id, task.revision), "已重新启动任务");
+                  }
+                }}
               >
                 <RotateCcw size={13} /> 重试
               </button>
@@ -1390,7 +1399,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             />
 
             <div className="workbench-composer-bar">
-              {(research || continueAnswer) ? <span className="pill small">只读调研</span> : <><button
+              {(research || continueAnswer) ? <span className="pill small">只读调研 · {permissionMode==="supervised"?"逐步审批":"自动读取"}</span> : <><button
                 type="button"
                 className={`composer-pill${interactionMode === "plan" ? " warn" : ""}`}
                 disabled={acting || track==="governed_workflow"}
@@ -1410,7 +1419,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 className="composer-select"
                 aria-label="运行中权限门禁"
                 value={permissionMode}
-                disabled={acting || track==="governed_workflow"}
+                disabled={acting || track==="governed_workflow" || checkoutMode === "in_place_local"}
                 onChange={(e) => {
                   const nextPerm = e.target.value as PermissionMode;
                   void runAction(

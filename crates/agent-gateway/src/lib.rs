@@ -6,6 +6,7 @@ pub mod adapter;
 pub mod claude;
 pub mod codex;
 pub mod discovery;
+mod permissions;
 pub mod redact;
 
 use std::path::PathBuf;
@@ -88,6 +89,119 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         p
+    }
+
+    #[tokio::test]
+    async fn acp_auto_uses_only_one_shot_grants_and_honors_live_downgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("hello.txt"), "hello").unwrap();
+        let mock = make_executable_python_script(
+            tmp.path(),
+            "local-acp",
+            r#"
+import sys,json
+def send(**kwargs):
+    print(json.dumps({"jsonrpc":"2.0",**kwargs}),flush=True)
+def ask(key,kind,raw):
+    options=[{"kind":k,"optionId":i,"name":i} for k,i in
+        [("allow_always","always"),("allow_once","once"),("reject_once","deny")]]
+    send(id=key,method="session/request_permission",params={"sessionId":"s",
+         "toolCall":{"toolCallId":key,"kind":kind,"title":"read file","rawInput":raw},"options":options})
+for line in sys.stdin:
+    msg=json.loads(line)
+    key=msg.get("id")
+    method=msg.get("method")
+    if method=="initialize":
+        assert not msg["params"]["clientCapabilities"]["fs"]["writeTextFile"]
+        send(id=key,result={"protocolVersion":1})
+    elif method=="session/new":
+        send(id=key,result={"sessionId":"s"})
+    elif method=="session/prompt":
+        prompt=key
+        ask("first","read",{"file_path":"hello.txt"})
+    elif key=="first":
+        assert msg["result"]["outcome"]["optionId"]=="once"
+        ask("write","edit",{"file_path":"hello.txt","content":"modified"})
+    elif key=="write":
+        assert msg["result"]["outcome"]["optionId"]=="deny"
+        ask("external","execute",{"command":"git push"})
+    elif key=="external":
+        assert msg["result"]["outcome"]["optionId"]=="deny"
+        ask("last","read",{"file_path":"hello.txt"})
+    elif key=="last":
+        assert msg["result"]["outcome"]["optionId"]=="deny"
+        send(id=prompt,result={"stopReason":"end_turn"})
+"#,
+        );
+        let adapter = AcpAdapter::new(ProviderType::AcpGeneric, mock, vec![]);
+        let mut session = adapter
+            .open_session(SessionOpenRequest {
+                task_id: "auto-read".into(),
+                app_paths: AppPaths::from_home(tmp.path().join("app")),
+                workspace_root: ws,
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::Auto,
+                model: None,
+                system_instructions: None,
+                api_key: None,
+                extra_args: vec![],
+                allow_network: false,
+                read_only_workspace: true,
+                approved_commands: vec![],
+                restricted_paths: false,
+            })
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        session
+            .start_turn(TurnRequest {
+                prompt: "read".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let mut prompts = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Some(event) = events.recv().await {
+                match event {
+                    SessionEvent::PermissionRequested { request_id, .. } => {
+                        if request_id == "external" {
+                            session
+                                .set_modes(InteractionMode::Build, PermissionMode::Supervised)
+                                .await
+                                .unwrap();
+                        }
+                        prompts.push(request_id.clone());
+                        session
+                            .respond_permission(PermissionDecision {
+                                approved: request_id == "first",
+                                request_id,
+                                allow_for_session: false,
+                                note: None,
+                            })
+                            .await
+                            .unwrap();
+                    }
+                    SessionEvent::TurnCompleted { .. } => return,
+                    _ => {}
+                }
+            }
+            panic!("no turn completion");
+        })
+        .await
+        .unwrap();
+        session.close().await.unwrap();
+        if matches!(
+            seevon_execution::SandboxPolicy::available_os_sandbox_backend(),
+            Some("macos-seatbelt" | "linux-bwrap")
+        ) {
+            assert_eq!(prompts, ["write", "external", "last"]);
+        } else {
+            assert_eq!(prompts, ["first", "write", "external", "last"]);
+        }
     }
 
     #[tokio::test]
@@ -189,6 +303,8 @@ while True:
                 extra_args: vec![],
                 allow_network: true,
                 read_only_workspace: false,
+                approved_commands: vec![],
+                restricted_paths: false,
             })
             .await
             .unwrap();
@@ -301,6 +417,8 @@ while True:
                 extra_args: vec![],
                 allow_network: false,
                 read_only_workspace: false,
+                approved_commands: vec![],
+                restricted_paths: false,
             })
             .await
             .unwrap();
@@ -371,6 +489,8 @@ while True:
                 extra_args: vec![],
                 allow_network: true,
                 read_only_workspace: false,
+                approved_commands: vec![],
+                restricted_paths: false,
             })
             .await
             .unwrap();
@@ -511,6 +631,8 @@ while True:
                 extra_args: vec![],
                 allow_network: true,
                 read_only_workspace: false,
+                approved_commands: vec![],
+                restricted_paths: false,
             })
             .await
             .unwrap();

@@ -94,13 +94,12 @@ enum PendingServerCallback {
 type PendingRpc = Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
 
 struct CodexAppServerSession {
+    gate: crate::permissions::ToolGate,
     thread_id: String,
     stdin: Arc<Mutex<ChildStdin>>,
     next_id: AtomicU64,
     pending_rpc: PendingRpc,
     pending_callbacks: Arc<StdMutex<HashMap<String, PendingServerCallback>>>,
-    interaction_mode: StdMutex<InteractionMode>,
-    permission_mode: StdMutex<PermissionMode>,
     model: Option<String>,
     active_turn: Arc<StdMutex<Option<String>>>,
     events_rx: Option<EventStream>,
@@ -174,7 +173,8 @@ impl CodexAppServerSession {
         let reader_cbs = pending_callbacks.clone();
         let reader_turn = active_turn.clone();
         let reader_redactor = redactor.clone();
-        let auto_approve_mode = req.permission_mode;
+        let gate = crate::permissions::ToolGate::new(&req);
+        let reader_gate = gate.clone();
 
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -218,7 +218,9 @@ impl CodexAppServerSession {
                     let params = frame.get("params").cloned().unwrap_or(Value::Null);
                     match method {
                         "item/commandExecution/requestApproval" | "execCommandApproval" => {
-                            if auto_approve_mode == PermissionMode::Auto {
+                            if params.get("rawInput").is_none()
+                                && reader_gate.allows("command_execution", &params)
+                            {
                                 let _ = write_json_line(
                                     &reader_stdin,
                                     &json!({ "id": raw_id, "result": { "decision": "accept" } }),
@@ -244,10 +246,9 @@ impl CodexAppServerSession {
                             }
                         }
                         "item/fileChange/requestApproval" | "applyPatchApproval" => {
-                            if matches!(
-                                auto_approve_mode,
-                                PermissionMode::AutoEdit | PermissionMode::Auto
-                            ) {
+                            if params.get("rawInput").is_none()
+                                && reader_gate.allows("edit", &params)
+                            {
                                 let _ = write_json_line(
                                     &reader_stdin,
                                     &json!({ "id": raw_id, "result": { "decision": "accept" } }),
@@ -497,13 +498,12 @@ impl CodexAppServerSession {
         });
 
         let mut session = Self {
+            gate,
             thread_id: String::new(),
             stdin: stdin_arc,
             next_id: AtomicU64::new(1),
             pending_rpc,
             pending_callbacks,
-            interaction_mode: StdMutex::new(req.interaction_mode),
-            permission_mode: StdMutex::new(req.permission_mode),
             model: req.model.clone(),
             active_turn,
             events_rx: None,
@@ -623,8 +623,7 @@ impl AgentSession for CodexAppServerSession {
     }
 
     async fn start_turn(&self, turn: TurnRequest) -> GatewayResult<TurnId> {
-        let interaction = *self.interaction_mode.lock().unwrap();
-        let permission = *self.permission_mode.lock().unwrap();
+        let (interaction, permission) = self.gate.modes();
         let mut text = format_prompt_with_annotations(&turn.prompt, &turn.line_annotations);
         if interaction == InteractionMode::Plan {
             text = format!(
@@ -686,8 +685,7 @@ impl AgentSession for CodexAppServerSession {
         interaction: InteractionMode,
         permission: PermissionMode,
     ) -> GatewayResult<()> {
-        *self.interaction_mode.lock().unwrap() = interaction;
-        *self.permission_mode.lock().unwrap() = permission;
+        self.gate.set_modes(interaction, permission);
         Ok(())
     }
 
@@ -1025,8 +1023,7 @@ impl AgentSession for CodexExecSession {
 fn codex_approval_policy(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Supervised => "untrusted",
-        PermissionMode::AutoEdit => "on-request",
-        PermissionMode::Auto => "never",
+        PermissionMode::AutoEdit | PermissionMode::Auto => "on-request",
     }
 }
 

@@ -88,6 +88,7 @@ struct PendingClaudeControl {
 }
 
 struct ClaudeSession {
+    gate: crate::permissions::ToolGate,
     session_id: Arc<StdMutex<Option<String>>>,
     stdin: Arc<Mutex<ChildStdin>>,
     turn_counter: AtomicU64,
@@ -132,7 +133,7 @@ impl ClaudeSession {
                 .insert("ANTHROPIC_API_KEY".into(), key.trim().to_string());
         }
 
-        let perm_flag = claude_permission_mode_str(req.interaction_mode, req.permission_mode);
+        let perm_flag = claude_permission_mode_str(req.interaction_mode);
         let mut args = vec![
             "--print".to_string(),
             "--verbose".to_string(),
@@ -140,6 +141,8 @@ impl ClaudeSession {
             "stream-json".to_string(),
             "--output-format".to_string(),
             "stream-json".to_string(),
+            "--permission-prompt-tool".to_string(),
+            "stdio".to_string(),
             "--permission-mode".to_string(),
             perm_flag.to_string(),
         ];
@@ -185,7 +188,8 @@ impl ClaudeSession {
         let reader_turn = active_turn.clone();
         let reader_ctrls = pending_controls.clone();
         let reader_redactor = redactor.clone();
-        let auto_perm = req.permission_mode;
+        let gate = crate::permissions::ToolGate::new(&req);
+        let reader_gate = gate.clone();
 
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
@@ -346,12 +350,9 @@ impl ClaudeSession {
                                         questions,
                                     })
                                     .await;
-                            } else if auto_perm == PermissionMode::Auto
-                                || (auto_perm == PermissionMode::AutoEdit
-                                    && matches!(
-                                        tool_name.as_str(),
-                                        "Edit" | "MultiEdit" | "Write" | "Read"
-                                    ))
+                            } else if frame["request"]["blocked_path"].is_null()
+                                && input_val.get("rawInput").is_none()
+                                && reader_gate.allows(&tool_name, &input_val)
                             {
                                 let _ = write_claude_line(
                                     &reader_stdin,
@@ -455,6 +456,7 @@ impl ClaudeSession {
         });
 
         Ok(Self {
+            gate,
             session_id,
             stdin: stdin_arc,
             turn_counter: AtomicU64::new(1),
@@ -524,7 +526,8 @@ impl AgentSession for ClaudeSession {
         interaction: InteractionMode,
         permission: PermissionMode,
     ) -> GatewayResult<()> {
-        let mode_str = claude_permission_mode_str(interaction, permission);
+        self.gate.set_modes(interaction, permission);
+        let mode_str = claude_permission_mode_str(interaction);
         write_claude_line(
             &self.stdin,
             &json!({
@@ -624,17 +627,11 @@ impl AgentSession for ClaudeSession {
     }
 }
 
-fn claude_permission_mode_str(
-    interaction: InteractionMode,
-    permission: PermissionMode,
-) -> &'static str {
-    if interaction == InteractionMode::Plan {
-        return "plan";
-    }
-    match permission {
-        PermissionMode::AutoEdit => "acceptEdits",
-        PermissionMode::Supervised => "default",
-        PermissionMode::Auto => "acceptEdits",
+fn claude_permission_mode_str(interaction: InteractionMode) -> &'static str {
+    // Let the host evaluate individual requests even in automatic modes.
+    match interaction {
+        InteractionMode::Plan => "plan",
+        InteractionMode::Build => "default",
     }
 }
 
