@@ -197,8 +197,7 @@ impl CheckpointStore {
                 let (tree_hash, files_changed, skipped) = self
                     .write_git_working_tree_via_temp_index(&ws.root_path)
                     .await?;
-                let commit_msg =
-                    format!("seevon checkpoint task={task_id} turn={turn_seq}: {summary}");
+                let commit_msg = format!("seevon checkpoint task={task_id} turn={turn_seq}");
                 let commit_hash = self
                     .create_rootless_commit(&ws.root_path, &tree_hash, &commit_msg)
                     .await?;

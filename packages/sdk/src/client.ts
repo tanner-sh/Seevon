@@ -1,3 +1,5 @@
+declare const __SEEVON_INTELLIGENCE__: boolean | undefined;
+
 import type {
   ActivityEvent,
   ActivityFeed,
@@ -93,6 +95,7 @@ import type {
   Task,
   TaskDiffView,
   TaskEventEnvelope,
+  TaskSourceReference,
   TaskStatus,
   TaskWorkbenchView,
   CreateTaskGroupInput,
@@ -235,6 +238,12 @@ export function createSeevonClient(transport: SeevonTransport) {
     taskGroupList: () => call<TaskGroupView[]>("task_group_list"),
     taskGroupCreate: (input: CreateTaskGroupInput) => call<CreateTaskGroupOutput>("task_group_create", { input }),
     taskGroupRetryFailed: (groupId: string) => call<RetryGroupOutput>("task_group_retry_failed", { groupId }),
+    taskSourceReferences: (id: string) => {
+      if (typeof __SEEVON_INTELLIGENCE__ !== "undefined" && !__SEEVON_INTELLIGENCE__) {
+        return Promise.reject(new Error("Unsupported operation"));
+      }
+      return call<TaskSourceReference[]>("task_source_references", { id });
+    },
     taskWorkbench: (id: string) => call<TaskWorkbenchView>("task_workbench", { id }),
     taskEvents: (taskId: string | null = null, afterSeq = 0, limit = 500) =>
       call<TaskEventEnvelope[]>("task_events", { taskId, afterSeq, limit }),

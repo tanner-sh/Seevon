@@ -22,6 +22,7 @@
 ## 专题方案与原型
 
 - [文件传输设计](file-transfers.md) · [交互原型](prototypes/transfers.html)：Jira / Confluence 附件队列、续传条件与异常核对。
+- [Beta 只读调研与关联追问](PRD.md#52-任务创建与-taskspec-v31-交互模型) · 调研模式、回答归档、引用核对和副本回收。
 - [智能体编排改进计划 v1](agent-orchestration-plan.md) · [交互原型](prototypes/orchestration.html)：Beta 多节点编排、必审模板、用户答复路由与合并冲突保护。
 - [自主任务工作区优化方案 v1](task-workspace-plan.md) · [交互原型](prototypes/task-workspace.html)：目录预检、[任务组规范推荐与共享](task-workspace-plan.md#本轮使用说明)、Git 子目录执行、文件副本与写回保护（原型含尚未上线设计，现状以文内「本轮使用说明」为准）。
 

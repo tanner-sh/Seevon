@@ -655,6 +655,14 @@ export interface IntelligenceSettingsView {
   daemon: DaemonStatus;
 }
 
+export interface TaskSourceReference {
+  label: string;
+  path: string | null;
+  line: number;
+  excerpt: string;
+  problem: string | null;
+}
+
 export interface TaskWorkbenchView {
   heldNodes?: string[];
   deliveryReady?: boolean;

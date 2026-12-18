@@ -365,6 +365,10 @@ impl Default for TaskSpec {
 }
 
 impl TaskSpec {
+    pub fn is_research(&self) -> bool {
+        self.track == ExecutionTrack::FastThread && self.workflow_id == "research-v1"
+    }
+
     /// 解析生效的工作区检出模式：未绑定本地仓库路径时自动使用 `ScratchWorkspace` 隔离沙箱（PRD §5.2）。
     pub fn effective_checkout_mode(&self) -> CheckoutMode {
         let has_repo_path = self

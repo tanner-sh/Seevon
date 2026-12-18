@@ -179,7 +179,7 @@ impl WorktreeManager {
                         &source.root,
                         source.head.as_deref(),
                         expected_base,
-                        approved_recipe_hashes,
+                        Some(approved_recipe_hashes),
                     )
                     .await?;
                 ws.working_subdir = sub;
@@ -204,7 +204,7 @@ impl WorktreeManager {
             repo_path,
             Some(base_commit),
             None,
-            approved_recipe_hashes,
+            Some(approved_recipe_hashes),
         )
         .await
     }
@@ -265,6 +265,69 @@ impl WorktreeManager {
         })
     }
 
+    /// 只读调研不执行仓库配方、复制缓存或引入环境文件。
+    pub async fn prepare_research(
+        &self,
+        task_id: &str,
+        path: &Path,
+        expected: Option<&str>,
+    ) -> Result<PreparedWorkspace> {
+        let (repo, sub) = crate::workspace_preview::resolve_repository(path).await?;
+        let mut ws = self
+            .prepare_isolated_worktree(
+                task_id,
+                None,
+                &repo.root,
+                repo.head.as_deref(),
+                expected,
+                None,
+            )
+            .await?;
+        ws.working_subdir = sub;
+        ws.working_dir()?;
+        Ok(ws)
+    }
+
+    /// 仅回收已结束的调研副本。保留隐藏检查点，拒绝强制删除或删除基线后的提交。
+    pub async fn release_research(&self, task: &str, ws: &PreparedWorkspace) -> Result<()> {
+        let blocked = || Error::Conflict("工作区归属不明或有本地内容，已保留".into());
+        let root = &ws.root_path;
+        let repo = ws.repo_path.as_deref().ok_or_else(blocked)?;
+        let base = ws.base_commit.as_deref().ok_or_else(blocked)?;
+        let branch = format!("seevon/task-{}", short_slug(task, 12));
+        if ws.checkout_mode != CheckoutMode::IsolatedWorktree
+            || *root != self.paths.worktrees_dir().join(sanitize_segment(task))
+            || root.is_symlink()
+            || self.paths.worktrees_dir().is_symlink()
+            || !root.join(".git").is_file()
+            || ws.branch_name.as_deref() != Some(&branch)
+            || resolve_git_common_dir(root).await? != resolve_git_common_dir(repo).await?
+            || git_stdout(root, &["symbolic-ref", "--short", "HEAD"]).await? != branch
+            || git_stdout(root, &["rev-parse", "HEAD"]).await? != base
+            || !git_stdout(
+                root,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--untracked-files=all",
+                ],
+            )
+            .await?
+            .is_empty()
+        {
+            return Err(blocked());
+        }
+        run_git(repo, &["merge-base", "--is-ancestor", base, "HEAD"]).await?;
+        run_git(repo, &["worktree", "remove", &root.to_string_lossy()]).await?;
+        run_git(
+            repo,
+            &["update-ref", "-d", &format!("refs/heads/{branch}"), base],
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn prepare_isolated_worktree(
         &self,
         task_id: &str,
@@ -272,7 +335,7 @@ impl WorktreeManager {
         repo_path: &Path,
         explicit_base_commit: Option<&str>,
         expected_new_base_commit: Option<&str>,
-        approved_recipe_hashes: &HashSet<String>,
+        approved_recipe_hashes: Option<&HashSet<String>>,
     ) -> Result<PreparedWorkspace> {
         let canon_repo = std::fs::canonicalize(repo_path).map_err(|e| {
             Error::Other(format!(
@@ -357,15 +420,19 @@ impl WorktreeManager {
         tokio::fs::create_dir_all(worktree_dir.join(".seevon").join("context")).await?;
 
         // 应用 `.seevon/worktree.toml` 与 `.worktreeinclude` 冷启动加速配方
-        let (cloned_caches, shared_env, pending_recipe_approval) = self
-            .apply_cold_start_recipe(
-                task_id,
-                &canon_repo,
-                &worktree_dir,
-                &git_common_dir,
-                approved_recipe_hashes,
-            )
-            .await?;
+        let (cloned_caches, shared_env, pending_recipe_approval) =
+            if let Some(approved_recipe_hashes) = approved_recipe_hashes {
+                self.apply_cold_start_recipe(
+                    task_id,
+                    &canon_repo,
+                    &worktree_dir,
+                    &git_common_dir,
+                    approved_recipe_hashes,
+                )
+                .await?
+            } else {
+                Default::default()
+            };
 
         Ok(PreparedWorkspace {
             working_subdir: PathBuf::new(),
@@ -882,7 +949,7 @@ fn is_safe_relative_repo_subpath(rel: &str) -> bool {
     true
 }
 
-fn is_sensitive_secret_filename(rel: &str) -> bool {
+pub(crate) fn is_sensitive_secret_filename(rel: &str) -> bool {
     let lower = Path::new(rel)
         .file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())

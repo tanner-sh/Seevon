@@ -1,0 +1,143 @@
+//! Resolve inline path:line references against regular blobs of the candidate tree.
+//! No Agent-supplied path is ever opened on the host or used as a Git argument.
+use crate::worktree::{PreparedWorkspace, run_git};
+use seevon_core::{Error, Result};
+use serde::Serialize;
+use std::path::Path;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceReference {
+    pub label: String,
+    pub path: Option<String>,
+    pub line: usize,
+    pub excerpt: String,
+    pub problem: Option<String>,
+}
+
+fn locations(answer: &str) -> Vec<(String, String, usize, usize)> {
+    let mut refs = Vec::new();
+    for word in answer.split(|c: char| !c.is_alphanumeric() && !"_./-:$".contains(c)) {
+        let Some((file, range)) = word.rsplit_once(':') else {
+            continue;
+        };
+        let file = file.strip_prefix("./").unwrap_or(file);
+        if !file.contains('.')
+            || file.starts_with(['/', '.'])
+            || file.contains("..")
+            || file.contains(':')
+            || file.len() > 512
+        {
+            continue;
+        }
+        let range = range.trim_end_matches('.');
+        let (start, end) = range.split_once('-').unwrap_or((range, range));
+        let (Ok(start), Ok(end)) = (start.parse::<usize>(), end.parse::<usize>()) else {
+            continue;
+        };
+        let item = (
+            word.trim_end_matches('.').to_string(),
+            file.to_string(),
+            start,
+            end,
+        );
+        if !refs.contains(&item) {
+            refs.push(item);
+        }
+        if refs.len() > 64 {
+            break;
+        }
+    }
+    refs
+}
+
+pub async fn resolve(
+    ws: &PreparedWorkspace,
+    tree: &str,
+    answer: &str,
+    preview: bool,
+) -> Result<Vec<SourceReference>> {
+    let refs = locations(answer);
+    if refs.is_empty() || ws.repo_path.is_none() {
+        return Ok(vec![]);
+    }
+    if !matches!(tree.len(), 40 | 64) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Other("无效的候选版本".into()));
+    }
+    let repo = ws.repo_path.as_ref().unwrap();
+    let listing = run_git(repo, &["ls-tree", "-rlz", tree]).await?;
+    let mut files = Vec::new();
+    for entry in listing.stdout.split(|b| *b == 0) {
+        let Ok(entry) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut fields = meta.split_whitespace();
+        if !matches!(fields.next(), Some("100644" | "100755"))
+            || fields.next() != Some("blob")
+            || ws.relative_to_scope(path).is_none()
+            || path.split('/').any(|p| p.starts_with('.'))
+            || crate::worktree::is_sensitive_secret_filename(path)
+        {
+            continue;
+        }
+        if let (Some(oid), Some(size)) = (fields.next(), fields.next())
+            && size.parse::<usize>().is_ok_and(|n| n <= 1024 * 1024)
+        {
+            files.push((path, oid));
+        }
+    }
+    let mut result = vec![];
+    for (label, file, line, end) in refs {
+        let mut reference = SourceReference {
+            label,
+            path: None,
+            line,
+            excerpt: String::new(),
+            problem: None,
+        };
+        let matches = files
+            .iter()
+            .filter(|(path, _)| Path::new(path).ends_with(&file))
+            .collect::<Vec<_>>();
+        let exact = matches
+            .iter()
+            .find(|(p, _)| *p == file || ws.relative_to_scope(p) == Some(&file));
+        if result.len() >= 64 {
+            reference.problem = Some("超过 64 条引用，未全部核查".into());
+        } else if matches.is_empty() {
+            reference.problem = Some("版本或范围内没有可预览的文件".into());
+        } else if matches.len() > 1 && exact.is_none() {
+            reference.problem = Some("存在同名文件，请补充相对路径".into());
+        } else {
+            let (path, oid) = exact.copied().unwrap_or(matches[0]);
+            let blob = run_git(repo, &["cat-file", "blob", oid]).await?;
+            if let Ok(text) = std::str::from_utf8(&blob.stdout)
+                && !text.contains('\0')
+                && line > 0
+                && end >= line
+                && end <= text.lines().count()
+            {
+                reference.path = Some(path.to_string());
+                if preview {
+                    reference.excerpt = text
+                        .lines()
+                        .skip(line - 1)
+                        .take((end - line + 1).min(20))
+                        .enumerate()
+                        .map(|(i, s)| {
+                            format!("{}  {}", line + i, s.chars().take(240).collect::<String>())
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                }
+            } else {
+                reference.problem = Some("行号越界或文件不是文本".into());
+            }
+        }
+        result.push(reference);
+    }
+    Ok(result)
+}

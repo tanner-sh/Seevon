@@ -297,6 +297,7 @@ pub fn run() {
         tasks::task_list,
         tasks::task_get,
         tasks::task_workbench,
+        tasks::task_source_references,
         tasks::task_coordinate,
         tasks::task_workspace_preview,
         tasks::task_group_list,

@@ -1,3 +1,5 @@
+import { Answer } from "./Answer";
+import {answerTurn,isEmptyPatch} from "./research";
 import { PageHeader } from "../../components/PageHeader";
 import { Time } from "../../components/Time";
 import { useEffect, useMemo, useState } from "react";
@@ -33,7 +35,7 @@ const KIND_FILTERS: { id: "all" | ArtifactKind; label: string }[] = [
   { id: "merge_request", label: "GitLab MR" },
   { id: "document", label: "知识库文档" },
   { id: "test_report", label: "测试报告" },
-  { id: "summary", label: "执行摘要" },
+  { id: "summary", label: "报告与摘要" },
 ];
 
 /** 交付物归档与一键落盘页（PRD §4.2 / §11 / §12：MR、补丁、知识库文档、测试报告与独立验收回执）。 */
@@ -98,7 +100,7 @@ export function ArtifactsPage() {
 
   return (
     <section className="page">
-      <PageHeader title="交付物" description="查看经 D-10 独立验收绑定的补丁、GitLab Merge Request、知识库文档与客观测试证据。" />
+      <PageHeader title="交付物" description="查看分析报告、代码补丁、合并请求、知识库文档与独立验收记录。" />
 
       <div className="list-meta" style={{ gap: 10, flexWrap: "wrap" }}>
         <div className="segmented">
@@ -150,7 +152,7 @@ export function ArtifactsPage() {
                         <span className="pill small">{ARTIFACT_KIND_LABELS[a.kind] ?? a.kind}</span>
                         {a.verified && (
                           <span className="tone-chip ok">
-                            <ShieldCheck size={11} /> D-10 已验真
+                            <ShieldCheck size={11} /> 已归档
                           </span>
                         )}
                         {a.candidateHash && (
@@ -166,7 +168,7 @@ export function ArtifactsPage() {
                       <Eye size={13} /> 预览
                     </button>
 
-                    {a.kind === "patch" && a.verified && (
+                    {a.kind === "patch" && !isEmptyPatch(a) && a.verified && (
                       <button
                         type="button"
                         className="btn small-btn"
@@ -220,12 +222,25 @@ export function ArtifactsPage() {
 }
 
 function ArtifactPreviewModal({ artifact, onClose }: { artifact: Artifact; onClose: () => void }) {
+  const [answer,setAnswer]=useState("");
   const [diff, setDiff] = useState<TaskDiffView | null>(null);
-  const [loading, setLoading] = useState(artifact.kind === "patch");
+  const [loading, setLoading] = useState(artifact.kind === "patch" && !isEmptyPatch(artifact));
   const [diffError, setDiffError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (artifact.kind !== "patch") return;
+    const turn=answerTurn(artifact);
+    setAnswer("");
+    setDiffError(null);
+    if(turn){
+      let live=true;
+      setLoading(true);
+      api.taskWorkbench(artifact.taskId).then(view=>{
+        const cp=view.checkpoints.find(c=>c.turnSeq===turn && c.treeHash===artifact.candidateHash);
+        if(live && cp)setAnswer(cp.summary);
+      }).catch(e=>{if(live)setDiffError(errorMessage(e))}).finally(()=>{if(live)setLoading(false)});
+      return ()=>{live=false};
+    }
+    if (artifact.kind !== "patch" || isEmptyPatch(artifact)) return;
     let active = true;
     setLoading(true);
     api.taskDiff(artifact.taskId, "branch")
@@ -251,7 +266,8 @@ function ArtifactPreviewModal({ artifact, onClose }: { artifact: Artifact; onClo
           {artifact.candidateHash && <span className="muted small">候选哈希：<code>{artifact.candidateHash}</code></span>}
           {artifact.storageRef && <span className="muted small">存储引用：<code>{artifact.storageRef}</code></span>}
         </div>
-        {artifact.summary && <p className="pre-wrap small">{artifact.summary}</p>}
+        {answer && <Answer text={answer} title={artifact.title} complete/>}
+        {!answer && artifact.summary && <p className="pre-wrap small">{artifact.summary}</p>}
         {loading && <Skeleton lines={4} />}
         {diffError && <ErrorBox message={diffError} compact />}
         {diff && diff.rawPatch && <CodeSnippet label={`补丁内容（+${diff.totalAdditions} / -${diff.totalDeletions}）`} code={diff.rawPatch} />}

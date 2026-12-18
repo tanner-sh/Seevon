@@ -438,7 +438,7 @@ while True:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}}) + "\n")
         sys.stdout.flush()
     elif method == "session/new":
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-acp-99"}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-acp-99", "configOptions":[{"category":"model","currentValue":json.dumps(["local","demo-model"])}]}}) + "\n")
         sys.stdout.flush()
     elif method == "session/prompt":
         prompt_req_id = mid
@@ -472,6 +472,13 @@ while True:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": "fs-w", "method": "fs/write_text_file", "params": {"path": "hello.txt", "content": f"updated:{chosen}"}}) + "\n")
         sys.stdout.flush()
     elif mid == "fs-w":
+        for update in [
+            {"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"private"}},
+            {"sessionUpdate":"tool_call","kind":"search","toolCallId":"tool-1","status":"pending"},
+            {"sessionUpdate":"tool_call_update","toolCallId":"tool-1","status":"failed"},
+            {"sessionUpdate":"usage_update","used":120,"size":1024}
+        ]:
+            print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-acp-99","update":update}}))
         sys.stdout.write(json.dumps({
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -522,8 +529,19 @@ while True:
             .unwrap();
 
         let mut agy_done = String::new();
+        let (mut model_seen, mut usage_seen, mut tool_seen) = (false, false, false);
         while let Some(ev) = agy_ev.recv().await {
             match ev {
+                SessionEvent::ContextUsage { model, used, size } => {
+                    model_seen |= model.as_deref() == Some("demo-model");
+                    usage_seen |= used == Some(120) && size == Some(1024);
+                }
+                SessionEvent::MessageDelta { stream_kind, .. } => {
+                    assert_ne!(stream_kind, "reasoning")
+                }
+                SessionEvent::ToolCompleted { tool_name, ok, .. } => {
+                    tool_seen |= !ok && tool_name == "search";
+                }
                 SessionEvent::PermissionRequested { request_id, .. } => {
                     agy_sess
                         .respond_permission(PermissionDecision {
@@ -542,6 +560,7 @@ while True:
                 _ => {}
             }
         }
+        assert!(model_seen && usage_seen && tool_seen);
         assert_eq!(agy_done, "ACP 全双工改造完成");
         assert_eq!(
             std::fs::read_to_string(ws.join("hello.txt")).unwrap(),

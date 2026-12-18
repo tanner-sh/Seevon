@@ -229,6 +229,7 @@ impl AcpSession {
         let auto_perm = req.permission_mode;
 
         tokio::spawn(async move {
+            let mut tools = HashMap::<String, String>::new();
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
@@ -446,41 +447,73 @@ impl AcpSession {
                                     .await;
                             }
                         }
-                        "agent_thought_chunk" => {
-                            if let Some(txt) =
-                                update.pointer("/content/text").and_then(Value::as_str)
-                                && !txt.is_empty()
-                            {
+                        "usage_update" => {
+                            let _ = reader_ev
+                                .send(SessionEvent::ContextUsage {
+                                    model: None,
+                                    used: update["used"].as_u64(),
+                                    size: update["size"].as_u64(),
+                                })
+                                .await;
+                        }
+                        "config_option_update" => {
+                            if let Some(model) = acp_model(&update) {
                                 let _ = reader_ev
-                                    .send(SessionEvent::MessageDelta {
-                                        turn_id: cur_tid,
-                                        item_id: "acp-thought".into(),
-                                        stream_kind: "reasoning".into(),
-                                        delta: reader_redactor.redact(txt),
+                                    .send(SessionEvent::ContextUsage {
+                                        model: Some(reader_redactor.redact(&model)),
+                                        used: None,
+                                        size: None,
                                     })
                                     .await;
                             }
                         }
                         "tool_call" | "tool_call_update" => {
-                            let status = update.get("status").and_then(Value::as_str).unwrap_or("");
-                            if matches!(status, "completed" | "failed") {
-                                let title = update
-                                    .get("title")
-                                    .or_else(|| update.get("toolCallId"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("acp_tool");
+                            let id = update["toolCallId"].as_str().unwrap_or_default();
+                            let kind = update["kind"].as_str().filter(|s| {
+                                matches!(
+                                    *s,
+                                    "read"
+                                        | "edit"
+                                        | "delete"
+                                        | "move"
+                                        | "search"
+                                        | "execute"
+                                        | "think"
+                                        | "fetch"
+                                        | "switch_mode"
+                                        | "other"
+                                )
+                            });
+                            if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+                                let prior = tools.remove(id);
+                                let tool = kind.or(prior.as_deref()).unwrap_or("other");
+                                let summary = match tool {
+                                    "read" => "读取文件",
+                                    "edit" => "编辑文件",
+                                    "delete" => "删除文件",
+                                    "move" => "移动文件",
+                                    "search" => "搜索代码",
+                                    "execute" => "运行命令",
+                                    "fetch" => "获取资料",
+                                    "switch_mode" => "切换模式",
+                                    "think" => "分析",
+                                    "other" => "工具调用",
+                                    _ => "工具调用",
+                                };
                                 let _ = reader_ev
                                     .send(SessionEvent::ToolCompleted {
                                         turn_id: cur_tid,
-                                        tool_name: update
-                                            .get("kind")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("acp_tool")
-                                            .to_string(),
-                                        summary: reader_redactor.redact(title),
-                                        ok: status == "completed",
+                                        tool_name: tool.into(),
+                                        summary: summary.into(),
+                                        ok: update["status"] == "completed",
                                     })
                                     .await;
+                            } else if let Some(kind) = kind
+                                && !id.is_empty()
+                                && id.len() < 256
+                                && tools.len() < 512
+                            {
+                                tools.insert(id.into(), kind.into());
                             }
                         }
                         "plan" => {
@@ -558,19 +591,20 @@ impl AcpSession {
 
         // 2. 创建或恢复 ACP 会话（`session/new` / `session/load`）
         let cwd_str = req.workspace_root.to_string_lossy().to_string();
-        let session_id = match load_session_id {
+        let (session_id, settings) = match load_session_id {
             Some(existing_sid) => {
-                sess.rpc_call_bounded(
-                    "session/load",
-                    json!({
-                        "sessionId": existing_sid,
-                        "cwd": cwd_str,
-                        "mcpServers": [],
-                    }),
-                    ACP_HANDSHAKE_TIMEOUT,
-                )
-                .await?;
-                existing_sid
+                let settings = sess
+                    .rpc_call_bounded(
+                        "session/load",
+                        json!({
+                            "sessionId": existing_sid,
+                            "cwd": cwd_str,
+                            "mcpServers": [],
+                        }),
+                        ACP_HANDSHAKE_TIMEOUT,
+                    )
+                    .await?;
+                (existing_sid, settings)
             }
             None => {
                 let res = sess
@@ -583,14 +617,26 @@ impl AcpSession {
                         ACP_HANDSHAKE_TIMEOUT,
                     )
                     .await?;
-                res.get("sessionId")
+                let sid = res
+                    .get("sessionId")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         GatewayError::Protocol("ACP session/new 未返回 sessionId".into())
                     })?
-                    .to_string()
+                    .to_string();
+                (sid, res)
             }
         };
+        if let Some(model) = acp_model(&settings) {
+            let _ = sess
+                .ev_tx
+                .send(SessionEvent::ContextUsage {
+                    model: Some(sess.redactor.redact(&model)),
+                    used: None,
+                    size: None,
+                })
+                .await;
+        }
 
         let _ = sess
             .ev_tx
@@ -898,6 +944,26 @@ pub fn resolve_jailed_workspace_path(
     }
 
     Ok(normalized)
+}
+
+fn acp_model(settings: &Value) -> Option<String> {
+    let current = settings["configOptions"]
+        .as_array()
+        .and_then(|opts| {
+            opts.iter()
+                .find(|o| o["category"] == "model" || o["id"] == "model")
+        })
+        .and_then(|o| o["currentValue"].as_str())
+        .or_else(|| settings.pointer("/models/currentModelId")?.as_str())?;
+    let name = serde_json::from_str::<(String, String)>(current)
+        .map(|(_, m)| m)
+        .unwrap_or_else(|_| current.into());
+    (!name.is_empty()
+        && name.len() <= 160
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_./:".contains(c)))
+    .then_some(name)
 }
 
 fn id_str(v: &Value) -> String {

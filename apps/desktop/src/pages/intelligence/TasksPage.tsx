@@ -157,10 +157,10 @@ export function TasksPage() {
                       <span className="ellipsis grow">{t.title}</span>
                       <TaskStatusPill status={t.status} small />
                     </span>
-                    <span className="doc-item-excerpt muted small">{t.objective}</span>
+                    {t.title!==t.objective && <span className="doc-item-excerpt muted small">{t.objective}</span>}
                     <span className="muted small">
                       {t.spec.groupTitle ? `组:${t.spec.groupTitle} · ` : ""}
-                      {TRACK_LABELS[track]} · v{t.revision} · <Time value={t.updatedAt} />
+                      {t.spec.workflowId==="research-v1"?"只读调研":TRACK_LABELS[track]} · v{t.revision} · <Time value={t.updatedAt} />
                     </span>
                   </button>
                 </li>

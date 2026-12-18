@@ -178,6 +178,11 @@ pub enum SessionEvent {
         request_id: String,
         questions: Vec<UserQuestion>,
     },
+    ContextUsage {
+        model: Option<String>,
+        used: Option<u64>,
+        size: Option<u64>,
+    },
     UsageUpdated {
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,

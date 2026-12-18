@@ -1812,6 +1812,12 @@ async fn dispatch_inner(
             out(ctx.run_ws(move |ws| ws.get_task(&id)).await?)
         }
         #[cfg(feature = "intelligence")]
+        "task_source_references" => {
+            guard_privileged_read("tasks", "核对回答引用")?;
+            let id = req_str(&params, "id")?;
+            out(ctx.intelligence().source_references(&id).await?)
+        }
+        #[cfg(feature = "intelligence")]
         "task_workbench" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
@@ -2896,6 +2902,8 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     #[cfg(feature = "intelligence")]
     "task_workbench",
     #[cfg(feature = "intelligence")]
+    "task_source_references",
+    #[cfg(feature = "intelligence")]
     "task_events",
     #[cfg(feature = "intelligence")]
     "task_diff",
@@ -3240,6 +3248,7 @@ mod tests {
                 "task_list",
                 "task_get",
                 "task_workbench",
+                "task_source_references",
                 "task_events",
                 "task_diff",
                 "task_create",

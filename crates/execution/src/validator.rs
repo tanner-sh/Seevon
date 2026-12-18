@@ -32,6 +32,18 @@ impl IndependentValidator {
         ws: &PreparedWorkspace,
         approved_commands: &[Vec<String>],
     ) -> Result<ValidationResult> {
+        self.validate_with_answer(task_id, spec, ws, approved_commands, None)
+            .await
+    }
+
+    pub async fn validate_with_answer(
+        &self,
+        task_id: &str,
+        spec: &TaskSpec,
+        ws: &PreparedWorkspace,
+        approved_commands: &[Vec<String>],
+        answer: Option<&seevon_domain::TaskCheckpoint>,
+    ) -> Result<ValidationResult> {
         let working_dir = ws.working_dir()?;
         let now = chrono::Utc::now().timestamp_millis();
         let (candidate_hash, skipped) = self.checkpoints.snapshot_workspace_tree_hash(ws).await?;
@@ -118,8 +130,9 @@ impl IndependentValidator {
         }
 
         // 3. 客观构建与测试命令（按显式结构化配置 -> 项目标准构建清单自动识别）
-        let effective_commands: Vec<Vec<String>> = if !spec.execution.validation_commands.is_empty()
-        {
+        let effective_commands: Vec<Vec<String>> = if spec.is_research() {
+            Vec::new()
+        } else if !spec.execution.validation_commands.is_empty() {
             spec.execution.validation_commands.clone()
         } else if !approved_commands.is_empty() {
             approved_commands.to_vec()
@@ -181,7 +194,7 @@ impl IndependentValidator {
                     }
                 }
             }
-        } else if ws.checkout_mode == CheckoutMode::ScratchWorkspace {
+        } else if ws.checkout_mode == CheckoutMode::ScratchWorkspace && !spec.is_research() {
             // 无代码仓库的调研/文档沙箱：校验已生成非空的输出文档或报告文件
             let doc_count = count_non_empty_scratch_outputs(&ws.root_path).await;
             checks.push(ValidationCheckResult {
@@ -202,6 +215,71 @@ impl IndependentValidator {
 
         // 若执行验证过程中某个测试命令在工作区留下了脏产物，再次采样确保候选哈希精确反映验证后工作区
         let (post_hash, post_skipped) = self.checkpoints.snapshot_workspace_tree_hash(ws).await?;
+        if spec.is_research() {
+            let base = if let Some(commit) = &ws.base_commit {
+                crate::worktree::git_stdout(
+                    &ws.root_path,
+                    &["rev-parse", &format!("{commit}^{{tree}}")],
+                )
+                .await?
+            } else {
+                sha256_hex(&[])
+            };
+            let clean = base == candidate_hash
+                && base == post_hash
+                && skipped.is_empty()
+                && post_skipped.is_empty();
+            checks.push(ValidationCheckResult {
+                check_id: "readonly-zero-diff".into(),
+                passed: clean,
+                required: true,
+                summary: if clean {
+                    "只读调研未更改工作区"
+                } else {
+                    "工作区偏离基线，禁止归档"
+                }
+                .into(),
+                ..Default::default()
+            });
+            let answer =
+                answer.filter(|c| c.tree_hash == post_hash && !c.summary.trim().is_empty());
+            checks.push(ValidationCheckResult {
+                check_id: "answer-present".into(),
+                passed: answer.is_some(),
+                required: true,
+                summary: if answer.is_some() {
+                    "已收到本轮回答，业务结论待核实"
+                } else {
+                    "本轮没有可归档的回答"
+                }
+                .into(),
+                output_excerpt: answer
+                    .map(|c| sha256_hex(c.summary.as_bytes()))
+                    .unwrap_or_default(),
+                ..Default::default()
+            });
+            if let Some(cp) = answer {
+                let refs = crate::references::resolve(ws, &post_hash, &cp.summary, false).await?;
+                let issues = refs
+                    .iter()
+                    .filter_map(|r| r.problem.as_ref().map(|p| format!("{} · {p}", r.label)))
+                    .collect::<Vec<_>>();
+                if !refs.is_empty() {
+                    checks.push(ValidationCheckResult {
+                        check_id: "source-locations".into(),
+                        required: false,
+                        passed: issues.is_empty(),
+                        summary: format!(
+                            "{} / {} 处引用已定位到候选版本，仅核对路径和行号",
+                            refs.len() - issues.len(),
+                            refs.len()
+                        ),
+                        output_excerpt: issues.join("\n"),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
         if !ws.working_subdir.as_os_str().is_empty() {
             let canon_working_dir =
                 std::fs::canonicalize(&working_dir).unwrap_or_else(|_| working_dir.clone());

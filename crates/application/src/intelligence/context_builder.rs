@@ -77,6 +77,46 @@ pub async fn build_context_snapshot(
         if r.is_empty() || !seen.insert(r.to_string()) {
             continue;
         }
+        if task.spec.is_research()
+            && let Some(parent) = r.strip_prefix("task:")
+        {
+            let id = parent.to_string();
+            let prior = ctx
+                .run_ws(move |ws| ws.load_task_aggregate(&id))
+                .await?
+                .ok_or_else(|| seevon_core::Error::Conflict("找不到追问来源任务".into()))?;
+            let source = prior
+                .task
+                .as_ref()
+                .filter(|t| t.status == seevon_domain::TaskStatus::Delivered)
+                .ok_or_else(|| seevon_core::Error::Conflict("追问来源尚未交付".into()))?;
+            let cp = prior
+                .checkpoints
+                .iter()
+                .rev()
+                .find(|c| {
+                    Some(&c.tree_hash) == prior.candidate_hash.as_ref()
+                        && !c.summary.trim().is_empty()
+                })
+                .ok_or_else(|| seevon_core::Error::Conflict("没有可用的原回答".into()))?;
+            let body = format!(
+                "上轮问题：{}\n上轮回答（请核对当前版本）：{}",
+                source.objective, cp.summary
+            );
+            sections.push(wrap_untrusted_external(
+                "prior-answer",
+                &truncate_chars(&body, MAX_ITEM_CHARS),
+            ));
+            items.push(ContextSnapshotItem {
+                kind: "task".into(),
+                id: parent.into(),
+                title: source.title.clone(),
+                version_or_sha: cp.tree_hash.clone(),
+                content_hash: sha256_hex(body.as_bytes()),
+                untrusted_external: true,
+            });
+            continue;
+        }
         if let Some((item, rendered)) = resolve_single_ref(ctx, r, workspace_root).await {
             items.push(item);
             sections.push(rendered);

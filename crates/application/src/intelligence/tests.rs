@@ -2641,3 +2641,172 @@ async fn real_local_agent_e2e_smoke() {
     assert!(dag_status.delivery_ready);
     assert!(dag_status.latest_validation.as_ref().unwrap().is_passed());
 }
+
+#[tokio::test]
+async fn research_archives_answer_and_resolves_pinned_sources_after_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("home"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    ctx.mark_as_daemon_host();
+    let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
+    let mock = make_executable_python(
+        tmp.path(),
+        "local-reader",
+        r#"
+import json,sys,pathlib
+for line in sys.stdin:
+    frame=json.loads(line)
+    if frame.get("type")=="user":
+        try:
+            pathlib.Path("src/lib.rs").write_text("unauthorized")
+        except OSError:
+            pass
+        else:
+            raise RuntimeError("workspace was writable")
+        print(json.dumps({"type":"assistant","session_id":"local","message":{"content":[{"type":"text","text":"**Greeting** `src/lib.rs:2` and `lib.rs:99`"}]}}),flush=True)
+        print(json.dumps({"type":"result","subtype":"success","session_id":"local","is_error":False}),flush=True)
+"#,
+    );
+    let desktop = CallerInfo::desktop();
+    let profile = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({"input":{
+            "name":"local reader","providerType":"claude_code","executablePath":mock,"enabled":true
+        }}),
+    )
+    .await
+    .unwrap();
+    let spec = TaskSpec {
+        objective: "Explain greeting".into(),
+        workflow_id: "research-v1".into(),
+        track: ExecutionTrack::FastThread,
+        checkout_mode: CheckoutMode::IsolatedWorktree,
+        default_profile_id: Some(profile["id"].as_str().unwrap().into()),
+        approval: TaskApprovalPolicy {
+            plan_required: false,
+            delivery_required: false,
+        },
+        execution: TaskExecutionConfig {
+            workspace_path: Some(repo.to_string_lossy().into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let task = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({"input":{"title":"Greeting","submit":true,"spec":spec}}),
+    )
+    .await;
+    if seevon_execution::SandboxPolicy::available_os_sandbox_backend().is_none() {
+        assert!(task.is_err());
+        return;
+    }
+    let task = task.unwrap();
+    let id = task["id"].as_str().unwrap();
+    wait_for_status(&ctx, id, &[TaskStatus::Delivered]).await;
+    let wb = wait_for_idle_workbench(&ctx, id).await;
+    assert!(wb.delivery_ready);
+    assert!(wb.latest_run.unwrap().worktree_path.is_none());
+    assert!(!paths.worktrees_dir().join(id).exists());
+    assert_eq!(wb.artifacts.len(), 2);
+    let answer = wb
+        .artifacts
+        .iter()
+        .find(|a| a.kind == seevon_domain::ArtifactKind::Summary)
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(answer.storage_ref.as_ref().unwrap())
+            .unwrap()
+            .contains("**Greeting**")
+    );
+    let checks = wb.latest_validation.unwrap().checks;
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.check_id == "source-locations" && !c.required && !c.passed)
+    );
+    std::fs::write(repo.join("src/lib.rs"), "different").unwrap();
+    let refs = dispatch(&ctx, &desktop, "task_source_references", json!({"id":id}))
+        .await
+        .unwrap();
+    assert_eq!(refs[0]["path"], "src/lib.rs");
+    assert!(refs[0]["excerpt"].as_str().unwrap().contains("hello"));
+    assert!(!refs[1]["problem"].is_null());
+    assert!(
+        dispatch(
+            &ctx,
+            &CallerInfo::mcp("client", None),
+            "task_source_references",
+            json!({"id":id})
+        )
+        .await
+        .is_err()
+    );
+
+    let mut followup = spec;
+    followup.context_refs = vec![format!("task:{id}")];
+    followup.approval.delivery_required = true;
+    let next = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({"input":{"title":"Follow up","submit":true,"spec":followup}}),
+    )
+    .await
+    .unwrap();
+    let next_id = next["id"].as_str().unwrap();
+    wait_for_status(&ctx, next_id, &[TaskStatus::AwaitingApproval]).await;
+    let pending = wait_for_idle_workbench(&ctx, next_id).await;
+    let path = PathBuf::from(pending.latest_run.unwrap().worktree_path.unwrap());
+    assert!(path.is_dir());
+    let marker = path.join("untracked.txt");
+    std::fs::write(&marker, "keep").unwrap();
+    let mgr = seevon_execution::WorktreeManager::new(paths.clone());
+    let ws: seevon_execution::PreparedWorkspace = serde_json::from_slice(
+        &std::fs::read(
+            paths
+                .artifacts_dir()
+                .join(next_id)
+                .join("workspace-meta.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(mgr.release_research(next_id, &ws).await.is_err());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "keep");
+    std::fs::remove_file(marker).unwrap();
+    let result = dispatch(
+        &ctx,
+        &desktop,
+        "task_land_deliverables",
+        json!({"id":next_id,"input":{"completeTask":true,"syncJiraComment":false}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["task"]["status"], "DELIVERED");
+    assert!(!path.exists());
+    assert!(
+        dispatch(
+            &ctx,
+            &desktop,
+            "task_steer",
+            json!({"id":next_id,"message":"late"})
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        wait_for_idle_workbench(&ctx, id).await.task.revision,
+        wb.task.revision
+    );
+}

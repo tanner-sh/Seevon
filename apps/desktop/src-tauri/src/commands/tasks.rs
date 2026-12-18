@@ -31,6 +31,11 @@ pub async fn task_get(state: State<'_, AppState>, id: String) -> Result<Value> {
 }
 
 #[tauri::command]
+pub async fn task_source_references(state: State<'_, AppState>, id: String) -> Result<Value> {
+    desk_rpc(&state, "task_source_references", json!({ "id": id })).await
+}
+
+#[tauri::command]
 pub async fn task_workbench(state: State<'_, AppState>, id: String) -> Result<Value> {
     desk_rpc(&state, "task_workbench", json!({ "id": id })).await
 }

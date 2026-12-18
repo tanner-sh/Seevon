@@ -1,6 +1,7 @@
 //! Seevon 隔离执行与非 Agent 独立验收底座（无 Tauri 或本地数据库框架耦合，供本地守护进程与分布式 Runner 共享）。
 
 pub mod checkpoint;
+pub mod references;
 pub mod sandbox;
 pub mod validator;
 pub mod workspace_preview;

@@ -152,7 +152,45 @@ pub async fn land_deliverables(
         .ok_or_else(|| Error::Conflict("缺少独立验收记录".into()))?;
 
     let cp_store = CheckpointStore::new(ctx.paths.clone());
-    let (live_tree_hash, _) = cp_store.snapshot_workspace_tree_hash(ws).await?;
+    let answer = agg
+        .checkpoints
+        .iter()
+        .rev()
+        .find(|c| c.tree_hash == verified_hash && !c.summary.trim().is_empty());
+    let research = task.spec.is_research();
+    if research {
+        let digest = answer.map(|cp| sha256_hex(cp.summary.as_bytes()));
+        if !validation.checks.iter().any(|c| {
+            c.check_id == "answer-present" && c.passed && Some(&c.output_excerpt) == digest.as_ref()
+        }) {
+            return Err(Error::Conflict("调研回答已变化，请重新验收".into()));
+        }
+    }
+    // 回收后的只读任务仅可重放已归档回执，不能从失效工作区发起新写入。
+    if research && task.status == TaskStatus::Delivered && !ws.root_path.exists() {
+        if input.apply_patch_to_repo
+            || input.gitlab_project.is_some()
+            || input.publish_wiki_parent_id.is_some()
+            || input.deliverables.as_ref().is_some_and(|k| !k.is_empty())
+        {
+            return Err(Error::Conflict(
+                "调研工作区已回收，请从回答保存笔记或知识库".into(),
+            ));
+        }
+        return Ok(LandDeliverablesOutput {
+            task,
+            artifacts: agg.artifacts,
+            applied_patch_target: None,
+            jira_comment_synced: None,
+            source_todo_completed: None,
+        });
+    }
+    let (live_tree_hash, skipped) = cp_store.snapshot_workspace_tree_hash(ws).await?;
+    if research && !skipped.is_empty() {
+        return Err(Error::Conflict(
+            "存在未纳入验收的工作区内容，禁止归档".into(),
+        ));
+    }
     if live_tree_hash != verified_hash {
         return Err(Error::Conflict(format!(
             "工作区文件在验收后发生了未验证变更（验收哈希 {} vs 当前实时哈希 {}），请重新运行独立验收后再交付",
@@ -189,6 +227,48 @@ pub async fn land_deliverables(
             requested_kinds.push(DeliverableKind::Summary);
         }
     }
+
+    let no_changes = if let Some(base) = ws.base_commit.as_deref() {
+        run_git_cmd(
+            &ws.root_path,
+            &["rev-parse", &format!("{base}^{{tree}}")],
+            &[],
+        )
+        .await?
+        .trim()
+            == verified_hash
+    } else {
+        false
+    };
+    if (no_changes || research)
+        && (input.apply_patch_to_repo || requested_kinds.contains(&DeliverableKind::MergeRequest))
+    {
+        return Err(Error::Conflict(
+            "只读调研或空变更不能应用补丁或创建合并请求".into(),
+        ));
+    }
+    if no_changes || research {
+        requested_kinds.retain(|k| *k != DeliverableKind::Patch);
+        if answer.is_some() && !requested_kinds.contains(&DeliverableKind::Summary) {
+            requested_kinds.push(DeliverableKind::Summary);
+        }
+        if requested_kinds.is_empty() {
+            return Err(Error::Conflict("没有可交付的内容".into()));
+        }
+    }
+    let report = answer.filter(|_| research || no_changes).map(|c| {
+        format!(
+            "# {}\n\n{}\n\n---\n\n版本 `{}` · 第 {} 轮 · 业务结论待核实\n",
+            task.title,
+            c.summary,
+            ws.base_commit.as_deref().unwrap_or(&verified_hash),
+            c.turn_seq
+        )
+    });
+    let report_key = report
+        .as_ref()
+        .map(|s| sha256_hex(s.as_bytes()))
+        .unwrap_or_else(|| verified_hash.clone());
 
     // 2. 预先检查外部 L2 写权限门禁（确保无权时不产生半成品状态）
     if requested_kinds.contains(&DeliverableKind::MergeRequest) {
@@ -352,12 +432,20 @@ pub async fn land_deliverables(
                 }
             }
             DeliverableKind::TestReport => {
-                let idem_key = format!("{task_id}:test_report:{verified_hash}");
+                let evidence_key = if research {
+                    sha256_hex(validation.evidence_hash.as_bytes())
+                } else {
+                    verified_hash.clone()
+                };
+                let idem_key = format!("{task_id}:test_report:{evidence_key}");
                 if let Some(art) = lookup_idempotent_artifact(ctx, task_id, &idem_key).await? {
                     landed_artifacts.push(art);
                 } else {
                     let report_md = render_validation_markdown(&task, &validation);
-                    let report_file = art_dir.join(format!("validation-{short_hash}.md"));
+                    let report_file = art_dir.join(format!(
+                        "validation-{}.md",
+                        &evidence_key[..12.min(evidence_key.len())]
+                    ));
                     std::fs::write(&report_file, report_md.as_bytes())?;
                     landed_artifacts.push(Artifact {
                         id: uuid::Uuid::new_v4().to_string(),
@@ -365,7 +453,8 @@ pub async fn land_deliverables(
                         kind: ArtifactKind::TestReport,
                         title: format!("D-10 独立验收报告 ({short_hash})"),
                         summary: format!(
-                            "{} 项检查全部通过（证据哈希 {}）",
+                            "{} / {} 项检查通过（证据哈希 {}）",
+                            validation.checks.iter().filter(|c| c.passed).count(),
                             validation.checks.len(),
                             &validation.evidence_hash[..12.min(validation.evidence_hash.len())]
                         ),
@@ -380,35 +469,44 @@ pub async fn land_deliverables(
                 }
             }
             DeliverableKind::Summary => {
-                let idem_key = format!("{task_id}:summary:{verified_hash}");
+                let idem_key = format!("{task_id}:summary:{report_key}");
                 if let Some(art) = lookup_idempotent_artifact(ctx, task_id, &idem_key).await? {
                     landed_artifacts.push(art);
                 } else {
-                    let summary_md = synthesize_workspace_markdown(&task, ws, &validation).await;
-                    let summary_file = art_dir.join(format!("summary-{short_hash}.md"));
+                    let summary_md = match &report {
+                        Some(body) => body.clone(),
+                        None => synthesize_workspace_markdown(&task, ws, &validation).await,
+                    };
+                    let summary_file = art_dir.join(format!(
+                        "summary-{}.md",
+                        &report_key[..12.min(report_key.len())]
+                    ));
                     std::fs::write(&summary_file, summary_md.as_bytes())?;
                     landed_artifacts.push(Artifact {
                         id: uuid::Uuid::new_v4().to_string(),
                         task_id: task_id.to_string(),
                         kind: ArtifactKind::Summary,
-                        title: format!("任务执行摘要：{}", task.title),
+                        title: if report.is_some(){format!("分析报告 · {}",task.title)}else{format!("任务执行摘要：{}", task.title)},
                         summary: truncate_summary(&summary_md, 180),
                         storage_ref: Some(summary_file.to_string_lossy().to_string()),
                         external_url: None,
                         candidate_hash: Some(verified_hash.clone()),
                         idempotency_key: Some(idem_key),
-                        receipt_json: Some(json!({ "candidateHash": verified_hash }).to_string()),
+                        receipt_json: Some(json!({ "candidateHash": verified_hash,"answerTurn":report.as_ref().and_then(|_|answer.map(|c|c.turn_seq)),"contentHash":sha256_hex(summary_md.as_bytes()) }).to_string()),
                         verified: true,
                         created_at: chrono::Utc::now().timestamp_millis(),
                     });
                 }
             }
             DeliverableKind::Document => {
-                let idem_key = format!("{task_id}:document:{verified_hash}");
+                let idem_key = format!("{task_id}:document:{report_key}");
                 if let Some(art) = lookup_idempotent_artifact(ctx, task_id, &idem_key).await? {
                     landed_artifacts.push(art);
                 } else {
-                    let doc_body = synthesize_workspace_markdown(&task, ws, &validation).await;
+                    let doc_body = match &report {
+                        Some(body) => body.clone(),
+                        None => synthesize_workspace_markdown(&task, ws, &validation).await,
+                    };
                     let doc_title = input
                         .doc_title
                         .clone()
@@ -667,6 +765,9 @@ pub async fn apply_verified_task_patch(
         .ok_or_else(|| Error::Other("自主任务不存在".into()))?;
 
     let cp_store = CheckpointStore::new(ctx.paths.clone());
+    if task.spec.is_research() {
+        return Err(Error::Conflict("只读调研没有可应用的补丁".into()));
+    }
     let patch_text = cp_store.export_verified_patch(ws, &verified_hash).await?;
     if patch_text.trim().is_empty() {
         return Err(Error::Other("当前任务无文件差异可应用".into()));
@@ -974,7 +1075,13 @@ pub fn render_validation_markdown(task: &Task, val: &ValidationResult) -> String
     for check in &val.checks {
         md.push_str(&format!(
             "### {} `{}` ({} ms)\n- 结论：{}\n",
-            if check.passed { "[PASS]" } else { "[FAIL]" },
+            if check.passed {
+                "[PASS]"
+            } else if !check.required {
+                "[WARN]"
+            } else {
+                "[FAIL]"
+            },
             check.check_id,
             check.duration_ms,
             check.summary
@@ -1000,7 +1107,8 @@ async fn synthesize_workspace_markdown(
         let mut md_files = Vec::new();
         while let Ok(Some(entry)) = rd.next_entry().await {
             let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("md")
+            if entry.file_type().await.is_ok_and(|ty| ty.is_file())
+                && p.extension().and_then(|e| e.to_str()) == Some("md")
                 && p.file_name().and_then(|n| n.to_str()) != Some("README.md")
                 && let Ok(text) = tokio::fs::read_to_string(&p).await
                 && !text.trim().is_empty()

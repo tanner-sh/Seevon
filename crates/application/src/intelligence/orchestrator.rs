@@ -349,6 +349,40 @@ impl IntelligenceRuntime {
         })
     }
 
+    pub async fn source_references(
+        &self,
+        task_id: &str,
+    ) -> Result<Vec<seevon_execution::references::SourceReference>> {
+        let ctx = self.upgrade_ctx()?;
+        let agg = load_aggregate(&ctx, task_id).await?;
+        let Some(cp) = agg
+            .checkpoints
+            .last()
+            .filter(|c| Some(&c.tree_hash) == agg.candidate_hash.as_ref())
+        else {
+            return Ok(vec![]);
+        };
+        let Some(ws) = self.load_or_reconstruct_workspace(&ctx, task_id).await? else {
+            return Ok(vec![]);
+        };
+        if ws.checkout_mode == CheckoutMode::ScratchWorkspace {
+            return Ok(vec![]);
+        }
+        let Some(path) = agg
+            .task
+            .as_ref()
+            .and_then(|t| t.spec.execution.workspace_path.as_deref())
+        else {
+            return Ok(vec![]);
+        };
+        let (repo, sub) =
+            seevon_execution::workspace_preview::resolve_repository(Path::new(path)).await?;
+        if ws.repo_path.as_ref() != Some(&repo.root) || ws.working_subdir != sub {
+            return Err(Error::PolicyDenied("引用来源已变化".into()));
+        }
+        seevon_execution::references::resolve(&ws, &cp.tree_hash, &cp.summary, true).await
+    }
+
     pub async fn task_diff(
         &self,
         task_id: &str,
@@ -744,8 +778,12 @@ impl IntelligenceRuntime {
         expected_revision: Option<u32>,
     ) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
+        let original = reload_task(&ctx, task_id).await?;
+        if original.spec.is_research() {
+            return Err(Error::Conflict("只读调研不支持回退工作区".into()));
+        }
         if self.active.lock().await.contains_key(task_id)
-            && reload_task(&ctx, task_id).await?.spec.track == ExecutionTrack::GovernedWorkflow
+            && original.spec.track == ExecutionTrack::GovernedWorkflow
         {
             return Err(Error::Conflict(
                 "请先暂停分工并等待节点停止，再回退检查点".into(),
@@ -1258,8 +1296,13 @@ impl IntelligenceRuntime {
 
         let approved_cmds = ctx.config().intelligence.approved_validation_commands;
         let validator = IndependentValidator::new(ctx.paths.clone());
+        let answer = if task.spec.is_research() {
+            load_aggregate(&ctx, task_id).await?.checkpoints.pop()
+        } else {
+            None
+        };
         let val_res = validator
-            .validate(task_id, &task.spec, &ws, &approved_cmds)
+            .validate_with_answer(task_id, &task.spec, &ws, &approved_cmds, answer.as_ref())
             .await?;
 
         let tid_rec = task_id.to_string();
@@ -1295,7 +1338,83 @@ impl IntelligenceRuntime {
             .load_or_reconstruct_workspace(&ctx, task_id)
             .await?
             .ok_or_else(|| Error::Other("任务工作区不存在，无法导出或交付产物".into()))?;
-        Box::pin(land_deliverables(&ctx, caller, task_id, &ws, input)).await
+        let result = Box::pin(land_deliverables(&ctx, caller, task_id, &ws, input)).await?;
+        if result.task.spec.is_research()
+            && result.task.status == TaskStatus::Delivered
+            && !self.active.lock().await.contains_key(task_id)
+        {
+            // 手动批准的调研在执行结束后才归档。回收失败不改变已落盘的交付回执。
+            let _ = self.release_archived_research(&ctx, task_id, &ws).await;
+        }
+        Ok(result)
+    }
+
+    async fn release_archived_research(
+        &self,
+        ctx: &Arc<AppContext>,
+        task_id: &str,
+        ws: &PreparedWorkspace,
+    ) -> Result<()> {
+        if ws.checkout_mode != CheckoutMode::IsolatedWorktree || !ws.root_path.is_dir() {
+            return Ok(());
+        }
+        let tid = task_id.to_owned();
+        let Some(mut run) = ctx.run_ws(move |w| w.get_latest_workflow_run(&tid)).await? else {
+            return Ok(());
+        };
+        let agg = load_aggregate(ctx, task_id).await?;
+        if run.status != "completed"
+            || run.worktree_path.as_deref().map(Path::new) != Some(ws.root_path.as_path())
+            || !agg
+                .task
+                .as_ref()
+                .is_some_and(|t| t.spec.is_research() && t.status == TaskStatus::Delivered)
+            || !agg.is_candidate_verified()
+            || agg.candidate_hash != run.candidate_hash
+            || !agg.artifacts.iter().any(|a| {
+                a.verified
+                    && a.kind == seevon_domain::ArtifactKind::Summary
+                    && a.candidate_hash == agg.candidate_hash
+            })
+            || has_queued_followups(ctx, task_id).await?
+        {
+            return Ok(());
+        }
+        let key = std::fs::canonicalize(&ws.root_path)?
+            .to_string_lossy()
+            .into_owned();
+        let tid = task_id.to_owned();
+        let rid = run.id.clone();
+        let lease = ctx
+            .run_ws(move |w| {
+                w.acquire_workspace_lease(
+                    &key,
+                    &tid,
+                    &rid,
+                    CheckoutMode::IsolatedWorktree,
+                    std::process::id(),
+                    WORKSPACE_LEASE_TTL_MS,
+                )
+            })
+            .await?;
+        let mut release = LeaseRelease {
+            ctx: ctx.clone(),
+            key: lease.workspace_key.clone(),
+            token: lease.fencing_token,
+            released: false,
+        };
+        WorktreeManager::new(ctx.paths.clone())
+            .release_research(task_id, ws)
+            .await?;
+        run.worktree_path = None;
+        run.branch_name = None;
+        save_run(ctx, &run).await?;
+        release.released = ctx
+            .run_ws(move |w| w.release_workspace_lease(&lease.workspace_key, lease.fencing_token))
+            .await
+            .is_ok();
+        ctx.emit(TASKS_EVENT, &task_id);
+        Ok(())
     }
 
     pub async fn apply_task_patch(
@@ -1639,7 +1758,11 @@ impl IntelligenceRuntime {
         };
         wf_run.error = exec_res.as_ref().err().map(ToString::to_string);
         wf_run.updated_at = chrono::Utc::now().timestamp_millis();
-        let _ = save_run(&ctx, &wf_run).await;
+        if save_run(&ctx, &wf_run).await.is_ok() && exec_res.is_ok() && task.spec.is_research() {
+            let _ = self
+                .release_archived_research(&ctx, task_id, &prepared_ws)
+                .await;
+        }
 
         exec_res
     }
@@ -1790,7 +1913,7 @@ impl IntelligenceRuntime {
             let plan_prompt = build_initial_turn_prompt(task, context_bundle, true);
             let turn_seq = next_turn_seq(ctx, &task.id).await?;
             verify_run_lease(ctx, wf_run).await?;
-            let (summary, maybe_proposed) = drive_single_agent_turn(
+            let (summary, maybe_proposed, _) = drive_single_agent_turn(
                 ctx,
                 &task.id,
                 &wf_run.id,
@@ -1850,7 +1973,14 @@ impl IntelligenceRuntime {
                 TaskCommand::TransitionStatus {
                     expected_revision: None,
                     next_status: TaskStatus::Running,
-                    reason: Some("FastThread 直接进入构建执行".into()),
+                    reason: Some(
+                        if task.spec.is_research() {
+                            "开始只读调研"
+                        } else {
+                            "开始执行"
+                        }
+                        .into(),
+                    ),
                 },
             )
             .await?;
@@ -1868,7 +1998,7 @@ impl IntelligenceRuntime {
             ctl.profile_switch_requested
                 .store(false, std::sync::atomic::Ordering::SeqCst);
 
-            let read_only_ws = task.spec.workflow_id == "code-review-v1";
+            let read_only_ws = task.spec.is_research() || task.spec.workflow_id == "code-review-v1";
             let resume_id = if wf_run.active_profile_id.as_deref() == Some(profile.id.as_str()) {
                 wf_run.external_session_id.as_deref()
             } else {
@@ -1882,7 +2012,11 @@ impl IntelligenceRuntime {
                 ws,
                 resume_id,
                 task.spec.interaction_mode,
-                task.spec.permission_mode,
+                if task.spec.is_research() {
+                    PermissionMode::Supervised
+                } else {
+                    task.spec.permission_mode
+                },
                 read_only_ws,
                 true,
             )
@@ -1939,7 +2073,7 @@ impl IntelligenceRuntime {
                 save_run(ctx, wf_run).await?;
 
                 verify_run_lease(ctx, wf_run).await?;
-                let (summary, _) = drive_single_agent_turn(
+                let (summary, _, turn_id) = drive_single_agent_turn(
                     ctx,
                     &task.id,
                     &wf_run.id,
@@ -1981,7 +2115,7 @@ impl IntelligenceRuntime {
                     &task.id,
                     Some(&wf_run.id),
                     TaskCommand::CompleteTurn {
-                        turn_id: format!("turn-{turn_seq}"),
+                        turn_id,
                         turn_seq,
                         summary,
                         candidate_hash: Some(captured.checkpoint.tree_hash),
@@ -1999,7 +2133,10 @@ impl IntelligenceRuntime {
                 *task = reload_task(ctx, &task.id).await?;
 
                 if val_res.is_passed() {
-                    let _ = sess.close().await;
+                    let closed = sess.close().await;
+                    if task.spec.is_research() && closed.is_err() {
+                        return Err(Error::Conflict("会话关闭未确认，保留调研工作区".into()));
+                    }
                     *ctl.session.lock().unwrap() = None;
                     if !task.spec.approval.delivery_required {
                         let _ = self
@@ -2369,7 +2506,7 @@ impl IntelligenceRuntime {
             ctl.hibernated.lock().unwrap().insert(node.id.clone());
             return Err(Error::Conflict(reason));
         }
-        let (summary,proposed)=result.map_err(|_|Error::Other("节点已超时".into()))??;
+        let (summary,proposed,_)=result.map_err(|_|Error::Other("节点已超时".into()))??;
         if ctl.cancel_requested.load(std::sync::atomic::Ordering::Acquire)||child.cancel_requested.load(std::sync::atomic::Ordering::Acquire){return Err(Error::Other("节点已停止".into()));}
         verify_run_lease(ctx,wf_run).await?;
         let hash=snapshot.snapshot_workspace_tree_hash(node_ws).await?.0;
@@ -2449,7 +2586,7 @@ impl IntelligenceRuntime {
         if let Some(existing) = self.load_or_reconstruct_workspace(ctx, &task.id).await?
             && existing.root_path.exists()
         {
-            if existing.checkout_mode == CheckoutMode::InPlaceLocal {
+            if task.spec.is_research() || existing.checkout_mode == CheckoutMode::InPlaceLocal {
                 check_task_workspace(&task.spec, false).await?;
             }
             existing.working_dir()?;
@@ -2471,15 +2608,21 @@ impl IntelligenceRuntime {
         };
 
         let mgr = WorktreeManager::new(ctx.paths.clone());
-        let mut ws = mgr
-            .prepare_workspace_with_base(
+        let mut ws = if task.spec.is_research()
+            && let Some(path) = repo_path.as_deref()
+        {
+            mgr.prepare_research(&task.id, path, task.spec.execution.base_commit.as_deref())
+                .await?
+        } else {
+            mgr.prepare_workspace_with_base(
                 &task.id,
                 task.spec.effective_checkout_mode(),
                 repo_path.as_deref(),
                 task.spec.execution.base_commit.as_deref(),
                 &approved_hashes,
             )
-            .await?;
+            .await?
+        };
 
         // 若 `.seevon/worktree.toml` 包含未审批钩子或 `.env` 克隆请求，创建哈希绑定审批单等待人工决策（PRD §11.2）
         if let Some(ref pending_hook) = ws.pending_recipe_approval {
@@ -2700,7 +2843,7 @@ async fn drive_single_agent_turn(
     sess: &Arc<dyn AgentSession>,
     events: &mut seevon_agent_gateway::EventStream,
     ctl: &Arc<ActiveTaskControl>,
-) -> Result<(String, Option<ProposedPlan>)> {
+) -> Result<(String, Option<ProposedPlan>, String)> {
     let formatted_prompt = format_prompt_with_annotations(&prompt, &line_annotations);
     let turn_id = sess
         .start_turn(TurnRequest {
@@ -2764,6 +2907,10 @@ async fn drive_single_agent_turn(
                 stream_kind,
                 delta,
             } => {
+                // 推理过程不作为回答或任务历史持久化。
+                if stream_kind == "reasoning" {
+                    continue;
+                }
                 if stream_kind == "assistant" {
                     accumulated_text.push_str(&delta);
                 }
@@ -2891,6 +3038,24 @@ async fn drive_single_agent_turn(
                 )
                 .await?;
             }
+            SessionEvent::ContextUsage { model, used, size } => {
+                exec_cmd(
+                    ctx,
+                    task_id,
+                    Some(run_id),
+                    TaskCommand::UpdateAgentUsage {
+                        run_id: Some(run_id.into()),
+                        model,
+                        context_used: used,
+                        context_size: size,
+                        input_tokens: None,
+                        output_tokens: None,
+                        cost_usd_micros: None,
+                        cost_unknown: true,
+                    },
+                )
+                .await?;
+            }
             SessionEvent::UsageUpdated {
                 input_tokens,
                 output_tokens,
@@ -2916,6 +3081,9 @@ async fn drive_single_agent_turn(
                     task_id,
                     Some(run_id),
                     TaskCommand::UpdateAgentUsage {
+                        model: None,
+                        context_used: None,
+                        context_size: None,
                         run_id: Some(run_id.to_string()),
                         input_tokens,
                         output_tokens,
@@ -2929,12 +3097,10 @@ async fn drive_single_agent_turn(
                 *ctl.active_turn_id.lock().unwrap() = None;
                 let final_summary = if !summary.trim().is_empty() {
                     summary
-                } else if ctl.node.is_some() {
-                    accumulated_text
                 } else {
-                    truncate_one_line(&accumulated_text, 240)
+                    accumulated_text
                 };
-                return Ok((final_summary, proposed_plan));
+                return Ok((final_summary, proposed_plan, turn_id));
             }
             SessionEvent::TurnInterrupted { .. } => {
                 *ctl.active_turn_id.lock().unwrap() = None;
@@ -2943,7 +3109,7 @@ async fn drive_single_agent_turn(
                         .pause_requested
                         .load(std::sync::atomic::Ordering::Acquire)
                 {
-                    return Ok((String::new(), None));
+                    return Ok((String::new(), None, turn_id));
                 }
                 return Err(Error::Other("轮次已中断，未收到完成确认".into()));
             }
@@ -3076,6 +3242,9 @@ fn build_plan_for_spec(spec: &TaskSpec) -> Result<Plan> {
 
 fn build_initial_turn_prompt(task: &Task, context_bundle: &str, planning_only: bool) -> String {
     let mut out = String::new();
+    if task.spec.is_research() {
+        out.push_str("只读调研。请直接用 Markdown 回答问题，区分源码依据和推断。引用代码请用反引号标注仓库相对路径和行号（如 `src/main.rs:12-18`）。不得修改文件、执行构建或对外写入。缺少资料时说明限制。\n\n");
+    }
     if planning_only {
         out.push_str(
             "你正处于只读方案规划模式（Plan Mode）。请分析代码库与上下文，给出清晰的实施步骤、预计影响文件路径以及验收要点，不要修改任何文件。\n\n",
@@ -3141,6 +3310,20 @@ fn build_provider_handoff_summary(agg: &TaskAggregate) -> String {
 
 async fn check_task_workspace(spec: &TaskSpec, check_base_commit: bool) -> Result<Option<PathBuf>> {
     let mode = spec.effective_checkout_mode();
+    if spec.is_research()
+        && seevon_execution::SandboxPolicy::available_os_sandbox_backend().is_none()
+    {
+        return Err(Error::PolicyDenied("缺少只读调研所需的系统沙箱".into()));
+    }
+    if spec.is_research()
+        && (mode == CheckoutMode::InPlaceLocal
+            || !spec.execution.validation_commands.is_empty()
+            || spec.requires_plan_approval())
+    {
+        return Err(Error::PolicyDenied(
+            "只读调研需要独立工作区或空沙箱，不运行构建命令或规划审批".into(),
+        ));
+    }
     if matches!(
         spec.workflow_id.as_str(),
         "dynamic-v1" | "compare-candidates-v1"
@@ -3174,6 +3357,11 @@ async fn check_task_workspace(spec: &TaskSpec, check_base_commit: bool) -> Resul
 }
 
 fn apply_default_intelligence_settings(ctx: &AppContext, spec: &mut TaskSpec) {
+    if spec.is_research() {
+        spec.permission_mode = PermissionMode::Supervised;
+        spec.execution.max_repair_attempts = 0;
+        spec.deliverables = vec![DeliverableKind::Summary, DeliverableKind::TestReport];
+    }
     if spec.checkout_mode == CheckoutMode::ScratchWorkspace {
         spec.execution.workspace_path = None;
         spec.execution.base_commit = None;

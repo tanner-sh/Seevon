@@ -246,6 +246,12 @@ pub enum TaskCommand {
         ok: bool,
     },
     UpdateAgentUsage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_used: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_size: Option<u64>,
         run_id: Option<String>,
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
@@ -404,6 +410,12 @@ pub enum TaskDomainEvent {
         ok: bool,
     },
     AgentUsageUpdated {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_used: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_size: Option<u64>,
         run_id: Option<String>,
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
@@ -1151,6 +1163,13 @@ pub fn decide(
             line_annotations,
         } => {
             let task = state.check_revision(None)?;
+            if task.status.is_terminal()
+                || matches!(task.status, TaskStatus::Delivering | TaskStatus::Cancelling)
+            {
+                return Err(DeciderError::InvalidPlan(
+                    "本轮已结束或正在关闭，请在新任务中继续追问".into(),
+                ));
+            }
             let next_seq = state
                 .queued_followups
                 .iter()
@@ -1277,9 +1296,10 @@ pub fn decide(
             permission_mode,
         } => {
             let task = state.check_revision(*expected_revision)?;
-            if task.spec.track == crate::ExecutionTrack::GovernedWorkflow {
+            if task.spec.track == crate::ExecutionTrack::GovernedWorkflow || task.spec.is_research()
+            {
                 return Err(DeciderError::InvalidPlan(
-                    "受治理执行的角色与权限已绑定方案，不能在会话中切换".into(),
+                    "当前任务的角色与权限已固定，不能在会话中切换".into(),
                 ));
             }
             Ok(vec![TaskDomainEvent::ModesChanged {
@@ -1342,6 +1362,9 @@ pub fn decide(
         }
 
         TaskCommand::UpdateAgentUsage {
+            model,
+            context_used,
+            context_size,
             run_id,
             input_tokens,
             output_tokens,
@@ -1350,6 +1373,9 @@ pub fn decide(
         } => {
             let _task = state.check_revision(None)?;
             Ok(vec![TaskDomainEvent::AgentUsageUpdated {
+                model: model.clone(),
+                context_used: *context_used,
+                context_size: *context_size,
                 run_id: run_id.clone(),
                 input_tokens: *input_tokens,
                 output_tokens: *output_tokens,

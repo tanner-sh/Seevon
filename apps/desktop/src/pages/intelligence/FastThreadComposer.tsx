@@ -1,3 +1,4 @@
+import { compactTitle, suggestsResearch } from "./research";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -61,7 +62,9 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
 
   const [objective, setObjective] = useState("");
   const [track, setTrack] = useState<ExecutionTrack>("fast_thread");
-  const [interactionMode, setInteractionMode] = useState<InteractionMode>("build");
+  const [intent, setIntent] = useState<"auto" | "research" | InteractionMode>("auto");
+  const research = track === "fast_thread" && (intent === "research" || (intent === "auto" && suggestsResearch(objective)));
+  const interactionMode: InteractionMode = intent === "plan" ? "plan" : "build";
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("auto_edit");
   const [checkoutMode, setCheckoutMode] = useState<CheckoutMode>("isolated_worktree");
   const [workspacePath, setWorkspacePath] = useState("");
@@ -179,11 +182,11 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
     setError(null);
     try {
       const isGoverned = track === "governed_workflow";
-      const effectiveCheckout = workspacePath.trim() ? checkoutMode : "scratch_workspace";
+      const effectiveCheckout = !workspacePath.trim() ? "scratch_workspace" : research && checkoutMode==="in_place_local" ? "isolated_worktree" : checkoutMode;
       requireWorkspace(workspace, effectiveCheckout);
       const scratch = effectiveCheckout === "scratch_workspace";
       const task = await api.taskCreate({
-        title: null,
+        title: compactTitle(text),
         submit: true,
         spec: {
           schemaVersion: 2,
@@ -191,16 +194,16 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           objective: text,
           track,
           interactionMode,
-          permissionMode,
+          permissionMode: research ? "supervised" : permissionMode,
           checkoutMode: effectiveCheckout,
-          workflowId: isGoverned ? "software-delivery-v1" : "fast-thread-v1",
+          workflowId: research ? "research-v1" : isGoverned ? "software-delivery-v1" : "fast-thread-v1",
           defaultProfileId: profileId || null,
           roleProfiles: {},
           acceptanceCriteria: [],
           contextRefs: contextRefs.map((c) => c.ref),
           approval: {
             planRequired: isGoverned || interactionMode === "plan",
-            deliveryRequired: true,
+            deliveryRequired: !research,
           },
           execution: {
             runtime: "local_daemon",
@@ -210,14 +213,15 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
             targetBranch: null,
             maxParallelNodes: isGoverned ? 2 : 1,
             maxDurationSeconds: 3600,
-            maxRepairAttempts: 2,
+            maxRepairAttempts: research ? 0 : 2,
           },
-          deliverables: scratch ? ["summary"] : ["patch", "test_report"],
+          deliverables: research ? ["summary","test_report"] : scratch ? ["summary"] : ["patch", "test_report"],
         },
       });
       setObjective("");
+      setIntent("auto");
       setContextRefs([]);
-      toast(isGoverned ? "已启动多角色治理工作流" : "已启动快轨会话");
+      toast(research ? "已开始只读调研" : isGoverned ? "已启动多角色治理工作流" : "已启动快轨会话");
       onCreated(task);
     } catch (e) {
       setError(errorMessage(e));
@@ -318,22 +322,21 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           type="button"
           className={`composer-pill${track === "governed_workflow" ? " active" : ""}`}
           title="切换极速会话快轨或多角色治理 DAG 工作流"
-          onClick={() => setTrack((t) => (t === "fast_thread" ? "governed_workflow" : "fast_thread"))}
+          onClick={() => {setTrack((t) => (t === "fast_thread" ? "governed_workflow" : "fast_thread"));setIntent("auto")}}
         >
           {track === "fast_thread" ? <Sparkles size={12} /> : <GitBranch size={12} />}
           {TRACK_LABELS[track]}
         </button>
 
-        <button
-          type="button"
-          className={`composer-pill${interactionMode === "plan" ? " warn" : ""}`}
-          title="切换直接构建模式或只读规划模式"
-          onClick={() => setInteractionMode((m) => (m === "build" ? "plan" : "build"))}
-        >
-          {INTERACTION_MODE_LABELS[interactionMode]}
-        </button>
+        <select className="composer-select" aria-label="任务意图" value={intent}
+          onChange={e=>setIntent(e.target.value as typeof intent)}>
+          <option value="auto">自动 · {research?"只读调研":"构建"}</option>
+          {track==="fast_thread" && <option value="research">只读调研</option>}
+          <option value="build">{INTERACTION_MODE_LABELS.build}</option>
+          <option value="plan">{INTERACTION_MODE_LABELS.plan}</option>
+        </select>
 
-        <select
+        {!research && <select
           className="composer-select"
           aria-label="权限模式"
           value={permissionMode}
@@ -344,16 +347,16 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
               {PERMISSION_MODE_LABELS[mode]}
             </option>
           ))}
-        </select>
+        </select>}
 
         {workspacePath.trim() && (
           <select
             className="composer-select"
             aria-label="工作区隔离策略"
-            value={checkoutMode}
+            value={research && checkoutMode==="in_place_local"?"isolated_worktree":checkoutMode}
             onChange={(e) => setCheckoutMode(e.target.value as CheckoutMode)}
           >
-            {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[]).map((mode) => (
+            {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[]).filter(mode=>!research || mode!=="in_place_local").map((mode) => (
               <option key={mode} value={mode}>
                 {CHECKOUT_MODE_LABELS[mode]}
               </option>
@@ -412,7 +415,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         <button
           type="button"
           className="btn subtle small-btn"
-          title="打开完整委托配置弹窗"
+          title={research ? "打开构建配置，调研请直接启动" : "打开完整委托配置弹窗"}
           onClick={() =>
             onOpenAdvanced({
               objective,
@@ -427,7 +430,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           }
         >
           <SlidersHorizontal size={13} />
-          高级
+          {research ? "高级构建" : "高级"}
         </button>
 
         <button
@@ -441,7 +444,8 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         </button>
       </div>
 
-      <WorkspaceHint state={workspace} mode={checkoutMode}
+      {research && <small className="muted">只读调研 · {workspacePath && checkoutMode!=="scratch_workspace"?"读取已提交版本，归档后尝试回收干净副本":"空沙箱，不读取项目文件"}。自动保存回答，不生成补丁。</small>}
+      <WorkspaceHint state={workspace} mode={research && checkoutMode==="in_place_local"?"isolated_worktree":checkoutMode}
         onSelect={repo => { setWorkspacePath(repo.root); setCheckoutMode("isolated_worktree"); setError(null); }}
         onGroup={setGroup} />
       {group && createPortal(<CreateTaskGroupDialog profiles={profiles} preview={group}
