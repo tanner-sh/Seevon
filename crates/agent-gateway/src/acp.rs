@@ -3,6 +3,8 @@
 //! - 并发处理 `session/prompt` 长请求、`session/update` 流式增量通知、`session/request_permission` 反向权限审批及受工作区沙箱严格限制的 `fs/read_text_file` / `fs/write_text_file`；
 //! - 支持 `session/load` 会话恢复、`session/cancel` 单轮中断与 `session/set_mode` 模式切换。
 
+mod dsh;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,6 +185,17 @@ impl AcpSession {
 
         let mut args = base_args.to_vec();
         args.extend(req.extra_args.iter().cloned());
+
+        if provider == ProviderType::DeepseekHarness
+            && let Some(home) = dirs::home_dir()
+        {
+            dsh::append_desktop_patch(
+                &home.join(".dsh/profiles"),
+                supervisor.external_tmpdir(),
+                &mut args,
+                policy.env_overrides.contains_key("DEEPSEEK_API_KEY"),
+            )?;
+        }
 
         let mut child = supervisor
             .spawn_sandboxed(binary, &args, &policy, true)
