@@ -105,6 +105,27 @@ pub async fn task_submit(
 }
 
 #[tauri::command]
+pub async fn task_archive_answer(
+    state: State<'_, AppState>,
+    id: String,
+    kind: String,
+    title: String,
+    content: String,
+) -> Result<Value> {
+    desk_rpc(
+        &state,
+        "task_archive_answer",
+        json!({ "id": id, "kind": kind, "title": title, "content": content }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn task_recover_delivery(state: State<'_, AppState>, id: String) -> Result<Value> {
+    desk_rpc(&state, "task_recover_delivery", json!({ "id": id })).await
+}
+
+#[tauri::command]
 pub async fn task_transition_status(
     state: State<'_, AppState>,
     id: String,

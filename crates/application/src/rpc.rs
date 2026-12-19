@@ -31,8 +31,6 @@ use seevon_workspace::{DocInput, DocPatch, TodoInput, TodoPatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[cfg(feature = "intelligence")]
-use crate::context::TASKS_EVENT;
 use crate::context::{
     ATTENTION_EVENT, AppContext, JIRA_ISSUE_CHANGED_EVENT, SETTINGS_CHANGED_EVENT,
     WORKSPACE_SYNCED_EVENT,
@@ -302,6 +300,7 @@ async fn dispatch_inner(
             #[cfg(feature = "intelligence")]
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "webhook_poll_now",
                 &params,
             )
@@ -1864,6 +1863,26 @@ async fn dispatch_inner(
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
         #[cfg(feature = "intelligence")]
+        "task_archive_answer" => {
+            let id = req_str(&params, "id")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "保存自主任务回答",
+            )?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
+        #[cfg(feature = "intelligence")]
+        "task_recover_delivery" => {
+            let id = req_str(&params, "id")?;
+            guard(
+                RiskLevel::WorkspaceWrite,
+                &format!("task:{id}"),
+                "恢复中断的任务交付",
+            )?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
+        #[cfg(feature = "intelligence")]
         "task_transition_status" => {
             let id = req_str(&params, "id")?;
             let status: TaskStatus = parse_field(&params, "status")?;
@@ -2298,9 +2317,13 @@ fn dispatch_intelligence_exec<'a>(
     match method {
         "task_workbench" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_workbench", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_workbench",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2317,9 +2340,13 @@ fn dispatch_intelligence_exec<'a>(
         }),
         "task_create" => Box::pin(async move {
             let input: CreateTaskInput = parse_field(&params, "input")?;
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_create", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_create",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2331,6 +2358,7 @@ fn dispatch_intelligence_exec<'a>(
             let expected_revision = req_u64(&params, "expectedRevision")? as u32;
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_update_draft",
                 &params,
             )
@@ -2346,9 +2374,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_submit" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_submit", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_submit",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2357,12 +2389,23 @@ fn dispatch_intelligence_exec<'a>(
                 .submit_task(&id, expected_revision)
                 .await?)
         }),
+        "task_archive_answer" => Box::pin(async move {
+            let id = req_str(&params, "id")?;
+            let kind = opt_str(&params, "kind").unwrap_or_else(|| "page".into());
+            let title = opt_str(&params, "title").unwrap_or_default();
+            let content = req_str(&params, "content")?;
+            out(ctx
+                .intelligence()
+                .archive_answer(&id, kind, title, content)
+                .await?)
+        }),
         "task_transition_status" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let status: TaskStatus = parse_field(&params, "status")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_transition_status",
                 &params,
             )
@@ -2370,18 +2413,10 @@ fn dispatch_intelligence_exec<'a>(
             {
                 return res;
             }
-            let id_for_ws = id.clone();
-            let task = ctx
-                .run_ws(move |ws| ws.transition_task_status(&id_for_ws, status, expected_revision))
-                .await?;
-            ctx.emit(TASKS_EVENT, &task.id);
-            ctx.emit_empty(ATTENTION_EVENT);
-            if task.status == TaskStatus::Queued {
-                ctx.intelligence()
-                    .spawn_task_execution(task.id.clone())
-                    .await;
-            }
-            out(task)
+            out(ctx
+                .intelligence()
+                .transition_task_status(&id, status, expected_revision)
+                .await?)
         }),
         "task_steer" => Box::pin(async move {
             let id = req_str(&params, "id")?;
@@ -2391,9 +2426,13 @@ fn dispatch_intelligence_exec<'a>(
                     Some(v) => serde_json::from_value(v.clone())?,
                     None => Vec::new(),
                 };
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_steer", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_steer",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2412,6 +2451,7 @@ fn dispatch_intelligence_exec<'a>(
                 };
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_queue_input",
                 &params,
             )
@@ -2435,6 +2475,7 @@ fn dispatch_intelligence_exec<'a>(
                 };
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_queue_update",
                 &params,
             )
@@ -2452,6 +2493,7 @@ fn dispatch_intelligence_exec<'a>(
             let followup_id = req_str(&params, "followupId")?;
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_queue_remove",
                 &params,
             )
@@ -2467,9 +2509,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_interrupt" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let reason = opt_str(&params, "reason");
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_interrupt", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_interrupt",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2481,6 +2527,7 @@ fn dispatch_intelligence_exec<'a>(
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_revert_checkpoint",
                 &params,
             )
@@ -2500,6 +2547,7 @@ fn dispatch_intelligence_exec<'a>(
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_switch_modes",
                 &params,
             )
@@ -2518,6 +2566,7 @@ fn dispatch_intelligence_exec<'a>(
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_switch_profile",
                 &params,
             )
@@ -2533,9 +2582,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_coordinate" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let input = parse_field(&params, "input")?;
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_coordinate", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_coordinate",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2548,6 +2601,7 @@ fn dispatch_intelligence_exec<'a>(
             let input = parse_field(&params, "input")?;
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_group_create",
                 &params,
             )
@@ -2561,6 +2615,7 @@ fn dispatch_intelligence_exec<'a>(
             let gid = req_str(&params, "groupId")?;
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_group_retry_failed",
                 &params,
             )
@@ -2577,6 +2632,7 @@ fn dispatch_intelligence_exec<'a>(
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_provide_input",
                 &params,
             )
@@ -2601,6 +2657,7 @@ fn dispatch_intelligence_exec<'a>(
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_decide_approval",
                 &params,
             )
@@ -2624,9 +2681,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_pause" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_pause", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_pause",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2638,9 +2699,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_resume" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_resume", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_resume",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2652,9 +2717,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_retry" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_retry", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_retry",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2666,9 +2735,13 @@ fn dispatch_intelligence_exec<'a>(
         "task_cancel" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_cancel", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_cancel",
+                &params,
+            )
+            .await
             {
                 return res;
             }
@@ -2679,19 +2752,28 @@ fn dispatch_intelligence_exec<'a>(
         }),
         "task_delete" => Box::pin(async move {
             let id = req_str(&params, "id")?;
-            if let Some(res) =
-                crate::intelligence::try_forward_to_external_daemon(ctx, "task_delete", &params)
-                    .await
+            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                ctx,
+                caller,
+                "task_delete",
+                &params,
+            )
+            .await
             {
                 return res;
             }
             ctx.intelligence().delete_task(&id).await?;
             out(Value::Null)
         }),
+        "task_recover_delivery" => Box::pin(async move {
+            let id = req_str(&params, "id")?;
+            out(ctx.intelligence().recover_delivery(&id).await?)
+        }),
         "task_run_validation" => Box::pin(async move {
             let id = req_str(&params, "id")?;
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
+                caller,
                 "task_run_validation",
                 &params,
             )
@@ -3255,6 +3337,8 @@ mod tests {
                 "task_update_draft",
                 "task_submit",
                 "task_transition_status",
+                "task_archive_answer",
+                "task_recover_delivery",
                 "task_steer",
                 "task_queue_input",
                 "task_queue_update",

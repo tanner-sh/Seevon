@@ -4453,6 +4453,7 @@ version = "0.1.11"
 dependencies = [
  "chrono",
  "dirs",
+ "encoding_rs",
  "glob",
  "libc",
  "seevon-core",

@@ -27,7 +27,7 @@ use seevon_execution::{
     CheckpointStore, DiffScopeKind, IndependentValidator, IntegrationOutcome, PreparedWorkspace,
     TaskDiffView, WorktreeManager,
 };
-use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
+use seevon_workspace::{CreateTaskInput, Doc, DocInput, SaveAgentProfileInput};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify};
 
@@ -36,6 +36,7 @@ use crate::intelligence::context_builder::build_context_snapshot;
 use crate::intelligence::daemon::{DaemonStatus, daemon_status};
 use crate::intelligence::deliverable::{
     LandDeliverablesInput, LandDeliverablesOutput, apply_verified_task_patch, land_deliverables,
+    lock_delivery, reset_interrupted_delivery,
 };
 use crate::policy::CallerInfo;
 
@@ -555,6 +556,77 @@ impl IntelligenceRuntime {
         Ok(updated)
     }
 
+    /// 将已完成回答保存为笔记或知识库页面，并与来源任务建立双向关联。
+    pub async fn archive_answer(
+        &self,
+        task_id: &str,
+        kind: String,
+        title: String,
+        content: String,
+    ) -> Result<Doc> {
+        let ctx = self.upgrade_ctx()?;
+        if content.trim().is_empty() {
+            return Err(Error::Other("回答内容不能为空".into()));
+        }
+        if !matches!(kind.as_str(), "note" | "page") {
+            return Err(Error::Other("保存类型只能是 note 或 page".into()));
+        }
+        let tid = task_id.to_string();
+        let doc = ctx
+            .run_ws(move |ws| {
+                let title = if title.trim().is_empty() {
+                    ws.get_task(&tid)?
+                        .ok_or_else(|| Error::Other("自主任务不存在".into()))?
+                        .title
+                } else {
+                    title.trim().to_string()
+                };
+                ws.save_task_doc(
+                    &tid,
+                    DocInput {
+                        kind,
+                        title,
+                        content,
+                        tags: vec!["智能工作".into()],
+                        ..Default::default()
+                    },
+                )
+            })
+            .await?;
+        ctx.emit(TASKS_EVENT, &task_id);
+        ctx.emit_empty(crate::context::WORKSPACE_SYNCED_EVENT);
+        Ok(doc)
+    }
+
+    /// 统一处理外部状态变更并协调后台执行，避免 RPC 直接写任务表后遗漏事件或调度。
+    pub async fn transition_task_status(
+        self: &Arc<Self>,
+        task_id: &str,
+        next_status: TaskStatus,
+        expected_revision: Option<u32>,
+    ) -> Result<Task> {
+        let ctx = self.upgrade_ctx()?;
+        let tid = task_id.to_string();
+        let (task, envs) = ctx
+            .run_ws(move |ws| {
+                ws.execute_task_command(
+                    &tid,
+                    None,
+                    TaskCommand::TransitionStatus {
+                        expected_revision,
+                        next_status,
+                        reason: Some("通过任务协调器变更状态".into()),
+                    },
+                )
+            })
+            .await?;
+        ctx.publish_task_events(&envs);
+        if task.status == TaskStatus::Queued {
+            self.spawn_task_execution(task.id.clone()).await;
+        }
+        Ok(task)
+    }
+
     /// 中途实时引导 `Steer`：
     /// - 若当前会话存在正在执行的轮次且适配器支持 `steer_turn`，直接无中断注入当前轮次；
     /// - 若适配器不支持（返回 `GatewayError::Unsupported`，如 `codex exec` 回退，`AG-03`）或当前无活跃轮次，自动持久化入队并在空闲时立即唤醒下一轮修正！
@@ -1026,6 +1098,9 @@ impl IntelligenceRuntime {
                 )
             })
             .await?;
+        if envs.is_empty() {
+            return Ok(task);
+        }
         // 若是 `.seevon/worktree.toml` 钩子配方哈希审批通过，持久化记录该仓库配方 SHA-256 白名单
         if approved
             && approval_record.subject_type == "worktree_hook"
@@ -1197,6 +1272,7 @@ impl IntelligenceRuntime {
 
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
         let ctx = self.upgrade_ctx()?;
+        let _lock = lock_delivery(&ctx, task_id)?;
         let agg = load_aggregate(&ctx, task_id).await?;
         let governed = agg
             .task
@@ -1218,22 +1294,36 @@ impl IntelligenceRuntime {
         }
 
         // Removing a governed task is a metadata operation. Keep worktrees, branches and recovery refs.
-        if !governed && let Ok(Some(ws)) = self.load_or_reconstruct_workspace(&ctx, task_id).await {
+        if !governed && let Some(ws) = self.load_or_reconstruct_workspace(&ctx, task_id).await? {
+            if ws.checkout_mode == CheckoutMode::IsolatedWorktree
+                && ws.root_path != ctx.paths.worktrees_dir().join(task_id)
+            {
+                return Err(Error::Conflict("隔离工作树与任务不匹配，已保留现场".into()));
+            }
             let mgr = WorktreeManager::new(ctx.paths.clone());
             let cp_store = CheckpointStore::new(ctx.paths.clone());
+            mgr.teardown_workspace(&ws, None, true).await?;
             if let Some(ref repo) = ws.repo_path {
-                let _ = cp_store.gc_task_checkpoints(repo, task_id).await;
+                cp_store.gc_task_checkpoints(repo, task_id).await?;
             }
-            let _ = mgr.teardown_workspace(&ws, None, true).await;
         }
         let art_dir = ctx.paths.artifacts_dir().join(task_id);
-        let _ = std::fs::remove_dir_all(art_dir);
+        if art_dir.try_exists()? {
+            std::fs::remove_dir_all(art_dir)?;
+        }
 
         let tid = task_id.to_string();
         ctx.run_ws(move |w| w.delete_task(&tid)).await?;
         ctx.emit_empty(TASKS_EVENT);
         ctx.emit_empty(ATTENTION_EVENT);
         Ok(())
+    }
+
+    /// 将中断后遗留的 DELIVERING 任务恢复到待核实状态，禁止盲目重放外部写操作。
+    pub async fn recover_delivery(&self, task_id: &str) -> Result<Task> {
+        let ctx = self.upgrade_ctx()?;
+        let _lock = lock_delivery(&ctx, task_id)?;
+        reset_interrupted_delivery(&ctx, task_id).await
     }
 
     /// 手动或自动运行 D-10 非 Agent 独立验收门禁。

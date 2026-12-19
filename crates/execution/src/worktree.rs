@@ -876,19 +876,79 @@ impl WorktreeManager {
                 Ok(())
             }
             CheckoutMode::IsolatedWorktree => {
-                if let Some(ref repo) = ws.repo_path {
-                    let wt_str = ws.root_path.to_string_lossy().to_string();
-                    let _ = run_git(repo, &["worktree", "remove", "--force", &wt_str]).await;
-                    let _ = run_git(repo, &["worktree", "prune"]).await;
-                    if delete_branch
-                        && let Some(ref br) = ws.branch_name
-                        && br.starts_with("seevon/")
-                    {
-                        let _ = run_git(repo, &["branch", "-D", br]).await;
-                    }
+                let blocked = || {
+                    Error::Conflict("隔离工作区或分支归属已变化，已保留任务，请核对后重试".into())
+                };
+                let repo = ws.repo_path.as_deref().ok_or_else(blocked)?;
+                let root = &ws.root_path;
+                let relative = root
+                    .strip_prefix(self.paths.worktrees_dir())
+                    .map_err(|_| blocked())?;
+                let names = relative
+                    .iter()
+                    .map(|n| n.to_str().ok_or_else(blocked))
+                    .collect::<Result<Vec<_>>>()?;
+                let expected = match names.as_slice() {
+                    [task] => format!("seevon/task-{}", short_slug(task, 12)),
+                    [group, node] => format!(
+                        "seevon/task-{}-{node}",
+                        short_slug(group.strip_suffix("-nodes").ok_or_else(blocked)?, 12)
+                    ),
+                    _ => return Err(blocked()),
+                };
+                if ws.branch_name.as_ref() != Some(&expected)
+                    || root.is_symlink()
+                    || self.paths.worktrees_dir().is_symlink()
+                    || root.parent().is_some_and(|p| p.is_symlink())
+                {
+                    return Err(blocked());
                 }
-                if ws.root_path.starts_with(self.paths.worktrees_dir()) && ws.root_path.exists() {
-                    let _ = tokio::fs::remove_dir_all(&ws.root_path).await;
+                let reference = format!("refs/heads/{expected}");
+                let exists = root.try_exists()?;
+                if exists
+                    && (!root.join(".git").is_file()
+                        || resolve_git_common_dir(root).await?
+                            != resolve_git_common_dir(repo).await?
+                        || git_stdout(root, &["symbolic-ref", "HEAD"]).await? != reference)
+                {
+                    return Err(blocked());
+                }
+                // 只移除本任务的注册信息，不能 prune 同一仓库中的其他工作树。
+                let registered =
+                    git_stdout(repo, &["worktree", "list", "--porcelain", "-z"]).await?;
+                let parent = root.parent().ok_or_else(blocked)?;
+                let path = parent
+                    .canonicalize()
+                    .unwrap_or_else(|_| parent.into())
+                    .join(root.file_name().ok_or_else(blocked)?);
+                let entry = format!("worktree {}", path.to_string_lossy());
+                let branch = format!("branch {reference}");
+                let mut remove = exists;
+                for item in registered.split("\0\0") {
+                    let mut fields = item.split('\0');
+                    let owned = fields.next() == Some(entry.as_str());
+                    if owned != fields.any(|field| field == branch) {
+                        return Err(blocked());
+                    }
+                    remove |= owned;
+                }
+                let tip = git_stdout(
+                    repo,
+                    &["for-each-ref", "--format=%(objectname)", &reference],
+                )
+                .await?;
+                if !exists && !tip.is_empty() && ws.base_commit.as_ref() != Some(&tip) {
+                    return Err(blocked());
+                }
+                if remove {
+                    run_git(
+                        repo,
+                        &["worktree", "remove", "--force", &root.to_string_lossy()],
+                    )
+                    .await?;
+                }
+                if delete_branch && !tip.is_empty() {
+                    run_git(repo, &["update-ref", "-d", &reference, &tip]).await?;
                 }
                 Ok(())
             }

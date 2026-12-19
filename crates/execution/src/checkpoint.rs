@@ -516,12 +516,8 @@ impl CheckpointStore {
             .collect();
         let mut deleted = 0;
         for r in refs {
-            if run_git(repo_or_worktree, &["update-ref", "-d", &r])
-                .await
-                .is_ok()
-            {
-                deleted += 1;
-            }
+            run_git(repo_or_worktree, &["update-ref", "-d", &r]).await?;
+            deleted += 1;
         }
         Ok(deleted)
     }

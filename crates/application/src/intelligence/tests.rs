@@ -376,6 +376,89 @@ while True:
             .all(|c| c["passed"] == true)
     );
 
+    // Revalidating the same tree must keep a single approval and the original id.
+    let pending = |wb: &super::TaskWorkbenchView| {
+        wb.approvals
+            .iter()
+            .filter(|a| {
+                a.subject_type == "delivery" && a.status == seevon_domain::ApprovalStatus::Pending
+            })
+            .map(|a| a.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = pending(&ctx.intelligence().workbench_view(&task_id).await.unwrap());
+    assert_eq!(before.len(), 1);
+    dispatch(
+        &ctx,
+        &desktop,
+        "task_run_validation",
+        json!({"id": task_id}),
+    )
+    .await
+    .unwrap();
+    let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+    assert_eq!(pending(&wb), before);
+    let decision = json!({"id":task_id, "approvalId":before[0], "approved":true, "expectedRevision":wb.task.revision});
+    let approved = dispatch(
+        &ctx,
+        &CallerInfo::cli(false),
+        "task_decide_approval",
+        decision.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved["status"], "DELIVERING");
+    assert_eq!(
+        dispatch(&ctx, &desktop, "task_decide_approval", decision)
+            .await
+            .unwrap(),
+        approved
+    );
+    let held = super::deliverable::lock_delivery(&ctx, &task_id).unwrap();
+    for method in ["task_recover_delivery", "task_land_deliverables"] {
+        assert!(
+            dispatch(&ctx, &desktop, method, json!({"id":task_id}))
+                .await
+                .is_err()
+        );
+    }
+    let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+    assert_eq!(wb.task.status, TaskStatus::Delivering);
+    assert_eq!(
+        wb.approvals
+            .iter()
+            .find(|a| a.id == before[0])
+            .unwrap()
+            .actor
+            .as_deref(),
+        Some("seevon-cli")
+    );
+    drop(held);
+    let recovered = dispatch(
+        &ctx,
+        &desktop,
+        "task_recover_delivery",
+        json!({"id":task_id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered["status"], "VERIFYING");
+    let conflict = dispatch(
+        &ctx,
+        &desktop,
+        "task_land_deliverables",
+        json!({
+            "id":task_id, "input":{"deliverables":["patch"],"applyPatchToRepo":true,
+            "targetRepoPath":tmp.path().join("missing-target")}
+        }),
+    )
+    .await;
+    assert!(conflict.is_err());
+    let wb = ctx.intelligence().workbench_view(&task_id).await.unwrap();
+    assert_eq!(wb.task.status, TaskStatus::Verifying);
+    assert!(wb.artifacts.is_empty());
+    assert!(wb.task.revision > recovered["revision"].as_u64().unwrap() as u32);
+
     // 7. 启动本地 Mock Jira + GitLab 服务端，连续两次调用 `task_land_deliverables` 验证全链路幂等性
     let mr_post_count = Arc::new(AtomicUsize::new(0));
     let jira_comment_count = Arc::new(AtomicUsize::new(0));
@@ -2733,6 +2816,36 @@ for line in sys.stdin:
         std::fs::read_to_string(answer.storage_ref.as_ref().unwrap())
             .unwrap()
             .contains("**Greeting**")
+    );
+    let save = json!({"id":id,"kind":"page","title":"Greeting","content":"Greeting answer"});
+    assert!(
+        dispatch(
+            &ctx,
+            &CallerInfo::cli(true),
+            "task_archive_answer",
+            save.clone()
+        )
+        .await
+        .is_err()
+    );
+    let doc = dispatch(&ctx, &desktop, "task_archive_answer", save)
+        .await
+        .unwrap();
+    assert_eq!(doc["content"], "Greeting answer");
+    let links = dispatch(
+        &ctx,
+        &desktop,
+        "object_links_for",
+        json!({"objectType":"task","objectId":id}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        links
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|link| link["targetType"] == "doc" && link["targetId"] == doc["id"])
     );
     let checks = wb.latest_validation.unwrap().checks;
     assert!(

@@ -257,6 +257,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn teardown_retries_missing_directory_without_pruning_other_tasks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        init_test_repo(&repo).await;
+        let mgr = WorktreeManager::new(AppPaths::from_home(tmp.path().join("app")));
+        let prepare = async |id| {
+            mgr.prepare_workspace(
+                id,
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap()
+        };
+        let first = prepare("first").await;
+        let other = prepare("other").await;
+        let mut mismatch = first.clone();
+        mismatch.branch_name = other.branch_name.clone();
+        assert!(mgr.teardown_workspace(&mismatch, None, true).await.is_err());
+        assert!(first.root_path.is_dir());
+        std::fs::remove_dir_all(&first.root_path).unwrap();
+        std::fs::remove_dir_all(&other.root_path).unwrap();
+        for _ in 0..2 {
+            mgr.teardown_workspace(&first, None, true).await.unwrap();
+        }
+        let list = run_git(&repo, &["worktree", "list", "--porcelain"])
+            .await
+            .unwrap();
+        let text = String::from_utf8(list.stdout).unwrap();
+        assert!(!text.contains("seevon/task-first"));
+        assert!(text.contains("seevon/task-other"));
+        assert!(
+            run_git(
+                &repo,
+                &["rev-parse", "--verify", "refs/heads/seevon/task-first"]
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            run_git(
+                &repo,
+                &["rev-parse", "--verify", "refs/heads/seevon/task-other"]
+            )
+            .await
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
     async fn worktree_cold_start_checkpoints_three_state_diff_revert_and_gc_work() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = AppPaths::from_home(tmp.path().join("app-home"));

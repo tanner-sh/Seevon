@@ -319,6 +319,7 @@ fn resolve_seevon_cli_binary(explicit: Option<&Path>) -> Result<PathBuf> {
 /// 判断目标调用是否应自动转发至在线的外部 `seevon daemon serve` 守护进程。
 pub async fn try_forward_to_external_daemon(
     ctx: &Arc<AppContext>,
+    caller: &CallerInfo,
     method: &str,
     params: &serde_json::Value,
 ) -> Option<Result<serde_json::Value>> {
@@ -329,7 +330,7 @@ pub async fn try_forward_to_external_daemon(
     if meta.pid == std::process::id() {
         return None;
     }
-    match try_call_daemon_ipc_detailed(&ctx.paths, &CallerInfo::desktop(), method, params).await {
+    match try_call_daemon_ipc_detailed(&ctx.paths, caller, method, params).await {
         IpcCallOutcome::Completed(res) => Some(res),
         IpcCallOutcome::DisconnectedAfterSend => Some(Err(Error::Other(
             "独立守护进程在处理任务操作期间中断连接，请检查任务最新状态".into(),
