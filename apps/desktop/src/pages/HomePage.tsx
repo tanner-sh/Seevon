@@ -24,15 +24,13 @@ import { DelegateTaskGate, TaskStatusPillGate } from "../components/DelegateTask
 
 type Loadable<T> = { status: "loading" } | { status: "ok"; data: T } | { status: "error"; message: string } | { status: "off" };
 
-const ARTIFACT_KIND_LABELS: Record<Artifact["kind"], string> | null = __SEEVON_INTELLIGENCE__
-  ? {
-      patch: "补丁",
-      merge_request: "MR",
-      document: "文档",
-      test_report: "测试报告",
-      summary: "摘要",
-    }
-  : null;
+const ARTIFACT_KIND_LABELS: Record<Artifact["kind"], string> = {
+  patch: "补丁",
+  merge_request: "MR",
+  document: "文档",
+  test_report: "测试报告",
+  summary: "摘要",
+};
 
 function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Promise<T | null>, revision?: object) {
   const [state, setState] = useState<Loadable<T>>(enabled ? { status: "loading" } : { status: "off" });
@@ -59,7 +57,7 @@ function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Pro
 }
 
 export function HomePage() {
-  const { isReady, settings, baseUrl } = useSettings();
+  const { isReady, settings, baseUrl, intelligenceEnabled } = useSettings();
   const { navigate } = useNav();
   const bindOpen = useDetailRowOpen();
   const menus = useMenus();
@@ -113,7 +111,13 @@ export function HomePage() {
   });
 
   const loadIntelligence = useCallback(() => {
-    if (!__SEEVON_INTELLIGENCE__) return;
+    if (!intelligenceEnabled) {
+      setTasks(null);
+      setArtifacts(null);
+      setTaskError(null);
+      setArtifactError(null);
+      return;
+    }
     api.taskList().then(
       (list) => {
         setTasks(list);
@@ -128,13 +132,13 @@ export function HomePage() {
       },
       (e) => setArtifactError(errorMessage(e)),
     );
-  }, []);
+  }, [intelligenceEnabled]);
 
   useEffect(() => {
-    if (!__SEEVON_INTELLIGENCE__) return;
     loadIntelligence();
+    if (!intelligenceEnabled) return;
     return api.subscribe(TASKS_EVENT, loadIntelligence);
-  }, [loadIntelligence]);
+  }, [loadIntelligence, intelligenceEnabled]);
 
   const createStarterNote = async () => {
     if (creatingNote) return;
@@ -158,8 +162,8 @@ export function HomePage() {
   const emptyHints: { label: string; onClick?: () => void }[] = [
     ...(empty.todos && !showLocalStarter ? [{ label: "今天没有到期的待办", onClick: () => navigate({ page: "todos" }) }] : []),
     ...(empty.worklog && !showLocalStarter ? [{ label: "今天还没有工作记录" }] : []),
-    ...(__SEEVON_INTELLIGENCE__ && taskList?.length === 0 ? [{ label: "没有自主任务", onClick: () => setCreatingTask(true) }] : []),
-    ...(__SEEVON_INTELLIGENCE__ && artifactList?.length === 0 ? [{ label: "暂无交付物", onClick: () => navigate({ page: "artifacts" }) }] : []),
+    ...(intelligenceEnabled && taskList?.length === 0 ? [{ label: "没有自主任务", onClick: () => setCreatingTask(true) }] : []),
+    ...(intelligenceEnabled && artifactList?.length === 0 ? [{ label: "暂无交付物", onClick: () => navigate({ page: "artifacts" }) }] : []),
   ];
 
   return (
@@ -175,7 +179,7 @@ export function HomePage() {
           </>
         }
         actions={
-          __SEEVON_INTELLIGENCE__ && (
+          intelligenceEnabled && (
             <button className="btn primary" onClick={() => setCreatingTask(true)}>
               <Sparkles size={14} /> 交给 Seevon 执行
             </button>
@@ -236,7 +240,7 @@ export function HomePage() {
         <WorkLogCard onEmptyChange={onWorklogEmpty} />
         <TodayTodos onEmptyChange={onTodosEmpty} />
 
-        {__SEEVON_INTELLIGENCE__ && (
+        {intelligenceEnabled && (
           <>
             {(tasks.length > 0 || taskError) && (
             <div className="card home-card">
@@ -429,7 +433,7 @@ export function HomePage() {
           <div className="card home-card wide-card connect-card">
             <Plug size={16} className="muted" />
             <span className="muted small grow">
-              {__SEEVON_INTELLIGENCE__
+              {intelligenceEnabled
                 ? "个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。"
                 : "个人工作空间可独立运行；如需接入 Jira、Confluence 或 GitLab，可随时在设置中连接。"}
             </span>
@@ -441,7 +445,7 @@ export function HomePage() {
       </div>
 
       {creatingTodo && <QuickTodo onClose={() => setCreatingTodo(false)} />}
-      {__SEEVON_INTELLIGENCE__ && creatingTask && <DelegateTaskGate onClose={() => setCreatingTask(false)} />}
+      {intelligenceEnabled && creatingTask && <DelegateTaskGate onClose={() => setCreatingTask(false)} />}
       {contextMenu.menu}
       {issueMenu.dialogs}
     </section>

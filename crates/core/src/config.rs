@@ -21,6 +21,7 @@ pub struct AppConfig {
     pub mcp: McpAccessConfig,
     pub webhooks: WebhookSettingsConfig,
     pub intelligence: IntelligenceConfig,
+    pub updates: UpdateConfig,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -187,6 +188,8 @@ impl Default for WebhookSettingsConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IntelligenceConfig {
+    /// 是否启用「智能工作（Beta）」实验性功能（默认关闭；关闭时前后端与 CLI/MCP 均停用智能工作入口与执行）。
+    pub enabled: bool,
     /// 默认启用 `seevon daemon serve` 保障关闭窗口或重启 GUI 时任务连续运行（PRD D-14 / §16）。
     pub daemon_enabled: bool,
     /// 默认授权代码工作区路径（可选）。
@@ -204,12 +207,38 @@ pub struct IntelligenceConfig {
 impl Default for IntelligenceConfig {
     fn default() -> Self {
         Self {
+            enabled: false,
             daemon_enabled: true,
             default_workspace_path: String::new(),
             default_checkout_mode: "isolated_worktree".into(),
             default_permission_mode: "auto".into(),
             auto_complete_source_todo: true,
             approved_validation_commands: Vec::new(),
+        }
+    }
+}
+
+/// 客户端版本检测与在线升级配置（本地保存于 `config.json`，严禁参与跨设备同步）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdateConfig {
+    /// 启动后及运行期定期静默检测新版本（默认开启）。
+    pub auto_check: bool,
+    /// 发现新版本后自动在后台下载并验签（默认关闭，需用户点击下载）。
+    pub auto_download: bool,
+    /// 用户选择跳过轻提示的版本号（例如 `"0.1.13"`）。
+    pub skipped_version: Option<String>,
+    /// 可选自定义更新清单地址（仅允许 `https://`；留空时使用官方 GitHub Releases）。
+    pub custom_endpoint: Option<String>,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            auto_download: false,
+            skipped_version: None,
+            custom_endpoint: None,
         }
     }
 }

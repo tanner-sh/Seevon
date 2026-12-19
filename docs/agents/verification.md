@@ -1,6 +1,6 @@
 # 验证矩阵、CI 排查与发布边界
 
-**触发条件：运行测试、排查 CI、双版本构建、本机安装检查或涉及版本与发布。** 按根 [AGENTS.md](../../AGENTS.md) 顺序在操作前读取；本流程与根指南同等效力，不得降低根红线。所有命令从仓库根目录运行，脚本见 `package.json`，CI 基线见 `.github/workflows/ci.yml`。
+**触发条件：运行测试、排查 CI、Beta 开关回归、本机安装检查或涉及版本、在线升级与发布。** 按根 [AGENTS.md](../../AGENTS.md) 顺序在操作前读取；本流程与根指南同等效力，不得降低根红线。所有命令从仓库根目录运行，脚本见 `package.json`，CI 基线见 `.github/workflows/ci.yml`。
 
 ## 1. 按改动选择验证范围
 
@@ -22,28 +22,14 @@ probe_parent=$(mktemp -d) && printf '%s\n' "$probe_parent/workspace-probe" &&
   RUSTFLAGS="-D warnings" cargo run --locked -p seevon-workspace --example workspace_probe -- "$probe_parent/workspace-probe"
 ```
 
-## 2. 双版本核验（Stable / Beta）
+## 2. 智能工作（Beta）开关与回归核验
 
-- **前端双版本（POSIX shell）**：依次运行 `npm run build:stable`、校验 Stable 产物无智能工作泄漏、`SEEVON_EDITION=beta npm run build`。两次构建共用 `apps/desktop/dist`，先完成并记录 Stable 检查再跑 Beta。
-  - 参照 `.github/workflows/ci.yml` 的泄漏检查：
-    ```sh
-    (
-      test -s apps/desktop/dist/index.html || exit 2
-      if grep -rlE "自主任务|交给 Seevon|WorkflowsPage|AgentsPage" apps/desktop/dist/; then
-        echo "Stable 产物命中智能工作关键词" >&2
-        exit 1
-      else
-        grep_rc=$?
-        test "$grep_rc" -eq 1 || exit "$grep_rc"
-      fi
-    )
-    ```
-    `grep` 返回 0 表示命中，检查失败。仅返回 1 表示无匹配，其他退出码表示检查出错。新增 Beta 专属页面、文案或入口时补查对应关键词和模块。关键词扫描只覆盖列出的内容。
-- **Rust 双版本（对齐 CI 告警与代理环境）**：
+- **前端构建与护栏**：运行 `npm run typecheck && npm run test:ui && npm run build`，确认智能工作页面以 `React.lazy` 独立分包且在默认关闭态下不暴露入口或加载对应分包。
+- **Rust 全仓测试（对齐 CI 告警与代理环境）**：
   ```sh
   NO_PROXY="127.0.0.1,localhost,::1" RUSTFLAGS="-D warnings" cargo test --workspace --locked
-  NO_PROXY="127.0.0.1,localhost,::1" RUSTFLAGS="-D warnings" cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features --locked
   ```
+  单测同时覆盖 `intelligence.enabled = false`（默认关闭：RPC/CLI/MCP 拒绝调用、不拉起守护进程、关注/搜索/反向链接过滤任务与交付物）与 `intelligence.enabled = true`（完整智能工作能力）。
 - **证据边界**：`npm run test:ui` 是 Node 测试，不等于桌面宿主 UI 验收；模拟 Agent 通过不等于真实模型完成任务；Rust 单元测试通过不等于前端打包或 Tauri 宿主运行通过。
 
 ## 3. CI 排查纪律
@@ -54,10 +40,10 @@ probe_parent=$(mktemp -d) && printf '%s\n' "$probe_parent/workspace-probe" &&
 
 ## 4. 本机安装与发布边界
 
-- `npm run install:mac:beta` / `install:mac:stable`、`npm run tauri:build:*`、版本号修改、打 tag、推送及触发 `.github/workflows/build-release.yml` 均属于带副作用操作，**常规开发与测试禁止顺手执行**，须获得明确授权。
-- **发布单一事实源**：版本号同步由 `scripts/sync-version.mjs` 统一维护（Cargo workspace、`Cargo.lock`、npm workspaces、Tauri 配置）；双版本（Stable `vX.Y.Z` + Beta `vX.Y.Z-beta`）多平台打包发布由 `.github/workflows/build-release.yml` 执行。
-- 核查线上版本时先查询远端 `main`、已有标签与两个渠道的 Release。只查版本不触发发布。未指定标签的工作流可能自动升版并推送到 `main`。
-- **重发风险**。现有工作流会将已存在的 Beta 标签强制对齐到 Stable 提交（`force=true`），并用 `gh release upload --clobber` 替换两个渠道的同名附件。即使只缺一个渠道，重跑也可能改动另一个渠道。触发前核对两端标签、提交和附件，确认授权涵盖实际覆盖范围。结果不明时先查远端，不盲目重跑。
+- `npm run install:mac`、`npm run tauri:build`、版本号修改、打 tag、推送及触发 `.github/workflows/build-release.yml` 均属于带副作用操作，**常规开发与测试禁止顺手执行**，须获得明确授权。
+- **发布单一事实源**：版本号同步由 `scripts/sync-version.mjs` 统一维护（Cargo workspace、`Cargo.lock`、npm workspaces、Tauri 配置）；单版本多平台打包、签名更新产物与 `latest.json` 清单发布由 `.github/workflows/build-release.yml` 执行。
+- 核查线上版本时先查询远端 `main`、已有标签与最新 Release。只查版本不触发发布。未指定标签的工作流可能自动升版并推送到 `main`。
+- **重发风险**：指定已有标签重跑工作流会使用 `gh release upload --clobber` 覆盖同名附件与 `latest.json`。触发前核对目标标签、提交和附件，结果不明时先查远端，不盲目重跑。
 
 ## 5. 交付记录格式
 

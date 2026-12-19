@@ -19,6 +19,7 @@ export interface Settings {
   services: ServiceSettings[];
   weeklyPageId: string;
   weeklyPersonName: string;
+  intelligenceEnabled: boolean;
 }
 
 export interface SettingsInput {
@@ -37,6 +38,64 @@ export interface ConnectionInfo {
   username: string;
   displayName: string;
   serverVersion: string | null;
+}
+
+// ---------- 客户端版本检测与在线升级 ----------
+
+export type AppUpdatePhase =
+  | "idle"
+  | "checking"
+  | "upToDate"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "error";
+
+export type InstallKind = "macos_app" | "windows_nsis" | "linux_appimage" | "linux_deb" | "dev";
+
+export interface AppUpdateSettings {
+  autoCheck: boolean;
+  autoDownload: boolean;
+  skippedVersion: string | null;
+  customEndpoint: string | null;
+}
+
+export interface AppUpdateRelease {
+  version: string;
+  currentVersion: string;
+  pubDate: string | null;
+  notes: string;
+  downloadUrl: string;
+  releasePageUrl: string;
+}
+
+export interface AppUpdateProgress {
+  downloadedBytes: number;
+  totalBytes: number | null;
+}
+
+export interface AppUpdatePreflight {
+  activeTransfers: number;
+  activeTasks: number;
+  externalDaemonOnline: boolean;
+}
+
+export interface AppUpdateState {
+  currentVersion: string;
+  platformLabel: string;
+  installKind: InstallKind;
+  canInstallInApp: boolean;
+  installDisabledReason: string | null;
+  phase: AppUpdatePhase;
+  lastCheckedAt: number | null;
+  release: AppUpdateRelease | null;
+  progress: AppUpdateProgress | null;
+  error: string | null;
+  errorIsSilent: boolean;
+  settings: AppUpdateSettings;
+  defaultEndpoint: string;
+  releasesPageUrl: string;
 }
 
 // ---------- 智能工作领域模型（PRD §06 / §07 / §08 / §14） ----------
@@ -642,6 +701,7 @@ export interface DaemonStatus {
 }
 
 export interface IntelligenceConfig {
+  enabled: boolean;
   daemonEnabled: boolean;
   defaultWorkspacePath: string;
   defaultCheckoutMode: CheckoutMode | string;

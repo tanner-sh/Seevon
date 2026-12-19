@@ -75,10 +75,9 @@ export function todoMenu(todo: Todo, { onSaved, onDeleted, navigate, onDelegate,
         workspaceChanged();
       }),
     },
-    __SEEVON_INTELLIGENCE__ &&
-      onDelegate && {
-        label: "交给 Seevon 执行",
-        icon: <Sparkles size={14} />,
+    onDelegate && {
+      label: "交给 Seevon 执行",
+      icon: <Sparkles size={14} />,
         onSelect: () => onDelegate(todo),
       },
     "separator",

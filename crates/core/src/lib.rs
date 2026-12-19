@@ -10,7 +10,7 @@ pub mod secrets;
 pub mod service;
 
 pub use config::{
-    AppConfig, Endpoint, IntelligenceConfig, McpAccessConfig, McpPolicyOverride,
+    AppConfig, Endpoint, IntelligenceConfig, McpAccessConfig, McpPolicyOverride, UpdateConfig,
     WebhookSettingsConfig,
 };
 pub use error::{Error, Result};

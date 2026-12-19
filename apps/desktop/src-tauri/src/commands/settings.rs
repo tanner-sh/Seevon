@@ -102,6 +102,14 @@ fn is_usable_binary(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
 }
 
+pub(crate) fn find_bundled_seevon_binary(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
+    find_seevon_binary(app)
+}
+
+pub(crate) fn installed_cli_target() -> Result<PathBuf> {
+    user_local_bin_target()
+}
+
 fn find_seevon_binary(app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()

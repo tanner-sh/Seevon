@@ -35,8 +35,8 @@ seevon-preview = { path = "crates/preview" }
 seevon-desktop-os = { path = "crates/desktop-os" }
 seevon-execution = { path = "crates/execution" }
 seevon-agent-gateway = { path = "crates/agent-gateway" }
-seevon-application = { path = "crates/application", default-features = false }
-seevon-mcp = { path = "crates/mcp", default-features = false }
+seevon-application = { path = "crates/application" }
+seevon-mcp = { path = "crates/mcp" }
 
 async-trait = "0.1"
 base64 = "0.23"
@@ -63,6 +63,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-updater = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "0.8"

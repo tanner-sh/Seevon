@@ -84,6 +84,8 @@ pub struct Settings {
     pub services: Vec<ServiceSettings>,
     pub weekly_page_id: String,
     pub weekly_person_name: String,
+    #[serde(default)]
+    pub intelligence_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -133,6 +135,7 @@ pub fn get_settings(ctx: &AppContext) -> Result<Settings> {
         services,
         weekly_page_id: config.weekly.page_id,
         weekly_person_name: config.weekly.person_name,
+        intelligence_enabled: config.intelligence.enabled,
     })
 }
 
@@ -293,6 +296,7 @@ pub struct ServiceHealth {
 #[serde(rename_all = "camelCase")]
 pub struct DoctorReport {
     pub edition: &'static str,
+    pub intelligence_enabled: bool,
     pub config_dir: String,
     pub data_dir: String,
     pub cache_dir: String,
@@ -306,18 +310,17 @@ pub struct DoctorReport {
 }
 
 pub async fn doctor_report(ctx: &AppContext, probe_network: bool) -> Result<DoctorReport> {
-    #[cfg(feature = "intelligence")]
-    let edition = "beta";
-    #[cfg(not(feature = "intelligence"))]
-    let edition = "stable";
     let cfg = ctx.config();
+    let intelligence_enabled = cfg.intelligence.enabled;
+    let edition = if intelligence_enabled { "beta" } else { "stable" };
     let (active_todos, active_tasks) = ctx
-        .run_ws(|ws| {
+        .run_ws(move |ws| {
             let todos = ws.todos()?.into_iter().filter(|t| !t.done).count();
-            #[cfg(feature = "intelligence")]
-            let tasks = ws.list_tasks()?.len();
-            #[cfg(not(feature = "intelligence"))]
-            let tasks = 0usize;
+            let tasks = if intelligence_enabled {
+                ws.list_tasks()?.len()
+            } else {
+                0usize
+            };
             Ok((todos, tasks))
         })
         .await?;
@@ -355,6 +358,7 @@ pub async fn doctor_report(ctx: &AppContext, probe_network: bool) -> Result<Doct
 
     Ok(DoctorReport {
         edition,
+        intelligence_enabled,
         config_dir: ctx.paths.config_dir.to_string_lossy().into_owned(),
         data_dir: ctx.paths.data_dir.to_string_lossy().into_owned(),
         cache_dir: ctx.paths.cache_dir.to_string_lossy().into_owned(),
@@ -435,17 +439,18 @@ mod tests {
                 submit: false,
             })
             .unwrap();
-        let report = doctor_report(&restarted, false).await.unwrap();
-        #[cfg(feature = "intelligence")]
-        {
-            assert_eq!(report.edition, "beta");
-            assert_eq!(report.active_tasks, 1);
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            assert_eq!(report.edition, "stable");
-            assert_eq!(report.active_tasks, 0);
-        }
+        let report_off = doctor_report(&restarted, false).await.unwrap();
+        assert!(!report_off.intelligence_enabled);
+        assert_eq!(report_off.edition, "stable");
+        assert_eq!(report_off.active_tasks, 0);
+
+        let mut cfg = restarted.config();
+        cfg.intelligence.enabled = true;
+        restarted.update_config(cfg).unwrap();
+        let report_on = doctor_report(&restarted, false).await.unwrap();
+        assert!(report_on.intelligence_enabled);
+        assert_eq!(report_on.edition, "beta");
+        assert_eq!(report_on.active_tasks, 1);
     }
 
     #[test]

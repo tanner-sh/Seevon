@@ -85,7 +85,7 @@ function compare(view: View) {
 
 export function TodoPage() {
   const { current, navigate } = useNav();
-  const { isReady } = useSettings();
+  const { isReady, intelligenceEnabled } = useSettings();
   const contextMenu = useContextMenu();
   const [promoting, setPromoting] = useState<Todo | null>(null);
   const [delegating, setDelegating] = useState<Todo | null>(null);
@@ -126,7 +126,10 @@ export function TodoPage() {
   useWorkspaceRefresh(load);
 
   useEffect(() => {
-    if (!__SEEVON_INTELLIGENCE__) return;
+    if (!intelligenceEnabled) {
+      setDelegatedTasks(new Map());
+      return;
+    }
     let active = true;
     const loadDelegated = () => {
       api.taskList().then(
@@ -152,7 +155,7 @@ export function TodoPage() {
       active = false;
       unsub();
     };
-  }, []);
+  }, [intelligenceEnabled]);
 
   useEffect(() => {
     if (current.page === "todos" && current.todoId) {
@@ -314,8 +317,8 @@ export function TodoPage() {
                 day={day}
                 selected={todo.id === selected}
                 menuOpen={contextMenu.target === todo.id}
-                delegatedTask={__SEEVON_INTELLIGENCE__ ? delegatedTasks.get(todo.id) : undefined}
-                onOpenTask={__SEEVON_INTELLIGENCE__ ? (taskId) => navigate({ page: "tasks", taskId }) : undefined}
+                delegatedTask={intelligenceEnabled ? delegatedTasks.get(todo.id) : undefined}
+                onOpenTask={intelligenceEnabled ? (taskId) => navigate({ page: "tasks", taskId }) : undefined}
                 onSelect={() => setSelected(todo.id)}
                 onToggle={() => toggle(todo)}
                 onPlan={view === "unscheduled" ? (due) => plan(todo, due) : undefined}
@@ -326,7 +329,7 @@ export function TodoPage() {
                       onSaved: replace,
                       onDeleted: removeLocal,
                       navigate,
-                      onDelegate: __SEEVON_INTELLIGENCE__ ? setDelegating : undefined,
+                      onDelegate: intelligenceEnabled ? setDelegating : undefined,
                       onPromote: isReady("jira") ? setPromoting : undefined,
                     }),
                     todo.id,
@@ -354,7 +357,7 @@ export function TodoPage() {
           <TodoDetail
             key={selectedTodo.id}
             todo={selectedTodo}
-            delegatedTask={__SEEVON_INTELLIGENCE__ ? delegatedTasks.get(selectedTodo.id) : undefined}
+            delegatedTask={intelligenceEnabled ? delegatedTasks.get(selectedTodo.id) : undefined}
             onSaved={replace}
             onDeleted={() => {
               removeLocal(selectedTodo);
@@ -369,7 +372,7 @@ export function TodoPage() {
         )}
       </section>
       {contextMenu.menu}
-      {__SEEVON_INTELLIGENCE__ && delegating && (
+      {intelligenceEnabled && delegating && (
         <DelegateTaskGate
           seed={{
             title: delegating.title,
@@ -498,9 +501,9 @@ function TodoRow(props: {
       </button>
       <div className="todo-main">
         <div className="todo-title">{todo.title || <span className="muted">无标题</span>}</div>
-        {(todo.due || todo.refKey || todo.notes || todo.priority > 0 || todo.remindAt || todo.repeat || todo.checklist.length > 0 || todo.attachments.length > 0 || (__SEEVON_INTELLIGENCE__ && delegatedTask)) && (
+        {(todo.due || todo.refKey || todo.notes || todo.priority > 0 || todo.remindAt || todo.repeat || todo.checklist.length > 0 || todo.attachments.length > 0 || Boolean(delegatedTask)) && (
           <div className="todo-meta">
-            {__SEEVON_INTELLIGENCE__ && delegatedTask && (
+            {delegatedTask && (
               <span
                 className="todo-task-chip"
                 role="button"
@@ -589,7 +592,7 @@ function TodoRow(props: {
 
 function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; delegatedTask?: Task; onSaved: (todo: Todo) => void; onDeleted: () => void }) {
   const { navigate } = useNav();
-  const { isReady } = useSettings();
+  const { isReady, intelligenceEnabled } = useSettings();
   const [draft, setDraft] = useState(todo);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -821,7 +824,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
             )}
           </div>
         </div>
-        {__SEEVON_INTELLIGENCE__ && delegatedTask && (
+        {delegatedTask && (
           <div className="prop-row">
             <span className="field-name">委托执行</span>
             <div className="prop-value grow">
@@ -878,7 +881,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
                 setError(errorMessage(err));
               }
             }}
-            onDelegateSelection={__SEEVON_INTELLIGENCE__ ? (text) => setDelegatingSelection(text) : undefined}
+            onDelegateSelection={intelligenceEnabled ? (text) => setDelegatingSelection(text) : undefined}
           />
         ) : (
           <textarea className="todo-notes" rows={8} value={draft.notes} placeholder="补充说明、链接、检查项…" onChange={(e) => update({ notes: e.target.value }, true)} />
@@ -897,7 +900,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
       <Backlinks system="todo" itemKey={todo.id} title="关联工作对象" hideEmpty />
 
       <div className="todo-actions">
-        {__SEEVON_INTELLIGENCE__ && (
+        {intelligenceEnabled && (
           <button type="button" className="btn primary" onClick={() => setDelegating(true)}>
             <Sparkles size={14} />
             交给 Seevon 执行
@@ -933,7 +936,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
         )}
       </div>
 
-      {__SEEVON_INTELLIGENCE__ && delegating && (
+      {intelligenceEnabled && delegating && (
         <DelegateTaskGate
           seed={{
             title: draft.title,
@@ -943,7 +946,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
           onClose={() => setDelegating(false)}
         />
       )}
-      {__SEEVON_INTELLIGENCE__ && delegatingSelection !== null && (
+      {intelligenceEnabled && delegatingSelection !== null && (
         <DelegateTaskGate
           seed={{
             title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || draft.title,

@@ -243,9 +243,25 @@ impl IntelligenceRuntime {
             )));
         }
         let mut cfg = ctx.config();
+        let was_enabled = cfg.intelligence.enabled;
+        let now_enabled = next.enabled;
+        let daemon_enabled = next.daemon_enabled;
         cfg.intelligence = next;
         ctx.update_config(cfg)?;
+        if was_enabled && !now_enabled {
+            let _ = super::request_daemon_stop(&ctx).await;
+            self.graceful_stop_all().await;
+        } else if !was_enabled && now_enabled {
+            if daemon_enabled {
+                if super::ensure_daemon_started(&ctx, None).await.is_err() {
+                    let _ = ctx.intelligence().recover_unfinished_runs().await;
+                }
+            } else {
+                let _ = ctx.intelligence().recover_unfinished_runs().await;
+            }
+        }
         ctx.emit_empty(SETTINGS_CHANGED_EVENT);
+        ctx.emit_empty(ATTENTION_EVENT);
         self.get_settings().await
     }
 

@@ -115,6 +115,12 @@ where
             .ok()
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        let intelligence_enabled = backend
+            .call(&caller, "get_settings", json!({}))
+            .await
+            .ok()
+            .and_then(|v| v.get("intelligenceEnabled").and_then(Value::as_bool))
+            .unwrap_or(false);
         let effective_policy = base_policy.with_override(options.policy_override.as_ref());
 
         let response = match method {
@@ -138,7 +144,8 @@ where
                 } else {
                     DEFAULT_PROTOCOL_VERSION
                 };
-                let instructions = build_server_instructions(&effective_policy);
+                let instructions =
+                    build_server_instructions(&effective_policy, intelligence_enabled);
                 ok_resp(
                     req_id,
                     json!({
@@ -160,7 +167,7 @@ where
             "tools/list" => {
                 let enabled: Vec<Value> = all_tools
                     .iter()
-                    .filter(|t| t.is_enabled(&effective_policy))
+                    .filter(|t| t.is_enabled_with_intelligence(&effective_policy, intelligence_enabled))
                     .map(tools::ToolDef::to_mcp_json)
                     .collect();
                 ok_resp(req_id, json!({ "tools": enabled }))
@@ -179,8 +186,8 @@ where
 
                 // 先在网关侧核验工具是否在当前启用清单内（双保险）
                 let matched_tool = all_tools.iter().find(|t| t.name == tool_name);
-                let allowed_in_catalog =
-                    matched_tool.is_some_and(|t| t.is_enabled(&effective_policy));
+                let allowed_in_catalog = matched_tool
+                    .is_some_and(|t| t.is_enabled_with_intelligence(&effective_policy, intelligence_enabled));
 
                 if !allowed_in_catalog {
                     let reason = match matched_tool {
@@ -245,8 +252,10 @@ where
                     }
                 }
             }
-            "resources/list" => ok_resp(req_id, resources::list_resources()),
-            "resources/templates/list" => ok_resp(req_id, resources::list_resource_templates()),
+            "resources/list" => ok_resp(req_id, resources::list_resources(intelligence_enabled)),
+            "resources/templates/list" => {
+                ok_resp(req_id, resources::list_resource_templates(intelligence_enabled))
+            }
             "resources/read" => {
                 let uri = msg
                     .params
@@ -357,7 +366,7 @@ fn gitlab_audit_metadata(args: &Value) -> Value {
     )
 }
 
-fn build_server_instructions(policy: &McpAccessConfig) -> String {
+fn build_server_instructions(policy: &McpAccessConfig, intelligence_enabled: bool) -> String {
     let mode_desc = if policy.read_only {
         "纯只读模式（本地工作空间与外部系统均不可写）".to_string()
     } else if policy.allow_write_services.is_empty() {
@@ -374,10 +383,11 @@ fn build_server_instructions(policy: &McpAccessConfig) -> String {
             svcs.join("、")
         )
     };
-    #[cfg(feature = "intelligence")]
-    let intro = "Seevon 统一智能工作空间 MCP 服务（含自主任务与工作流编排）。";
-    #[cfg(not(feature = "intelligence"))]
-    let intro = "Seevon 统一研发工作空间 MCP 服务。";
+    let intro = if intelligence_enabled {
+        "Seevon 统一智能工作空间 MCP 服务（含自主任务与工作流编排）。"
+    } else {
+        "Seevon 统一研发工作空间 MCP 服务。"
+    };
     format!(
         "{intro}当前运行策略：{mode_desc}。\n\
          使用建议：\n\
@@ -1092,15 +1102,11 @@ mod tests {
 
     #[test]
     fn server_catalog_tool_count_matches_feature_gate() {
-        #[cfg(feature = "intelligence")]
         assert_eq!(tools::catalog().len(), 37);
-        #[cfg(not(feature = "intelligence"))]
-        assert_eq!(tools::catalog().len(), 34);
     }
 
-    #[cfg(not(feature = "intelligence"))]
     #[tokio::test]
-    async fn mcp_stable_excludes_tasks_tools_and_audits_denied_task_delegate() {
+    async fn mcp_disabled_intelligence_excludes_tasks_tools_and_audits_denied_task_delegate() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::from_home(dir.path());
         let backend = Arc::new(HybridBackend::new(paths, ExecutionMode::Standalone));

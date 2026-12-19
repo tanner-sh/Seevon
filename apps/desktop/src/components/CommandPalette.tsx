@@ -58,7 +58,7 @@ export function CommandPalette({
   onQuickTask?: () => void;
 }) {
   const { navigate } = useNav();
-  const { baseUrl, isReady } = useSettings();
+  const { baseUrl, isReady, intelligenceEnabled } = useSettings();
   const [query, setQuery] = useState("");
   const { results, pending: searching, error } = useUnifiedSearch(query, 8);
   const [active, setActive] = useState(0);
@@ -91,7 +91,7 @@ export function CommandPalette({
       { id: "todos", label: "待办", keywords: "todo 待办 db", target: { page: "todos" } },
       { id: "notes", label: "笔记", keywords: "notes 笔记 bj", target: { page: "notes" } },
       { id: "kb", label: "知识库", keywords: "kb knowledge 知识库 文档 zsk", target: { page: "kb" } },
-      ...(__SEEVON_INTELLIGENCE__
+      ...(intelligenceEnabled
         ? ([
             { id: "tasks", label: "自主任务", keywords: "tasks autonomous 自主任务 智能任务 委托 zzr", target: { page: "tasks" } },
             { id: "workflows", label: "工作流", keywords: "workflows 工作流 模板 gzl", target: { page: "workflows" } },
@@ -125,7 +125,7 @@ export function CommandPalette({
 
     cmds.push({ id: "settings", label: "设置", keywords: "settings 设置 sz", target: { page: "settings" } });
     return cmds;
-  }, [isReady]);
+  }, [isReady, intelligenceEnabled]);
 
   const items = useMemo<Item[]>(() => {
     const q = query.trim().toLowerCase();
@@ -163,7 +163,7 @@ export function CommandPalette({
         });
       }
     }
-    if (__SEEVON_INTELLIGENCE__ && onQuickTask && (!q || "新建自主任务 交给seevon 委托 task agent".includes(q))) {
+    if (intelligenceEnabled && onQuickTask && (!q || "新建自主任务 交给seevon 委托 task agent".includes(q))) {
       list.push({
         id: "action-task",
         icon: Sparkles,
@@ -207,7 +207,7 @@ export function CommandPalette({
         run: go(() => navigate(backlinkTarget(h))),
       });
     }
-    if (__SEEVON_INTELLIGENCE__) {
+    if (intelligenceEnabled) {
       for (const t of results?.tasks ?? []) {
         list.push({
           id: `task-${t.id}`,
@@ -319,7 +319,7 @@ export function CommandPalette({
             aria-autocomplete="list"
             value={query}
             placeholder={
-              __SEEVON_INTELLIGENCE__
+              intelligenceEnabled
                 ? "搜索待办、笔记、知识库、任务、Jira、Confluence、GitLab，或粘贴链接…"
                 : "搜索待办、笔记、知识库、Jira、Confluence、GitLab，或粘贴链接…"
             }

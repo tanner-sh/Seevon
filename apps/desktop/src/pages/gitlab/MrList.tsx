@@ -83,7 +83,7 @@ export function MrListItem({
   const project = mrProjectPath(mr).split("/").pop();
   const menus = useMenus();
   const { navigate } = useNav();
-  const { isReady } = useSettings();
+  const { isReady, intelligenceEnabled } = useSettings();
   const menuTarget = `mr:${mr.id}`;
   const bindOpen = useDetailRowOpen();
   return (
@@ -92,7 +92,7 @@ export function MrListItem({
       className={`issue-item${selected ? " selected" : ""}${menus.target === menuTarget ? " menu-target" : ""}`}
       {...bindOpen({ kind: "gitlab-mr", projectId: mr.projectId, iid: mr.iid }, onOpen, !showProject)}
       onContextMenu={(e) =>
-        menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira"), onDelegate: __SEEVON_INTELLIGENCE__ ? onDelegate : undefined }), menuTarget)
+        menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira"), onDelegate: intelligenceEnabled ? onDelegate : undefined }), menuTarget)
       }
     >
       <div className="issue-item-top">
@@ -134,6 +134,7 @@ export function MrListItem({
 
 /** 列表本体：加载中、错误、空列表和“加载更多”。 */
 export function MrListBody({ list, selected, showProject, onOpen, empty }: { list: ReturnType<typeof useMrList>; selected: number | null; showProject: boolean; onOpen: (mr: MergeRequest) => void; empty: string }) {
+  const { intelligenceEnabled } = useSettings();
   const [delegatingMr, setDelegatingMr] = useState<MergeRequest | null>(null);
   return (
     <>
@@ -146,7 +147,7 @@ export function MrListBody({ list, selected, showProject, onOpen, empty }: { lis
               selected={selected === mr.id}
               showProject={showProject}
               onOpen={() => onOpen(mr)}
-              onDelegate={__SEEVON_INTELLIGENCE__ ? setDelegatingMr : undefined}
+              onDelegate={intelligenceEnabled ? setDelegatingMr : undefined}
             />
           </li>
         ))}
@@ -164,7 +165,7 @@ export function MrListBody({ list, selected, showProject, onOpen, empty }: { lis
           </li>
         )}
       </ul>
-      {__SEEVON_INTELLIGENCE__ && delegatingMr && <DelegateTaskGate seed={buildMrDelegateSeed(delegatingMr)} onClose={() => setDelegatingMr(null)} />}
+      {intelligenceEnabled && delegatingMr && <DelegateTaskGate seed={buildMrDelegateSeed(delegatingMr)} onClose={() => setDelegatingMr(null)} />}
     </>
   );
 }

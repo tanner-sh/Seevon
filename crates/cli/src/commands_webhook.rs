@@ -63,15 +63,12 @@ pub struct AddWebhook {
     #[arg(long)]
     auto_todo: bool,
     /// 命中事件时同时自动创建受控任务（默认 plan 只读规划且强制人工确认交付）
-    #[cfg(feature = "intelligence")]
     #[arg(long)]
     auto_task: bool,
     /// 自动创建任务的模式：plan | draft | review
-    #[cfg(feature = "intelligence")]
     #[arg(long, default_value = "plan")]
     auto_task_mode: String,
     /// 自动创建任务绑定的本地代码工作区目录
-    #[cfg(feature = "intelligence")]
     #[arg(long)]
     auto_task_workspace: Option<String>,
     /// 创建后先保持禁用状态
@@ -274,11 +271,8 @@ pub async fn run_webhook(
                 timeout_ms,
                 max_retries,
                 auto_todo,
-                #[cfg(feature = "intelligence")]
                 auto_task,
-                #[cfg(feature = "intelligence")]
                 auto_task_mode,
-                #[cfg(feature = "intelligence")]
                 auto_task_workspace,
                 disabled,
             } = *input;
@@ -296,16 +290,11 @@ pub async fn run_webhook(
                 Some(parse_headers(&headers)?)
             };
 
-            #[cfg(feature = "intelligence")]
             let local_action = json!({
                 "autoCreateTodo": auto_todo,
                 "autoCreateTask": auto_task,
                 "autoTaskMode": auto_task_mode,
                 "autoTaskWorkspacePath": auto_task_workspace,
-            });
-            #[cfg(not(feature = "intelligence"))]
-            let local_action = json!({
-                "autoCreateTodo": auto_todo,
             });
 
             let saved = backend

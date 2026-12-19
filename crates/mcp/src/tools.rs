@@ -3,13 +3,11 @@
 use seevon_application::gitlab_ops::{Operation, READ_OPERATIONS, WRITE_OPERATIONS};
 use seevon_application::{CallerInfo, HybridBackend, RiskLevel};
 use seevon_core::{Error, McpAccessConfig, Result, Service};
-#[cfg(feature = "intelligence")]
 use seevon_domain::{TaskSource, TaskSourceKind, TaskSpec};
 use serde_json::{Value, json};
 
 use crate::guard::{DEFAULT_MAX_CHARS, format_gitlab_page, format_json_result};
 
-#[cfg(feature = "intelligence")]
 pub const ALL_TOOLSETS: &[&str] = &[
     "core",
     "workspace",
@@ -19,8 +17,6 @@ pub const ALL_TOOLSETS: &[&str] = &[
     "gitlab",
     "tasks",
 ];
-#[cfg(not(feature = "intelligence"))]
-pub const ALL_TOOLSETS: &[&str] = &["core", "workspace", "weekly", "jira", "wiki", "gitlab"];
 
 pub struct ToolDef {
     pub name: &'static str,
@@ -32,6 +28,17 @@ pub struct ToolDef {
 
 impl ToolDef {
     pub fn is_enabled(&self, policy: &McpAccessConfig) -> bool {
+        self.is_enabled_with_intelligence(policy, true)
+    }
+
+    pub fn is_enabled_with_intelligence(
+        &self,
+        policy: &McpAccessConfig,
+        intelligence_enabled: bool,
+    ) -> bool {
+        if self.toolset == "tasks" && !intelligence_enabled {
+            return false;
+        }
         if !policy.enabled_toolsets.is_empty()
             && !policy
                 .enabled_toolsets
@@ -71,17 +78,9 @@ impl ToolDef {
 }
 
 pub fn catalog() -> Vec<ToolDef> {
-    #[cfg(feature = "intelligence")]
-    let today_attention_desc = "获取用户『今天需要关注』的实时聚合列表：待介入自主任务、逾期待办、未读可操作动态、Jira 逾期/今日到期问题与待我审核的 GitLab MR。";
-    #[cfg(not(feature = "intelligence"))]
-    let today_attention_desc = "获取用户『今天需要关注』的实时聚合列表：逾期待办、未读可操作动态、Jira 逾期/今日到期问题与待我审核的 GitLab MR。";
-
-    #[cfg(feature = "intelligence")]
+    let today_attention_desc = "获取用户『今天需要关注』的实时聚合列表：逾期待办、未读可操作动态、Jira 逾期/今日到期问题与待我审核的 GitLab MR（开启智能工作 Beta 时一并包含待介入自主任务）。";
     let backlinks_ref_desc = "mode=backlinks 时的系统名（doc/jira/wiki/task）";
-    #[cfg(not(feature = "intelligence"))]
-    let backlinks_ref_desc = "mode=backlinks 时的系统名（doc/jira/wiki）";
 
-    #[allow(unused_mut)]
     let mut tools = vec![
         // ==================== 1. core (4) ====================
         ToolDef {
@@ -651,7 +650,6 @@ pub fn catalog() -> Vec<ToolDef> {
     ];
 
     // ==================== 7. tasks (3) ====================
-    #[cfg(feature = "intelligence")]
     tools.extend([
         ToolDef {
             name: "task_query",
@@ -2103,17 +2101,14 @@ async fn execute_tool_inner(
         }
 
         // ---------- tasks ----------
-        #[cfg(feature = "intelligence")]
         "task_query" => (
             Box::pin(exec_mcp_task_query(backend, caller, &args)).await?,
             None,
         ),
-        #[cfg(feature = "intelligence")]
         "task_delegate" => (
             Box::pin(exec_mcp_task_delegate(backend, caller, &args)).await?,
             None,
         ),
-        #[cfg(feature = "intelligence")]
         "object_links_query" => (
             backend
                 .call(
@@ -2151,7 +2146,6 @@ async fn execute_tool_inner(
     ))
 }
 
-#[cfg(feature = "intelligence")]
 async fn exec_mcp_task_query(
     backend: &HybridBackend,
     caller: &CallerInfo,
@@ -2231,7 +2225,6 @@ async fn exec_mcp_task_query(
     }
 }
 
-#[cfg(feature = "intelligence")]
 async fn exec_mcp_task_delegate(
     backend: &HybridBackend,
     caller: &CallerInfo,
@@ -2516,10 +2509,7 @@ mod tests {
     #[test]
     fn catalog_removes_daily_exposes_wiki_preview_in_readonly_and_fixes_schemas() {
         let tools = catalog();
-        #[cfg(feature = "intelligence")]
         assert_eq!(tools.len(), 37);
-        #[cfg(not(feature = "intelligence"))]
-        assert_eq!(tools.len(), 34);
 
         let doc_read = tools.iter().find(|t| t.name == "ws_doc_read").unwrap();
         let modes = doc_read.input_schema["properties"]["mode"]["enum"]
@@ -2595,24 +2585,13 @@ mod tests {
                 .is_some()
         );
 
-        #[cfg(feature = "intelligence")]
-        {
-            let task_del = tools.iter().find(|t| t.name == "task_delegate").unwrap();
-            let td_actions = task_del.input_schema["properties"]["action"]["enum"]
-                .as_array()
-                .unwrap();
-            assert!(td_actions.iter().any(|a| a == "update_draft"));
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            assert!(!ALL_TOOLSETS.contains(&"tasks"));
-            assert!(!tools.iter().any(|t| t.toolset == "tasks"));
-            let today_tool = tools
-                .iter()
-                .find(|t| t.name == "seevon_today_attention")
-                .unwrap();
-            assert!(!today_tool.description.contains("自主任务"));
-        }
+        let task_del = tools.iter().find(|t| t.name == "task_delegate").unwrap();
+        let td_actions = task_del.input_schema["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(td_actions.iter().any(|a| a == "update_draft"));
+        assert!(!task_del.is_enabled_with_intelligence(&McpAccessConfig::default(), false));
+        assert!(task_del.is_enabled_with_intelligence(&McpAccessConfig::default(), true));
     }
 
     #[tokio::test]
@@ -2653,58 +2632,60 @@ mod tests {
             .is_err()
         );
 
-        #[cfg(feature = "intelligence")]
-        {
-            // 验证 task_delegate create -> update_draft -> cancel
-            let created_raw = execute_tool(
+        // 默认关闭智能工作时，task_delegate 必须被应用层拒绝
+        assert!(
+            execute_tool(
                 &backend,
                 &caller,
                 "task_delegate",
-                json!({
-                    "action": "create",
-                    "title": "草稿 v1",
-                    "objective": "初始目标",
-                    "submit": false
-                }),
+                json!({ "action": "create", "title": "草稿", "objective": "目标", "submit": false })
             )
             .await
-            .unwrap();
-            let created: Value = serde_json::from_str(&created_raw).unwrap();
-            let tid = created["id"].as_str().unwrap();
-            assert_eq!(created["status"], "DRAFT");
+            .is_err()
+        );
 
-            let updated_raw = execute_tool(
-                &backend,
-                &caller,
-                "task_delegate",
-                json!({
-                    "action": "update_draft",
-                    "task_id": tid,
-                    "title": "草稿 v2",
-                    "objective": "修订后的目标",
-                    "acceptance_criteria": ["零警告通过测试"],
-                    "submit": true
-                }),
-            )
-            .await
-            .unwrap();
-            let updated: Value = serde_json::from_str(&updated_raw).unwrap();
-            assert_eq!(updated["title"], "草稿 v2");
-            assert_eq!(updated["objective"], "修订后的目标");
-            assert_eq!(updated["status"], "QUEUED");
-            assert_eq!(updated["revision"], 2);
-        }
+        // 开启智能工作后，验证 task_delegate create -> update_draft
+        let mut cfg = seevon_core::AppConfig::load(&backend.paths.config_file()).unwrap();
+        cfg.intelligence.enabled = true;
+        cfg.save(&backend.paths.config_file()).unwrap();
 
-        #[cfg(not(feature = "intelligence"))]
-        {
-            for removed in ["task_query", "task_delegate", "object_links_query"] {
-                assert!(
-                    execute_tool(&backend, &caller, removed, json!({}))
-                        .await
-                        .is_err()
-                );
-            }
-        }
+        let created_raw = execute_tool(
+            &backend,
+            &caller,
+            "task_delegate",
+            json!({
+                "action": "create",
+                "title": "草稿 v1",
+                "objective": "初始目标",
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+        let created: Value = serde_json::from_str(&created_raw).unwrap();
+        let tid = created["id"].as_str().unwrap();
+        assert_eq!(created["status"], "DRAFT");
+
+        let updated_raw = execute_tool(
+            &backend,
+            &caller,
+            "task_delegate",
+            json!({
+                "action": "update_draft",
+                "task_id": tid,
+                "title": "草稿 v2",
+                "objective": "修订后的目标",
+                "acceptance_criteria": ["零警告通过测试"],
+                "submit": true
+            }),
+        )
+        .await
+        .unwrap();
+        let updated: Value = serde_json::from_str(&updated_raw).unwrap();
+        assert_eq!(updated["title"], "草稿 v2");
+        assert_eq!(updated["objective"], "修订后的目标");
+        assert_eq!(updated["status"], "QUEUED");
+        assert_eq!(updated["revision"], 2);
     }
 
     #[tokio::test]

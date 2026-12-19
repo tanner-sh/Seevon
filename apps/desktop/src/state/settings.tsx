@@ -1,8 +1,17 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, SETTINGS_CHANGED_EVENT, WEB_SESSION_EVENT, type Service, type Settings, type WebAccess } from "../api";
 
+let currentIntelligenceEnabled = false;
+
+/** 运行期读取当前是否启用「智能工作（Beta）」开关（供非 React 工具函数使用）。 */
+export function isIntelligenceEnabled(): boolean {
+  return currentIntelligenceEnabled;
+}
+
 interface SettingsContextValue {
   settings: Settings | null;
+  /** 是否开启「智能工作（Beta）」实验性功能（默认关闭）。 */
+  intelligenceEnabled: boolean;
   /** 设置页保存后调用，刷新全局设置。 */
   setSettings: (settings: Settings) => void;
   baseUrl: (service: Service) => string;
@@ -18,10 +27,15 @@ interface SettingsContextValue {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = useState<Settings | null>(null);
+  const [settings, setSettingsState] = useState<Settings | null>(null);
   const [access, setAccess] = useState<Partial<Record<Service, WebAccess>>>({});
   const [sessionVersion, setSessionVersion] = useState(0);
   const latestRefresh = useRef(0);
+
+  const setSettings = useCallback((next: Settings | null) => {
+    currentIntelligenceEnabled = Boolean(next?.intelligenceEnabled);
+    setSettingsState(next);
+  }, []);
 
   const refreshSessions = useCallback(() => {
     const request = ++latestRefresh.current;
@@ -37,7 +51,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const loadSettings = useCallback(() => {
     void api.getSettings().then(setSettings, () => setSettings(null));
-  }, []);
+  }, [setSettings]);
 
   useEffect(() => {
     loadSettings();
@@ -61,10 +75,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [settings, refreshSessions]);
 
   const find = useCallback((service: Service) => settings?.services.find((s) => s.service === service), [settings]);
+  const intelligenceEnabled = Boolean(settings?.intelligenceEnabled);
+  currentIntelligenceEnabled = intelligenceEnabled;
 
   const value = useMemo<SettingsContextValue>(
     () => ({
       settings,
+      intelligenceEnabled,
       setSettings,
       baseUrl: (service) => find(service)?.baseUrl ?? "",
       isReady: (service) => {
@@ -75,7 +92,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       sessionVersion,
       refreshSessions,
     }),
-    [settings, find, access, sessionVersion, refreshSessions],
+    [settings, intelligenceEnabled, setSettings, find, access, sessionVersion, refreshSessions],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

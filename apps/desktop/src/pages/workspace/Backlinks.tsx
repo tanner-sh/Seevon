@@ -5,10 +5,11 @@ import { api, errorMessage, TASKS_EVENT, type Backlink } from "../../api";
 import { ErrorBox } from "../../components/common";
 import { useWorkspaceRefresh } from "../../lib/workspace";
 import { useNav, type NavTarget } from "../../state/nav";
+import { isIntelligenceEnabled, useSettings } from "../../state/settings";
 
 /** 打开本地工作对象（待办、笔记、知识库页面、自主任务）的跳转目标。 */
 export function backlinkTarget(link: Pick<Backlink, "itemType" | "id" | "kind">): NavTarget {
-  if (__SEEVON_INTELLIGENCE__ && (link.itemType === "task" || link.kind === "task")) return { page: "tasks", taskId: link.id };
+  if (isIntelligenceEnabled() && (link.itemType === "task" || link.kind === "task")) return { page: "tasks", taskId: link.id };
   if (link.itemType === "todo") return { page: "todos", todoId: link.id };
   return { page: link.kind === "page" ? "kb" : "notes", docId: link.id };
 }
@@ -18,7 +19,7 @@ const KIND_LABEL: Record<Backlink["kind"], string> = {
   todo: "待办",
   note: "笔记",
   page: "知识库",
-  task: __SEEVON_INTELLIGENCE__ ? "自主任务" : "",
+  task: "自主任务",
 };
 
 export function Backlinks(props: {
@@ -31,6 +32,7 @@ export function Backlinks(props: {
   onCount?: (n: number) => void;
 }) {
   const { navigate } = useNav();
+  const { intelligenceEnabled } = useSettings();
   const key = `${props.system}:${props.itemKey}`;
   const [loaded, setLoaded] = useState<{ key: string; links: Backlink[] } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
@@ -42,7 +44,7 @@ export function Backlinks(props: {
     const id = ++requestId.current;
     api.wsBacklinks(props.system, props.itemKey).then(
       (raw) => {
-        const next = __SEEVON_INTELLIGENCE__ ? raw : raw.filter((l) => l.kind !== "task" && l.itemType !== "task");
+        const next = intelligenceEnabled ? raw : raw.filter((l) => l.kind !== "task" && l.itemType !== "task");
         if (id === requestId.current) {
           setLoaded({ key, links: next });
           setError(null);
@@ -52,15 +54,15 @@ export function Backlinks(props: {
         if (id === requestId.current) setError({ key, message: errorMessage(err) });
       },
     );
-  }, [key, props.system, props.itemKey]);
+  }, [key, props.system, props.itemKey, intelligenceEnabled]);
   useEffect(() => {
     load();
-    const unsubscribe = __SEEVON_INTELLIGENCE__ ? api.subscribe(TASKS_EVENT, load) : undefined;
+    const unsubscribe = intelligenceEnabled ? api.subscribe(TASKS_EVENT, load) : undefined;
     return () => {
       requestId.current++;
       unsubscribe?.();
     };
-  }, [load]);
+  }, [load, intelligenceEnabled]);
   useWorkspaceRefresh(load);
   const { onCount } = props;
   useEffect(() => {
@@ -96,7 +98,7 @@ export function Backlinks(props: {
           })}
         </ul>
       ) : (
-        <p className="muted small">{__SEEVON_INTELLIGENCE__ ? "还没有待办、文档或自主任务引用它" : "还没有待办或文档引用它"}</p>
+        <p className="muted small">{intelligenceEnabled ? "还没有待办、文档或自主任务引用它" : "还没有待办或文档引用它"}</p>
       )}
     </section>
   );

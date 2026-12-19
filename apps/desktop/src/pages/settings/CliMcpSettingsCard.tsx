@@ -1,8 +1,9 @@
 import { Time } from "../../components/Time";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Blocks, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { api, errorMessage, SETTINGS_CHANGED_EVENT, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
 import { Badge, CodeSnippet, ErrorBox, SettingsCardSkeleton, SettingsDisclosure, SettingsRow, SettingsSectionHeader, StatusBadge, SwitchRow } from "../../components/common";
+import { useSettings } from "../../state/settings";
 
 const WRITE_SERVICES: { service: Service; title: string; description: string }[] = [
   { service: "jira", title: "允许写入 Jira", description: "建单、流转、评论、记工时" },
@@ -10,32 +11,38 @@ const WRITE_SERVICES: { service: Service; title: string; description: string }[]
   { service: "gitlab", title: "允许写入 GitLab", description: "创建和更新合并请求、评审评论、Approve；合并分支始终不允许" },
 ];
 
-const TOOLSETS: { id: string; aliases?: string[]; title: string; description: string }[] = [
-  { id: "core", aliases: ["today"], title: "今天与全局核心（core / today）", description: "今日关注、全局搜索、工作记录与互动动态" },
-  { id: "workspace", title: "工作空间（workspace）", description: "待办、笔记、知识库文档、标签与反向链接" },
-  ...(__SEEVON_INTELLIGENCE__
-    ? [{ id: "tasks", title: "自主任务（tasks）", description: "任务创建与流转、工作流模板、审批与关联对象" }]
-    : []),
-  { id: "jira", title: "Jira（jira）", description: "问题检索、详情、流转、评论、工时与个人统计" },
-  { id: "wiki", title: "Confluence（wiki）", description: "空间浏览、本机索引检索与双步安全编辑" },
-  { id: "weekly", title: "周报（weekly）", description: "周报读取、草稿汇总与保存" },
-  { id: "gitlab", title: "GitLab（gitlab）", description: "项目、代码树、流水线与合并请求评审" },
-];
+type ToolsetDef = { id: string; aliases?: string[]; title: string; description: string };
 
-function resolveActiveToolsets(configured: string[]): Set<string> {
+function buildToolsets(intelligenceEnabled: boolean): ToolsetDef[] {
+  return [
+    { id: "core", aliases: ["today"], title: "今天与全局核心（core / today）", description: "今日关注、全局搜索、工作记录与互动动态" },
+    { id: "workspace", title: "工作空间（workspace）", description: "待办、笔记、知识库文档、标签与反向链接" },
+    ...(intelligenceEnabled
+      ? [{ id: "tasks", title: "自主任务（tasks）", description: "任务创建与流转、工作流模板、审批与关联对象" }]
+      : []),
+    { id: "jira", title: "Jira（jira）", description: "问题检索、详情、流转、评论、工时与个人统计" },
+    { id: "wiki", title: "Confluence（wiki）", description: "空间浏览、本机索引检索与双步安全编辑" },
+    { id: "weekly", title: "周报（weekly）", description: "周报读取、草稿汇总与保存" },
+    { id: "gitlab", title: "GitLab（gitlab）", description: "项目、代码树、流水线与合并请求评审" },
+  ];
+}
+
+function resolveActiveToolsets(configured: string[], toolsets: ToolsetDef[]): Set<string> {
   if (configured.length === 0) {
-    return new Set(TOOLSETS.map((t) => t.id));
+    return new Set(toolsets.map((t) => t.id));
   }
   const active = new Set<string>();
   for (const raw of configured) {
     const lower = raw.trim().toLowerCase();
-    const matched = TOOLSETS.find((t) => t.id === lower || t.aliases?.includes(lower));
+    const matched = toolsets.find((t) => t.id === lower || t.aliases?.includes(lower));
     if (matched) active.add(matched.id);
   }
   return active;
 }
 
 export function CliMcpSettingsCard() {
+  const { intelligenceEnabled } = useSettings();
+  const toolsets = useMemo(() => buildToolsets(intelligenceEnabled), [intelligenceEnabled]);
   const [status, setStatus] = useState<CliMcpStatus | null>(null);
   const [mcp, setMcp] = useState<McpAccessConfig | null>(null);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -85,13 +92,13 @@ export function CliMcpSettingsCard() {
 
   const toggleToolset = (toolsetId: string, checked: boolean) => {
     if (!mcp) return;
-    const next = resolveActiveToolsets(mcp.enabledToolsets);
+    const next = resolveActiveToolsets(mcp.enabledToolsets, toolsets);
     if (checked) next.add(toolsetId);
     else next.delete(toolsetId);
     if (next.size === 0) return;
     // 全部启用时保存为空数组（与后端“空表示启用全部标准工具集”契约保持一致）
     const enabledToolsets =
-      next.size === TOOLSETS.length ? [] : TOOLSETS.map((t) => t.id).filter((id) => next.has(id));
+      next.size === toolsets.length ? [] : toolsets.map((t) => t.id).filter((id) => next.has(id));
     void updatePolicy({ ...mcp, enabledToolsets });
   };
 
@@ -122,7 +129,7 @@ export function CliMcpSettingsCard() {
     );
   }
 
-  const activeToolsets = resolveActiveToolsets(mcp.enabledToolsets);
+  const activeToolsets = resolveActiveToolsets(mcp.enabledToolsets, toolsets);
 
   return (
     <div className="card">
@@ -204,7 +211,7 @@ export function CliMcpSettingsCard() {
         <p className="settings-subnote">
           按需暴露工具集以减少外部 Agent 上下文占用（至少保留 1 个工具集；已启动的外部 MCP 会话在重连后刷新工具清单，实时门禁立即生效）。
         </p>
-        {TOOLSETS.map((ts) => {
+        {toolsets.map((ts) => {
           const checked = activeToolsets.has(ts.id);
           const lastRemaining = checked && activeToolsets.size <= 1;
           return (

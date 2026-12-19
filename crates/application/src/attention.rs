@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, HashSet};
 
 use chrono::Local;
 use seevon_core::{Error, Result, Service};
-#[cfg(feature = "intelligence")]
 use seevon_domain::TaskStatus;
 use serde::{Deserialize, Serialize};
 
@@ -87,37 +86,37 @@ fn extract_mr_project_path(base_url: &str, reference: &str, web_url: &str) -> Op
 
 pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
     let today_str = Local::now().format("%Y-%m-%d").to_string();
-    #[cfg_attr(not(feature = "intelligence"), allow(unused_variables))]
+    let intelligence_enabled = ctx.is_intelligence_enabled();
     let (attention_tasks, overdue_todos, active_jira_keys, active_gitlab_mrs) = ctx
         .run_ws(move |ws| {
-            #[cfg(feature = "intelligence")]
-            let tasks = ws
-                .tasks_needing_attention()?
-                .into_iter()
-                .map(|t| {
-                    let mut waiting = Vec::new();
-                    if matches!(
-                        t.status,
-                        TaskStatus::AwaitingApproval | TaskStatus::NeedsInput
-                    ) && let Some(agg) = ws.load_task_aggregate(&t.id)?
-                    {
-                        for request in agg.requests().filter(|r| {
-                            matches!(r.status.as_str(), "pending" | "recorded" | "unknown")
-                        }) {
-                            let title = t
-                                .plan
-                                .as_ref()
-                                .and_then(|p| p.nodes.iter().find(|n| n.id == request.node_id))
-                                .map(|n| n.title.clone())
-                                .unwrap_or_else(|| request.node_id.clone());
-                            waiting.push((title, request.created_at));
+            let tasks = if intelligence_enabled {
+                ws.tasks_needing_attention()?
+                    .into_iter()
+                    .map(|t| {
+                        let mut waiting = Vec::new();
+                        if matches!(
+                            t.status,
+                            TaskStatus::AwaitingApproval | TaskStatus::NeedsInput
+                        ) && let Some(agg) = ws.load_task_aggregate(&t.id)?
+                        {
+                            for request in agg.requests().filter(|r| {
+                                matches!(r.status.as_str(), "pending" | "recorded" | "unknown")
+                            }) {
+                                let title = t
+                                    .plan
+                                    .as_ref()
+                                    .and_then(|p| p.nodes.iter().find(|n| n.id == request.node_id))
+                                    .map(|n| n.title.clone())
+                                    .unwrap_or_else(|| request.node_id.clone());
+                                waiting.push((title, request.created_at));
+                            }
                         }
-                    }
-                    Ok::<_, Error>((t, waiting))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            #[cfg(not(feature = "intelligence"))]
-            let tasks = ();
+                        Ok::<_, Error>((t, waiting))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
             let overdue = ws.overdue_todos(&today_str)?;
             let mut jira_keys = HashSet::new();
             let mut gitlab_mrs = HashSet::new();
@@ -142,7 +141,6 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
     let mut items = Vec::new();
     let mut notes = Vec::new();
 
-    #[cfg(feature = "intelligence")]
     for (task, waiting) in attention_tasks {
         let reason = match task.status {
             TaskStatus::AwaitingApproval => "等待审批",
@@ -509,11 +507,15 @@ mod tests {
             .transition_task_status(&task.id, seevon_domain::TaskStatus::AwaitingApproval, None)
             .unwrap();
 
-        let view = today_attention(&ctx).await.unwrap();
-        let task_items: Vec<_> = view.items.iter().filter(|i| i.source == "task").collect();
-        #[cfg(feature = "intelligence")]
+        let view_off = today_attention(&ctx).await.unwrap();
+        assert!(view_off.items.iter().all(|i| i.source != "task"));
+
+        let mut cfg = ctx.config();
+        cfg.intelligence.enabled = true;
+        ctx.update_config(cfg).unwrap();
+
+        let view_on = today_attention(&ctx).await.unwrap();
+        let task_items: Vec<_> = view_on.items.iter().filter(|i| i.source == "task").collect();
         assert_eq!(task_items.len(), 1);
-        #[cfg(not(feature = "intelligence"))]
-        assert!(task_items.is_empty());
     }
 }

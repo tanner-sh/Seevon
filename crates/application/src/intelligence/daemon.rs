@@ -237,6 +237,18 @@ pub fn spawn_daemon_event_bridge(ctx: Arc<AppContext>) -> tokio::sync::watch::Se
             if *stop_rx.borrow() {
                 break;
             }
+            if !ctx.is_intelligence_enabled() {
+                ctx.set_external_daemon_online(false);
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(800)) => {}
+                }
+                continue;
+            }
             if probe_daemon_ipc(&ctx.paths).await.is_some() {
                 ctx.set_external_daemon_online(true);
                 let endpoint = ctx.paths.daemon_meta_file();

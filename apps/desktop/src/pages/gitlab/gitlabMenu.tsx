@@ -100,10 +100,9 @@ export function mrMenu(
         navigate({ page: "notes", docId: doc.id });
       }),
     },
-    __SEEVON_INTELLIGENCE__ &&
-      options.onDelegate && {
-        label: "交给 Seevon 执行",
-        icon: <Sparkles size={14} />,
+    options.onDelegate && {
+      label: "交给 Seevon 执行",
+      icon: <Sparkles size={14} />,
         onSelect: () => options.onDelegate!(mr),
       },
     "separator",

@@ -69,7 +69,7 @@ interface Props {
 
 /** 工作空间文档编辑器：Markdown 存储，所见即所得编辑，支持任务列表、表格、图片、问题键识别和 [[ 文档链接。 */
 export function NoteEditor(props: Props) {
-  const { baseUrl, isReady, sessionVersion } = useSettings();
+  const { baseUrl, isReady, sessionVersion, intelligenceEnabled } = useSettings();
   const [error, setError] = useState<string | null>(null);
   /** 正在编辑的链接地址（工具栏中的输入框） */
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
@@ -264,12 +264,12 @@ export function NoteEditor(props: Props) {
       }
     };
     el.addEventListener(FILE_DROP_EVENT, onFileDrop);
-    if (__SEEVON_INTELLIGENCE__) el.addEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
+    if (intelligenceEnabled) el.addEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
     return () => {
       el.removeEventListener(FILE_DROP_EVENT, onFileDrop);
-      if (__SEEVON_INTELLIGENCE__) el.removeEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
+      if (intelligenceEnabled) el.removeEventListener(DELEGATE_SELECTION_EVENT, onDelegate);
     };
-  }, [editor]);
+  }, [editor, intelligenceEnabled]);
 
   if (!editor) return null;
 
@@ -377,7 +377,7 @@ export function NoteEditor(props: Props) {
           </span>
         )}
         <span className="spacer" />
-        {__SEEVON_INTELLIGENCE__ && selectedText.trim() && props.onDelegateSelection && (
+        {intelligenceEnabled && selectedText.trim() && props.onDelegateSelection && (
           <button
             type="button"
             className="btn small-btn"

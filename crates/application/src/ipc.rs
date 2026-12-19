@@ -131,7 +131,6 @@ pub async fn start_ipc_server(ctx: Arc<AppContext>) -> Result<IpcServerHandle> {
 }
 
 /// 启动独立守护进程（`seevon daemon serve`）专用的安全 IPC 端点，与桌面端 `seevon.sock` 物理分离共存。
-#[cfg(feature = "intelligence")]
 pub async fn start_daemon_ipc_server(ctx: Arc<AppContext>) -> Result<IpcServerHandle> {
     let endpoint_file = ctx.paths.daemon_meta_file();
     let socket_path = ctx.paths.daemon_socket_path();
@@ -367,8 +366,16 @@ where
             return Ok(());
         }
 
-        #[cfg(feature = "intelligence")]
         if req.method == "task_events_subscribe" {
+            if let Err(err) = ctx.require_intelligence_enabled() {
+                let resp = WireResponse {
+                    ok: false,
+                    result: None,
+                    error: Some(RpcErrorPayload::from_error(&err)),
+                };
+                send_wire(writer, &resp).await?;
+                continue;
+            }
             if let Err(err) = crate::policy::enforce_and_audit(
                 &ctx,
                 &req.caller,
@@ -505,7 +512,6 @@ async fn send_wire<W: AsyncWrite + Unpin>(writer: &mut W, resp: &WireResponse) -
     Ok(())
 }
 
-#[cfg(feature = "intelligence")]
 async fn send_ndjson_item<W: AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,
     item: &T,
@@ -538,7 +544,6 @@ pub async fn try_call_ipc_detailed(
 }
 
 /// 尝试向独立守护进程（`seevon daemon serve`）发送一次本地 IPC 请求。
-#[cfg(feature = "intelligence")]
 pub async fn try_call_daemon_ipc_detailed(
     paths: &AppPaths,
     caller: &CallerInfo,
@@ -687,7 +692,6 @@ pub async fn probe_ipc_alive(paths: &AppPaths) -> bool {
 }
 
 /// 探测独立守护进程（`seevon daemon serve`）是否在线，若在线返回其宿主 PID 与元数据。
-#[cfg(feature = "intelligence")]
 pub async fn probe_daemon_ipc(paths: &AppPaths) -> Option<IpcEndpointMeta> {
     let meta_bytes = std::fs::read(paths.daemon_meta_file()).ok()?;
     let meta: IpcEndpointMeta = serde_json::from_slice(&meta_bytes).ok()?;
@@ -704,7 +708,6 @@ pub async fn probe_daemon_ipc(paths: &AppPaths) -> Option<IpcEndpointMeta> {
 }
 
 /// 订阅指定 IPC 端点（守护进程或桌面宿主）的 `task_events_subscribe` NDJSON 实时事件流（支持 `after_seq` 游标续传）。
-#[cfg(feature = "intelligence")]
 pub async fn subscribe_endpoint_events<F>(
     endpoint_file: &Path,
     caller: &CallerInfo,
@@ -753,7 +756,6 @@ where
     consume_event_stream(r, w, &payload, after_seq, &mut stop_rx, &mut on_event).await
 }
 
-#[cfg(feature = "intelligence")]
 async fn consume_event_stream<R, W, F>(
     reader: R,
     mut writer: W,

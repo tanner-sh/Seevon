@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { isIntelligenceEnabled } from "./settings";
 
 export type PageId =
   | "home"
@@ -18,12 +19,17 @@ export type PageId =
   | "settings"
   | "search";
 
+export const INTELLIGENCE_PAGE_IDS = new Set<PageId>(["tasks", "workflows", "agents", "artifacts"]);
+
 export const PAGE_IDS: PageId[] = [
   "home",
   "todos",
   "notes",
   "kb",
-  ...(__SEEVON_INTELLIGENCE__ ? (["tasks", "workflows", "agents", "artifacts"] as PageId[]) : []),
+  "tasks",
+  "workflows",
+  "agents",
+  "artifacts",
   "jira",
   "wiki",
   "gitlab",
@@ -70,7 +76,7 @@ const STORAGE_KEY = "seevon.lastPage";
 function initialTarget(): NavTarget {
   try {
     const saved = localStorage.getItem(STORAGE_KEY) as PageId | null;
-    if (saved && PAGE_IDS.includes(saved) && saved !== "search") {
+    if (saved && PAGE_IDS.includes(saved) && saved !== "search" && !INTELLIGENCE_PAGE_IDS.has(saved)) {
       return { page: saved };
     }
   } catch {
@@ -111,7 +117,10 @@ export function NavProvider({ children, initial, onNavigate }: { children: React
 
   const navigate = useCallback(
     (target: NavTarget) => {
-      const resolved = !__SEEVON_INTELLIGENCE__ && !PAGE_IDS.includes(target.page) ? { page: "home" as const } : target;
+      const resolved =
+        !PAGE_IDS.includes(target.page) || (!isIntelligenceEnabled() && INTELLIGENCE_PAGE_IDS.has(target.page))
+          ? { page: "home" as const }
+          : target;
       const leavingPage = resolved.page !== currentRef.current.page;
       if (!leavingPage || guardsRef.current.size === 0) {
         commitNavigate(resolved);

@@ -9,13 +9,12 @@ mod shortcuts;
 mod state;
 mod transfers;
 mod tray;
+mod updater;
 mod viewer_window;
 
-#[cfg(feature = "intelligence")]
-use commands::tasks;
 use commands::{
     activity, attention, code_refs, gitlab, jira, jira_index, jira_tools, search, session,
-    settings, webhooks, weekly, wiki, worklog, workspace,
+    settings, tasks, webhooks, weekly, wiki, worklog, workspace,
 };
 use seevon_core::secrets::Store;
 use tauri::Manager;
@@ -28,6 +27,13 @@ macro_rules! app_invoke_handler {
             transfers::transfer_upload,
             transfers::transfer_action,
             transfers::transfer_show,
+            updater::app_update_state,
+            updater::app_update_save_settings,
+            updater::app_update_check,
+            updater::app_update_download,
+            updater::app_update_cancel,
+            updater::app_update_preflight,
+            updater::app_update_install,
             appearance::ui_glass,
             detail_window::ui_open_detail_window,
             viewer_window::ui_open_viewer_window,
@@ -244,6 +250,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("seevon", asset::handle)
         .setup(|app| {
             let base_paths = if std::env::var_os("SEEVON_HOME").is_some_and(|v| !v.is_empty())
@@ -270,8 +278,11 @@ pub fn run() {
                 store,
             )?);
             app.manage(transfers::Transfers::load(app.handle()));
+            let initial_updates = app.state::<state::AppState>().ctx.config().updates;
+            app.manage(updater::AppUpdater::new(app.handle(), initial_updates));
             app.manage(viewer_window::ViewerWindows::default());
             appearance::setup(app.handle());
+            updater::spawn_background_check_loop(app.handle().clone());
             {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -292,7 +303,6 @@ pub fn run() {
             Ok(())
         });
 
-    #[cfg(feature = "intelligence")]
     let builder = builder.invoke_handler(app_invoke_handler![
         tasks::task_list,
         tasks::task_get,
@@ -346,8 +356,6 @@ pub fn run() {
         tasks::daemon_stop,
         tasks::object_links_for,
     ]);
-    #[cfg(not(feature = "intelligence"))]
-    let builder = builder.invoke_handler(app_invoke_handler![]);
 
     builder
         // 关闭主窗口只是隐藏，应用继续在后台同步、提醒；从托盘或程序坞图标重新打开，⌘Q 或托盘菜单“退出”才退出

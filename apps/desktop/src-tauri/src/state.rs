@@ -23,7 +23,6 @@ pub struct AppState {
     pub ctx: Arc<AppContext>,
     ipc: Mutex<Option<IpcServerHandle>>,
     webhook_stop: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
-    #[cfg(feature = "intelligence")]
     daemon_bridge_stop: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
@@ -46,7 +45,6 @@ impl AppState {
             ctx,
             ipc: Mutex::new(None),
             webhook_stop: Mutex::new(None),
-            #[cfg(feature = "intelligence")]
             daemon_bridge_stop: Mutex::new(None),
         })
     }
@@ -60,8 +58,7 @@ impl AppState {
                 eprintln!("启动本机 IPC 通道失败（不影响桌面端独立使用）：{e}");
             }
         }
-        #[cfg(feature = "intelligence")]
-        {
+        if self.ctx.is_intelligence_enabled() {
             if self.ctx.config().intelligence.daemon_enabled {
                 if seevon_application::intelligence::ensure_daemon_started(&self.ctx, None)
                     .await
@@ -72,10 +69,9 @@ impl AppState {
             } else {
                 let _ = self.ctx.intelligence().recover_unfinished_runs().await;
             }
-            let stop_tx =
-                seevon_application::intelligence::spawn_daemon_event_bridge(self.ctx.clone());
-            *self.daemon_bridge_stop.lock().unwrap() = Some(stop_tx);
         }
+        let stop_tx = seevon_application::intelligence::spawn_daemon_event_bridge(self.ctx.clone());
+        *self.daemon_bridge_stop.lock().unwrap() = Some(stop_tx);
         let webhook_stop_tx =
             seevon_application::webhook::spawn_webhook_background_loops(self.ctx.clone());
         *self.webhook_stop.lock().unwrap() = Some(webhook_stop_tx);

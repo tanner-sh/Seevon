@@ -11,21 +11,17 @@ use std::sync::Arc;
 
 use seevon_confluence::browse::CqlQuery;
 use seevon_confluence::index::WikiQuery;
-#[cfg(feature = "intelligence")]
 use seevon_core::IntelligenceConfig;
 use seevon_core::config::{JiraToolsConfig, WikiToolsConfig};
 use seevon_core::{Error, McpAccessConfig, Result, Service, WebhookSettingsConfig};
-#[cfg(feature = "intelligence")]
 use seevon_domain::{
     InteractionMode, LineAnnotation, PermissionMode, TaskStatus, builtin_workflow_templates,
 };
-#[cfg(feature = "intelligence")]
 use seevon_execution::DiffScopeKind;
 use seevon_gitlab::{MergeOptions, MrQuery, MrScope, MrUpdate, NewMergeRequest, NotePosition};
 use seevon_jira::CommentVisibility;
 use seevon_jira::WorklogInput;
 use seevon_jira::index::IndexQuery;
-#[cfg(feature = "intelligence")]
 use seevon_workspace::{CreateTaskInput, SaveAgentProfileInput};
 use seevon_workspace::{DocInput, DocPatch, TodoInput, TodoPatch};
 use serde::{Deserialize, Serialize};
@@ -160,12 +156,70 @@ pub fn dispatch<'a>(
     Box::pin(dispatch_inner(ctx, caller, method, params))
 }
 
+/// 判断指定 RPC 方法是否属于「智能工作（Beta）」受门控范围。
+/// 注：`intelligence_get_settings`、`intelligence_save_settings`、`daemon_status`、`daemon_active_count`、
+/// `daemon_stop` 与 `daemon_shutdown_internal` 始终开放，用于开关 Beta 功能或停止残留守护进程。
+pub fn is_intelligence_rpc_method(method: &str) -> bool {
+    matches!(
+        method,
+        "task_list"
+            | "task_get"
+            | "task_source_references"
+            | "task_workbench"
+            | "task_events"
+            | "task_diff"
+            | "task_create"
+            | "task_update_draft"
+            | "task_submit"
+            | "task_archive_answer"
+            | "task_recover_delivery"
+            | "task_transition_status"
+            | "task_steer"
+            | "task_queue_input"
+            | "task_queue_update"
+            | "task_queue_remove"
+            | "task_interrupt"
+            | "task_revert_checkpoint"
+            | "task_switch_modes"
+            | "task_switch_profile"
+            | "task_coordinate"
+            | "task_workspace_preview"
+            | "task_group_list"
+            | "task_group_create"
+            | "task_group_retry_failed"
+            | "task_provide_input"
+            | "task_decide_approval"
+            | "task_pause"
+            | "task_resume"
+            | "task_retry"
+            | "task_cancel"
+            | "task_delete"
+            | "task_run_validation"
+            | "task_land_deliverables"
+            | "task_apply_patch"
+            | "task_open_terminal"
+            | "workflow_templates"
+            | "agent_providers_discover"
+            | "agent_profiles"
+            | "agent_profile_probe"
+            | "agent_profile_save"
+            | "agent_profile_delete"
+            | "task_approvals"
+            | "artifact_list"
+            | "artifact_get"
+            | "daemon_start"
+    )
+}
+
 async fn dispatch_inner(
     ctx: &Arc<AppContext>,
     caller: &CallerInfo,
     method: &str,
     params: Value,
 ) -> Result<Value> {
+    if is_intelligence_rpc_method(method) {
+        ctx.require_intelligence_enabled()?;
+    }
     let guard = |risk: RiskLevel, resource: &str, detail: &str| -> Result<()> {
         enforce_and_audit(ctx, caller, method, resource, risk, detail)
     };
@@ -297,14 +351,14 @@ async fn dispatch_inner(
                 "webhooks",
                 "立即执行增量事件检查与出站 Webhook 投递",
             )?;
-            #[cfg(feature = "intelligence")]
-            if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
-                ctx,
-                caller,
-                "webhook_poll_now",
-                &params,
-            )
-            .await
+            if ctx.is_intelligence_enabled()
+                && let Some(res) = crate::intelligence::try_forward_to_external_daemon(
+                    ctx,
+                    caller,
+                    "webhook_poll_now",
+                    &params,
+                )
+                .await
             {
                 return res;
             }
@@ -577,10 +631,10 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "backlinks", "")?;
             let system = req_str(&params, "system")?;
             let key = req_str(&params, "key")?;
-            #[allow(unused_mut)]
             let mut links = ctx.run_ws(move |ws| ws.backlinks(&system, &key)).await?;
-            #[cfg(not(feature = "intelligence"))]
-            links.retain(|b| b.kind != "task" && b.item_type != "task");
+            if !ctx.is_intelligence_enabled() {
+                links.retain(|b| b.kind != "task" && b.item_type != "task");
+            }
             out(links)
         }
         "ws_search" => {
@@ -1799,29 +1853,24 @@ async fn dispatch_inner(
         }
 
         // ==================== 智能空间（Task / Workbench / Steer / Checkpoint / Validator / Deliverable / Daemon） ====================
-        #[cfg(feature = "intelligence")]
         "task_list" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             out(ctx.run_ws(|ws| ws.list_tasks()).await?)
         }
-        #[cfg(feature = "intelligence")]
         "task_get" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             let id = req_str(&params, "id")?;
             out(ctx.run_ws(move |ws| ws.get_task(&id)).await?)
         }
-        #[cfg(feature = "intelligence")]
         "task_source_references" => {
             guard_privileged_read("tasks", "核对回答引用")?;
             let id = req_str(&params, "id")?;
             out(ctx.intelligence().source_references(&id).await?)
         }
-        #[cfg(feature = "intelligence")]
         "task_workbench" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_events" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             let task_id = opt_str(&params, "taskId");
@@ -1831,18 +1880,15 @@ async fn dispatch_inner(
                 .run_ws(move |ws| ws.list_task_events(task_id.as_deref(), after_seq, limit))
                 .await?)
         }
-        #[cfg(feature = "intelligence")]
         "task_diff" => {
             guard(RiskLevel::ReadOnly, "tasks", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_create" => {
             let input: CreateTaskInput = parse_field(&params, "input")?;
             guard(RiskLevel::WorkspaceWrite, "task:new", &input.spec.objective)?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_update_draft" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1852,7 +1898,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_submit" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1862,7 +1907,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_archive_answer" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1872,7 +1916,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_recover_delivery" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1882,7 +1925,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_transition_status" => {
             let id = req_str(&params, "id")?;
             let status: TaskStatus = parse_field(&params, "status")?;
@@ -1893,7 +1935,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_steer" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1903,7 +1944,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_queue_input" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1913,7 +1953,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_queue_update" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1923,7 +1962,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_queue_remove" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1933,7 +1971,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_interrupt" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1943,7 +1980,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_revert_checkpoint" => {
             let id = req_str(&params, "id")?;
             let turn_seq = req_u64(&params, "turnSeq")? as u32;
@@ -1954,7 +1990,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_switch_modes" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -1964,7 +1999,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_switch_profile" => {
             let id = req_str(&params, "id")?;
             let profile_id = req_str(&params, "profileId")?;
@@ -1975,7 +2009,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_coordinate" => {
             let id = req_str(&params, "id")?;
             let op = req_str(&params["input"], "action")?;
@@ -1999,7 +2032,6 @@ async fn dispatch_inner(
             guard(risk, &format!("task:{id}"), &format!("节点操作 {op}"))?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_workspace_preview" => {
             if caller.channel == crate::policy::Channel::Mcp {
                 return Err(Error::PolicyDenied("MCP 不允许浏览本机工作区目录".into()));
@@ -2011,17 +2043,14 @@ async fn dispatch_inner(
                     .await?,
             )
         }
-        #[cfg(feature = "intelligence")]
         "task_group_list" => {
             guard(RiskLevel::ReadOnly, "task_group", "查询多仓库任务组列表")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_group_create" => {
             guard(RiskLevel::WorkspaceWrite, "task_group", "创建多仓库任务组")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_group_retry_failed" => {
             let gid = req_str(&params, "groupId")?;
             guard(
@@ -2031,7 +2060,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_provide_input" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2041,7 +2069,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_decide_approval" => {
             if matches!(caller.channel, crate::policy::Channel::Mcp) {
                 return Err(Error::PolicyDenied(
@@ -2061,7 +2088,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_pause" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2071,7 +2097,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_resume" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2081,7 +2106,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_retry" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2091,7 +2115,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_cancel" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2101,7 +2124,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_delete" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2111,7 +2133,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_run_validation" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2121,7 +2142,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_land_deliverables" => {
             if matches!(caller.channel, crate::policy::Channel::Mcp) {
                 return Err(Error::PolicyDenied("请由用户确认交付".into()));
@@ -2134,7 +2154,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_apply_patch" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2144,7 +2163,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_open_terminal" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2154,27 +2172,22 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "workflow_templates" => {
             guard(RiskLevel::ReadOnly, "workflows", "")?;
             out(builtin_workflow_templates())
         }
-        #[cfg(feature = "intelligence")]
         "agent_providers_discover" => {
             guard(RiskLevel::ReadOnly, "profiles", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "agent_profiles" => {
             guard(RiskLevel::ReadOnly, "profiles", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "agent_profile_probe" => {
             guard(RiskLevel::ReadOnly, "profiles", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "agent_profile_save" => {
             let input: SaveAgentProfileInput = parse_field(&params, "input")?;
             guard(
@@ -2184,7 +2197,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "agent_profile_delete" => {
             let id = req_str(&params, "id")?;
             guard(
@@ -2194,7 +2206,6 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "task_approvals" => {
             guard(RiskLevel::ReadOnly, "approvals", "")?;
             let task_id = opt_str(&params, "taskId");
@@ -2202,7 +2213,6 @@ async fn dispatch_inner(
                 .run_ws(move |ws| ws.list_approvals(task_id.as_deref()))
                 .await?)
         }
-        #[cfg(feature = "intelligence")]
         "artifact_list" => {
             guard(RiskLevel::ReadOnly, "artifacts", "")?;
             let task_id = opt_str(&params, "taskId");
@@ -2210,18 +2220,15 @@ async fn dispatch_inner(
                 .run_ws(move |ws| ws.list_artifacts(task_id.as_deref()))
                 .await?)
         }
-        #[cfg(feature = "intelligence")]
         "artifact_get" => {
             guard(RiskLevel::ReadOnly, "artifacts", "")?;
             let id = req_str(&params, "id")?;
             out(ctx.run_ws(move |ws| ws.get_artifact(&id)).await?)
         }
-        #[cfg(feature = "intelligence")]
         "intelligence_get_settings" => {
             guard(RiskLevel::ReadOnly, "settings", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "intelligence_save_settings" => {
             guard(
                 RiskLevel::PrivilegedAdmin,
@@ -2230,27 +2237,22 @@ async fn dispatch_inner(
             )?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "daemon_status" => {
             guard(RiskLevel::ReadOnly, "daemon", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "daemon_active_count" => {
             guard(RiskLevel::ReadOnly, "daemon", "")?;
             out(json!({ "activeTasks": ctx.intelligence().active_session_count().await }))
         }
-        #[cfg(feature = "intelligence")]
         "daemon_start" => {
             guard(RiskLevel::PrivilegedAdmin, "daemon", "启动后台守护进程")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "daemon_stop" => {
             guard(RiskLevel::PrivilegedAdmin, "daemon", "停止后台守护进程")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
-        #[cfg(feature = "intelligence")]
         "daemon_shutdown_internal" => {
             guard(RiskLevel::PrivilegedAdmin, "daemon", "内部关闭守护进程循环")?;
             ctx.intelligence().trigger_daemon_shutdown();
@@ -2260,17 +2262,17 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "links", "")?;
             let object_type = req_str(&params, "objectType")?;
             let object_id = req_str(&params, "objectId")?;
-            #[allow(unused_mut)]
             let mut links = ctx
                 .run_ws(move |ws| ws.object_links_for(&object_type, &object_id))
                 .await?;
-            #[cfg(not(feature = "intelligence"))]
-            links.retain(|l| {
-                !l.source_type.eq_ignore_ascii_case("task")
-                    && !l.source_type.eq_ignore_ascii_case("artifact")
-                    && !l.target_type.eq_ignore_ascii_case("task")
-                    && !l.target_type.eq_ignore_ascii_case("artifact")
-            });
+            if !ctx.is_intelligence_enabled() {
+                links.retain(|l| {
+                    !l.source_type.eq_ignore_ascii_case("task")
+                        && !l.source_type.eq_ignore_ascii_case("artifact")
+                        && !l.target_type.eq_ignore_ascii_case("task")
+                        && !l.target_type.eq_ignore_ascii_case("artifact")
+                });
+            }
             out(links)
         }
 
@@ -2307,7 +2309,6 @@ async fn dispatch_inner(
     }
 }
 
-#[cfg(feature = "intelligence")]
 fn dispatch_intelligence_exec<'a>(
     ctx: &'a Arc<AppContext>,
     caller: &'a CallerInfo,
@@ -2977,41 +2978,23 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "issue_code_refs",
     "code_related_issues",
     // 智能空间基线与只读视图
-    #[cfg(feature = "intelligence")]
     "task_list",
-    #[cfg(feature = "intelligence")]
     "task_get",
-    #[cfg(feature = "intelligence")]
     "task_workbench",
-    #[cfg(feature = "intelligence")]
     "task_source_references",
-    #[cfg(feature = "intelligence")]
     "task_events",
-    #[cfg(feature = "intelligence")]
     "task_diff",
-    #[cfg(feature = "intelligence")]
     "workflow_templates",
-    #[cfg(feature = "intelligence")]
     "agent_providers_discover",
-    #[cfg(feature = "intelligence")]
     "agent_profiles",
-    #[cfg(feature = "intelligence")]
     "agent_profile_probe",
-    #[cfg(feature = "intelligence")]
     "task_approvals",
-    #[cfg(feature = "intelligence")]
     "artifact_list",
-    #[cfg(feature = "intelligence")]
     "artifact_get",
-    #[cfg(feature = "intelligence")]
     "intelligence_get_settings",
-    #[cfg(feature = "intelligence")]
     "daemon_status",
-    #[cfg(feature = "intelligence")]
     "daemon_active_count",
-    #[cfg(feature = "intelligence")]
     "task_group_list",
-    #[cfg(feature = "intelligence")]
     "task_workspace_preview",
     "object_links_for",
     // 出站 Webhook 只读查询（仅 Desktop / CLI 允许，MCP 通道按 L3 拦截）
@@ -3034,7 +3017,6 @@ pub fn is_read_only_request(method: &str, params: &Value) -> bool {
         return true;
     }
     match method {
-        #[cfg(feature = "intelligence")]
         "task_coordinate" => matches!(
             params["input"]["action"].as_str(),
             Some("resources" | "patch")
@@ -3116,9 +3098,6 @@ mod tests {
 
         let mut map = BTreeMap::new();
         for idx in 0..arms.len() {
-            if arms[idx].2 && !cfg!(feature = "intelligence") {
-                continue;
-            }
             let start = arms[idx].1;
             let end = arms.get(idx + 1).map(|a| a.1).unwrap_or(body.len());
             let snippet = body[start..end].to_string();
@@ -3152,6 +3131,11 @@ mod tests {
         }
 
         // 2. READ_ONLY_METHODS 无重复，且每一项均在 dispatch 中真实存在、在 --read-only 下绝不触发 PolicyDenied
+        {
+            let mut cfg = ctx.config();
+            cfg.intelligence.enabled = true;
+            ctx.update_config(cfg).unwrap();
+        }
         let arms = extract_dispatch_method_arms();
         assert!(!arms.is_empty());
         let mut seen = HashSet::new();
@@ -3219,7 +3203,6 @@ mod tests {
         }
 
         // 4. 条件只读请求（is_read_only_request）精确性验证
-        #[cfg(feature = "intelligence")]
         for action in [
             "resources",
             "patch",
@@ -3285,142 +3268,147 @@ mod tests {
             })
             .unwrap();
 
-        #[cfg(feature = "intelligence")]
+        // 5. 运行期智能工作（Beta）开关门禁与共享数据库过滤校验（默认关闭 -> 开启）
         {
-            assert!(is_read_only_method("task_list"));
-            let tasks = dispatch(&ctx, &ro_cli, "task_list", json!({}))
+            let mut cfg = ctx.config();
+            cfg.intelligence.enabled = false;
+            ctx.update_config(cfg).unwrap();
+        }
+        assert!(!ctx.is_intelligence_enabled());
+        for gated in [
+            "task_list",
+            "task_get",
+            "task_workbench",
+            "task_source_references",
+            "task_events",
+            "task_diff",
+            "task_create",
+            "task_update_draft",
+            "task_submit",
+            "task_transition_status",
+            "task_archive_answer",
+            "task_recover_delivery",
+            "task_steer",
+            "task_queue_input",
+            "task_queue_update",
+            "task_queue_remove",
+            "task_interrupt",
+            "task_revert_checkpoint",
+            "task_switch_modes",
+            "task_switch_profile",
+            "task_provide_input",
+            "task_coordinate",
+            "task_decide_approval",
+            "task_pause",
+            "task_resume",
+            "task_retry",
+            "task_cancel",
+            "task_delete",
+            "task_run_validation",
+            "task_land_deliverables",
+            "task_apply_patch",
+            "task_open_terminal",
+            "workflow_templates",
+            "agent_providers_discover",
+            "agent_profiles",
+            "agent_profile_probe",
+            "agent_profile_save",
+            "agent_profile_delete",
+            "task_approvals",
+            "artifact_list",
+            "artifact_get",
+            "daemon_start",
+        ] {
+            let err = dispatch(&ctx, &CallerInfo::cli(false), gated, json!({}))
                 .await
-                .unwrap();
-            assert_eq!(tasks.as_array().unwrap().len(), 1);
-            let links = dispatch(
-                &ctx,
-                &ro_cli,
-                "object_links_for",
-                json!({ "objectType": "todo", "objectId": todo.id }),
-            )
-            .await
-            .unwrap();
+                .unwrap_err();
             assert!(
-                links
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|l| l["targetType"] == "task")
-            );
-            let backlinks = dispatch(
-                &ctx,
-                &ro_cli,
-                "ws_backlinks",
-                json!({ "system": "todo", "key": todo.id }),
-            )
-            .await
-            .unwrap();
-            assert!(
-                backlinks
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|b| b["kind"] == "task")
+                err.to_string().contains("尚未开启"),
+                "`{gated}` 在智能工作关闭时必须拒绝调用，实际：{err}"
             );
         }
 
-        #[cfg(not(feature = "intelligence"))]
-        {
-            for gated in [
-                "task_list",
-                "task_get",
-                "task_workbench",
-                "task_source_references",
-                "task_events",
-                "task_diff",
-                "task_create",
-                "task_update_draft",
-                "task_submit",
-                "task_transition_status",
-                "task_archive_answer",
-                "task_recover_delivery",
-                "task_steer",
-                "task_queue_input",
-                "task_queue_update",
-                "task_queue_remove",
-                "task_interrupt",
-                "task_revert_checkpoint",
-                "task_switch_modes",
-                "task_switch_profile",
-                "task_provide_input",
-                "task_coordinate",
-                "task_decide_approval",
-                "task_pause",
-                "task_resume",
-                "task_retry",
-                "task_cancel",
-                "task_delete",
-                "task_run_validation",
-                "task_land_deliverables",
-                "task_apply_patch",
-                "task_open_terminal",
-                "workflow_templates",
-                "agent_providers_discover",
-                "agent_profiles",
-                "agent_profile_probe",
-                "agent_profile_save",
-                "agent_profile_delete",
-                "task_approvals",
-                "artifact_list",
-                "artifact_get",
-                "intelligence_get_settings",
-                "intelligence_save_settings",
-                "daemon_status",
-                "daemon_active_count",
-                "daemon_start",
-                "daemon_stop",
-                "daemon_shutdown_internal",
-            ] {
-                assert!(!is_read_only_method(gated));
-                let err = dispatch(&ctx, &CallerInfo::cli(false), gated, json!({}))
-                    .await
-                    .unwrap_err();
-                assert!(
-                    err.to_string().contains("未知的应用层方法"),
-                    "`{gated}` 在正式版必须返回未知方法错误，实际：{err}"
-                );
-            }
-
-            let links = dispatch(
-                &ctx,
-                &ro_cli,
-                "object_links_for",
-                json!({ "objectType": "todo", "objectId": todo.id }),
-            )
+        // 关闭状态下仍允许读取/修改智能工作总开关，以便用户在设置或 CLI 中开启
+        let intel_settings = dispatch(&ctx, &ro_cli, "intelligence_get_settings", json!({}))
             .await
             .unwrap();
-            let link_arr = links.as_array().unwrap();
-            assert_eq!(link_arr.len(), 1);
-            assert_eq!(link_arr[0]["targetType"], "jira");
-            assert!(!link_arr.iter().any(|l| matches!(
-                l["sourceType"].as_str(),
-                Some("task" | "artifact")
-            ) || matches!(
-                l["targetType"].as_str(),
-                Some("task" | "artifact")
-            )));
+        assert_eq!(intel_settings["config"]["enabled"], false);
 
-            let backlinks = dispatch(
-                &ctx,
-                &ro_cli,
-                "ws_backlinks",
-                json!({ "system": "todo", "key": todo.id }),
-            )
+        let links_off = dispatch(
+            &ctx,
+            &ro_cli,
+            "object_links_for",
+            json!({ "objectType": "todo", "objectId": todo.id }),
+        )
+        .await
+        .unwrap();
+        let link_arr = links_off.as_array().unwrap();
+        assert_eq!(link_arr.len(), 1);
+        assert_eq!(link_arr[0]["targetType"], "jira");
+        assert!(!link_arr.iter().any(|l| matches!(
+            l["sourceType"].as_str(),
+            Some("task" | "artifact")
+        ) || matches!(
+            l["targetType"].as_str(),
+            Some("task" | "artifact")
+        )));
+
+        let backlinks_off = dispatch(
+            &ctx,
+            &ro_cli,
+            "ws_backlinks",
+            json!({ "system": "todo", "key": todo.id }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !backlinks_off
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["kind"] == "task")
+        );
+
+        // 开启智能工作（Beta）开关后，相关方法与关联查询立即可用
+        let mut cfg = ctx.config();
+        cfg.intelligence.enabled = true;
+        ctx.update_config(cfg).unwrap();
+
+        assert!(is_read_only_method("task_list"));
+        let tasks = dispatch(&ctx, &ro_cli, "task_list", json!({}))
             .await
             .unwrap();
-            assert!(
-                !backlinks
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|b| b["kind"] == "task")
-            );
-        }
+        assert_eq!(tasks.as_array().unwrap().len(), 1);
+        let links_on = dispatch(
+            &ctx,
+            &ro_cli,
+            "object_links_for",
+            json!({ "objectType": "todo", "objectId": todo.id }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            links_on
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["targetType"] == "task")
+        );
+        let backlinks_on = dispatch(
+            &ctx,
+            &ro_cli,
+            "ws_backlinks",
+            json!({ "system": "todo", "key": todo.id }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            backlinks_on
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["kind"] == "task")
+        );
     }
 
     #[tokio::test]

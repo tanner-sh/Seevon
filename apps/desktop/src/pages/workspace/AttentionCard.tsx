@@ -26,6 +26,7 @@ import {
 } from "../../lib/attention";
 import { addDays, useWorkspaceRefresh } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
+import { useSettings } from "../../state/settings";
 
 /**
  * 今天页“需要关注”卡片（PRD §4.2 / WS-02）：
@@ -34,6 +35,7 @@ import { useNav } from "../../state/nav";
  */
 export function AttentionCard() {
   const { navigate } = useNav();
+  const { intelligenceEnabled } = useSettings();
   const view = useAttention();
   const contextMenu = useContextMenu();
   const [todos, setTodos] = useState<Todo[] | null>(null);
@@ -101,7 +103,7 @@ export function AttentionCard() {
     },
   ];
 
-  const items = (view?.items ?? []).filter((item) => __SEEVON_INTELLIGENCE__ || item.source !== "task");
+  const items = (view?.items ?? []).filter((item) => intelligenceEnabled || item.source !== "task");
 
   // 没有需要关注的事项时不占卡片位置，由今天页页眉的状态标签提示（见 AttentionCalm）
   if (view && items.length === 0 && view.notes.length === 0 && !error) return null;
@@ -191,9 +193,10 @@ export function AttentionCard() {
 
 /** 今天页页眉的状态标签：没有需要关注的事项时显示，点击刷新。有事项、出错或尚未加载时不显示。 */
 export function AttentionCalm() {
+  const { intelligenceEnabled } = useSettings();
   const view = useAttention();
   const [loading, setLoading] = useState(false);
-  const items = view ? view.items.filter((item) => __SEEVON_INTELLIGENCE__ || item.source !== "task") : [];
+  const items = view ? view.items.filter((item) => intelligenceEnabled || item.source !== "task") : [];
   if (!view || items.length > 0 || view.notes.length > 0) return null;
   const refresh = async () => {
     setLoading(true);
@@ -212,7 +215,7 @@ export function AttentionCalm() {
       onClick={() => void refresh()}
       disabled={loading}
       title={
-        __SEEVON_INTELLIGENCE__
+        intelligenceEnabled
           ? "待审批或待澄清的自主任务、逾期待办和企业系统提醒会实时出现在这里。点击刷新"
           : "逾期待办和企业系统提醒会实时出现在这里。点击刷新"
       }
@@ -224,7 +227,7 @@ export function AttentionCalm() {
 }
 
 function sourceBadge(item: AttentionItem): { label: string; tone: SemanticTone } {
-  if (__SEEVON_INTELLIGENCE__ && item.source === "task") return { label: "任务", tone: "accent" };
+  if (item.source === "task") return { label: "任务", tone: "accent" };
   if (item.source === "todo") return { label: "待办", tone: "warn" };
   if (item.source === "due") return { label: "到期", tone: "error" };
   if (item.source === "mr") return { label: "待审 MR", tone: "warn" };

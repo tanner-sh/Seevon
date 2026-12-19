@@ -5,16 +5,13 @@ use std::io::Read;
 use clap::Subcommand;
 use seevon_application::{CallerInfo, HybridBackend};
 use seevon_core::Result;
-#[cfg(feature = "intelligence")]
 use seevon_domain::{
     CheckoutMode, ExecutionTrack, InteractionMode, PermissionMode, TaskExecutionConfig, TaskSource,
     TaskSourceKind, TaskSpec,
 };
 use serde_json::{Value, json};
 
-#[cfg(feature = "intelligence")]
-use crate::output::print_tasks;
-use crate::output::{print_attention, print_docs, print_json, print_todos, s};
+use crate::output::{print_attention, print_docs, print_json, print_tasks, print_todos, s};
 
 pub fn read_body_input(body: Option<String>, body_file: Option<String>) -> Result<String> {
     if let Some(path) = body_file {
@@ -238,7 +235,6 @@ pub enum WeeklyCmd {
     },
 }
 
-#[cfg(feature = "intelligence")]
 #[derive(Subcommand, Debug)]
 pub enum DaemonCmd {
     /// 在前台运行独立智能工作守护进程（监听 daemon.sock）
@@ -251,7 +247,6 @@ pub enum DaemonCmd {
     Stop,
 }
 
-#[cfg(feature = "intelligence")]
 #[derive(Subcommand, Debug)]
 pub enum TaskCmd {
     /// 列出全部自主任务
@@ -1038,7 +1033,6 @@ pub async fn run_weekly(
     Ok(())
 }
 
-#[cfg(feature = "intelligence")]
 pub async fn run_daemon(
     b: &HybridBackend,
     c: &CallerInfo,
@@ -1091,7 +1085,6 @@ pub async fn run_daemon(
     Ok(())
 }
 
-#[cfg(feature = "intelligence")]
 pub async fn run_task(
     b: &HybridBackend,
     c: &CallerInfo,

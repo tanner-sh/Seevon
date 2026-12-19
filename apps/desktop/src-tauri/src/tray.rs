@@ -3,7 +3,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(feature = "intelligence")]
 use seevon_domain::TaskStatus;
 use tauri::image::Image;
 use tauri::menu::MenuBuilder;
@@ -19,7 +18,6 @@ pub static EXIT_CONFIRMED: AtomicBool = AtomicBool::new(false);
 static EXIT_PROMPTING: AtomicBool = AtomicBool::new(false);
 
 /// 判断任务是否处于本地活跃执行态（PRD §02 & §16）。
-#[cfg(feature = "intelligence")]
 pub fn is_active_execution_status(status: TaskStatus) -> bool {
     matches!(
         status,
@@ -32,11 +30,13 @@ pub fn is_active_execution_status(status: TaskStatus) -> bool {
     )
 }
 
-#[cfg(feature = "intelligence")]
 pub fn active_running_task_count(app: &AppHandle) -> usize {
     let Some(state) = app.try_state::<crate::state::AppState>() else {
         return 0;
     };
+    if !state.ctx.is_intelligence_enabled() {
+        return 0;
+    }
     // 当独立 `seevon daemon serve` 守护进程在线托管时，退出桌面端不会中断后台任务（PRD §16）
     if state.ctx.is_external_daemon_online() {
         return 0;
@@ -103,10 +103,7 @@ pub fn handle_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
     if EXIT_CONFIRMED.load(Ordering::SeqCst) {
         return;
     }
-    #[cfg(feature = "intelligence")]
     let count = active_running_task_count(app);
-    #[cfg(not(feature = "intelligence"))]
-    let count = 0;
     let transfers = app
         .try_state::<crate::transfers::Transfers>()
         .map_or(0, |t| t.count());
@@ -116,46 +113,80 @@ pub fn handle_exit_requested(app: &AppHandle, api: &ExitRequestApi) {
     }
 }
 
-/// 返回当前构建形态下的托盘菜单条目（`None` 表示分隔线，`Some((id, label))` 表示文本菜单项）。
-pub(crate) fn tray_menu_entries() -> Vec<Option<(&'static str, &'static str)>> {
+/// 返回当前运行期开关状态下的托盘菜单条目（`None` 表示分隔线，`Some((id, label))` 表示文本菜单项）。
+pub(crate) fn tray_menu_entries(
+    intelligence_enabled: bool,
+    update_label: Option<&str>,
+) -> Vec<Option<(&'static str, String)>> {
     let mut entries = vec![
-        Some(("show", "打开 Seevon")),
+        Some(("show", "打开 Seevon".to_string())),
         None,
-        Some(("capture", "快速记录…")),
-        Some(("quick-todo", "记一条待办…")),
+        Some(("capture", "快速记录…".to_string())),
+        Some(("quick-todo", "记一条待办…".to_string())),
     ];
-    #[cfg(feature = "intelligence")]
-    entries.push(Some(("new-task", "新建自主任务…")));
+    if intelligence_enabled {
+        entries.push(Some(("new-task", "新建自主任务…".to_string())));
+    }
     entries.extend([
-        Some(("search", "搜索…")),
+        Some(("search", "搜索…".to_string())),
         None,
-        Some(("page:home", "今天")),
-        Some(("page:todos", "待办")),
-        Some(("page:notes", "笔记")),
-        Some(("page:kb", "知识库")),
+        Some(("page:home", "今天".to_string())),
+        Some(("page:todos", "待办".to_string())),
+        Some(("page:notes", "笔记".to_string())),
+        Some(("page:kb", "知识库".to_string())),
     ]);
-    #[cfg(feature = "intelligence")]
-    entries.push(Some(("page:tasks", "自主任务")));
+    if intelligence_enabled {
+        entries.push(Some(("page:tasks", "自主任务".to_string())));
+    }
     entries.extend([
-        Some(("page:jira", "Jira")),
-        Some(("page:wiki", "Confluence")),
-        Some(("gitlab", "GitLab")),
+        Some(("page:jira", "Jira".to_string())),
+        Some(("page:wiki", "Confluence".to_string())),
+        Some(("gitlab", "GitLab".to_string())),
         None,
-        Some(("page:settings", "设置…")),
-        Some(("quit", "退出 Seevon")),
+        Some(("check-updates", update_label.unwrap_or("检查更新…").to_string())),
+        Some(("page:settings", "设置…".to_string())),
+        Some(("quit", "退出 Seevon".to_string())),
     ]);
     entries
 }
 
-pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+fn build_tray_menu(
+    app: &AppHandle,
+    intelligence_enabled: bool,
+    update_label: Option<&str>,
+) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     let mut builder = MenuBuilder::new(app);
-    for entry in tray_menu_entries() {
+    for entry in tray_menu_entries(intelligence_enabled, update_label) {
         builder = match entry {
             Some((id, label)) => builder.text(id, label),
             None => builder.separator(),
         };
     }
-    let menu = builder.build()?;
+    builder.build()
+}
+
+pub fn refresh_menu(app: &AppHandle) {
+    let intelligence_enabled = app
+        .try_state::<crate::state::AppState>()
+        .is_some_and(|s| s.ctx.is_intelligence_enabled());
+    let update_label = app
+        .try_state::<crate::updater::AppUpdater>()
+        .and_then(|u| u.tray_update_label());
+    if let Some(tray) = app.tray_by_id("main")
+        && let Ok(menu) = build_tray_menu(app, intelligence_enabled, update_label.as_deref())
+    {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+pub fn setup(app: &AppHandle) -> tauri::Result<()> {
+    let intelligence_enabled = app
+        .try_state::<crate::state::AppState>()
+        .is_some_and(|s| s.ctx.is_intelligence_enabled());
+    let update_label = app
+        .try_state::<crate::updater::AppUpdater>()
+        .and_then(|u| u.tray_update_label());
+    let menu = build_tray_menu(app, intelligence_enabled, update_label.as_deref())?;
 
     TrayIconBuilder::with_id("main")
         // 产品图标的叠卡和勾号做成单色模板，菜单栏会按背景自动着色。
@@ -210,30 +241,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tray_menu_entries_respect_intelligence_feature_gate() {
-        let ids: Vec<&str> = tray_menu_entries()
-            .into_iter()
-            .flatten()
-            .map(|(id, _)| id)
-            .collect();
-        assert!(ids.contains(&"quick-todo"));
-        assert!(ids.contains(&"page:home"));
-        assert!(ids.contains(&"page:todos"));
-        assert!(ids.contains(&"quit"));
+    fn tray_menu_entries_respect_intelligence_runtime_gate() {
+        let off_entries = tray_menu_entries(false, None);
+        let off_ids: Vec<&str> = off_entries.iter().flatten().map(|(id, _)| *id).collect();
+        assert!(off_ids.contains(&"quick-todo"));
+        assert!(off_ids.contains(&"page:home"));
+        assert!(off_ids.contains(&"page:todos"));
+        assert!(off_ids.contains(&"check-updates"));
+        assert!(off_ids.contains(&"quit"));
+        assert!(!off_ids.contains(&"new-task"));
+        assert!(!off_ids.contains(&"page:tasks"));
 
-        #[cfg(feature = "intelligence")]
-        {
-            assert!(ids.contains(&"new-task"));
-            assert!(ids.contains(&"page:tasks"));
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            assert!(!ids.contains(&"new-task"));
-            assert!(!ids.contains(&"page:tasks"));
-        }
+        let on_entries = tray_menu_entries(true, Some("发现新版本 v0.2.0…"));
+        let on_ids: Vec<&str> = on_entries.iter().flatten().map(|(id, _)| *id).collect();
+        assert!(on_ids.contains(&"new-task"));
+        assert!(on_ids.contains(&"page:tasks"));
+        assert!(
+            on_entries
+                .iter()
+                .flatten()
+                .any(|(id, label)| *id == "check-updates" && label == "发现新版本 v0.2.0…")
+        );
     }
 
-    #[cfg(feature = "intelligence")]
     #[test]
     fn active_execution_status_matches_running_lifecycle_states_only() {
         for active in [

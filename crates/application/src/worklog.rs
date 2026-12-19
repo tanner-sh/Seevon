@@ -83,8 +83,7 @@ pub async fn daily_worklog(ctx: &AppContext, day: &str) -> Result<WorkLog> {
         }
     }
 
-    #[cfg(feature = "intelligence")]
-    {
+    if ctx.is_intelligence_enabled() {
         let tasks = ctx.run_ws(|ws| ws.list_tasks()).await?;
         for task in tasks
             .into_iter()

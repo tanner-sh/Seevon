@@ -60,7 +60,7 @@ export async function fetchIssueSummary(key: string): Promise<IssueSummary> {
  * `onUpdated` 在流转、分配、改优先级成功后调用，用于刷新列表。
  */
 export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
-  const { baseUrl } = useSettings();
+  const { baseUrl, intelligenceEnabled } = useSettings();
   const { navigate } = useNav();
   type Done = ((issue: IssueDetail) => void) | undefined;
   const [transition, setTransition] = useState<{ issue: IssueSummary; transition: Transition; template?: JiraTemplate; done: Done } | null>(null);
@@ -155,7 +155,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
       },
       { label: "写笔记", icon: <NotepadText size={14} />, onSelect: guarded(async () => navigate({ page: "notes", docId: (await createIssueNote({ key, summary: await summary() })).id })) },
       { label: "沉淀到知识库", icon: <BookOpen size={14} />, onSelect: guarded(async () => navigate({ page: "kb", docId: (await issueToPage(key, jiraBase)).id })) },
-      __SEEVON_INTELLIGENCE__ && {
+      intelligenceEnabled && {
         label: "交给 Seevon 执行",
         icon: <Sparkles size={14} />,
         onSelect: guarded(async () => {
@@ -198,7 +198,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
           }}
         />
       )}
-      {__SEEVON_INTELLIGENCE__ && delegating && <DelegateTaskGate seed={delegating} onClose={() => setDelegating(null)} />}
+      {intelligenceEnabled && delegating && <DelegateTaskGate seed={delegating} onClose={() => setDelegating(null)} />}
     </>
   );
 

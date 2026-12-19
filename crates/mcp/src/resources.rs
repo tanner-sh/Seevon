@@ -6,12 +6,12 @@ use serde_json::{Value, json};
 
 use crate::guard::{DEFAULT_MAX_CHARS, format_json_result, truncate_output, wrap_untrusted};
 
-pub fn list_resources() -> Value {
-    #[cfg(feature = "intelligence")]
-    let attention_desc =
-        "实时聚合的待介入自主任务、逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
-    #[cfg(not(feature = "intelligence"))]
-    let attention_desc = "实时聚合的逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR";
+pub fn list_resources(intelligence_enabled: bool) -> Value {
+    let attention_desc = if intelligence_enabled {
+        "实时聚合的待介入自主任务、逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR"
+    } else {
+        "实时聚合的逾期待办、未读动态、Jira 到期提醒与待审 GitLab MR"
+    };
 
     json!({
         "resources": [
@@ -37,8 +37,7 @@ pub fn list_resources() -> Value {
     })
 }
 
-pub fn list_resource_templates() -> Value {
-    #[allow(unused_mut)]
+pub fn list_resource_templates(intelligence_enabled: bool) -> Value {
     let mut templates = vec![
         json!({
             "uriTemplate": "seevon://workspace/doc/{id}",
@@ -65,13 +64,14 @@ pub fn list_resource_templates() -> Value {
             "mimeType": "application/json"
         }),
     ];
-    #[cfg(feature = "intelligence")]
-    templates.push(json!({
-        "uriTemplate": "seevon://tasks/{id}",
-        "name": "自主任务详情",
-        "description": "按任务 ID 读取 TaskSpec、状态与修订版本",
-        "mimeType": "application/json"
-    }));
+    if intelligence_enabled {
+        templates.push(json!({
+            "uriTemplate": "seevon://tasks/{id}",
+            "name": "自主任务详情",
+            "description": "按任务 ID 读取 TaskSpec、状态与修订版本",
+            "mimeType": "application/json"
+        }));
+    }
     json!({
         "resourceTemplates": templates
     })
@@ -298,7 +298,6 @@ pub async fn read_resource(
                 ),
             )
         }
-        #[cfg(feature = "intelligence")]
         _ if rest.starts_with("tasks/") => {
             let id = &rest["tasks/".len()..];
             let v = backend
@@ -343,22 +342,28 @@ mod tests {
         let backend = HybridBackend::new(paths.clone(), ExecutionMode::Standalone);
         let caller = CallerInfo::mcp("res-test", None);
 
-        let templates = list_resource_templates();
-        let uris: Vec<&str> = templates["resourceTemplates"]
+        let templates_off = list_resource_templates(false);
+        let uris_off: Vec<&str> = templates_off["resourceTemplates"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|t| t["uriTemplate"].as_str())
             .collect();
-        assert!(!uris.iter().any(|u| u.contains("daily")));
+        assert!(!uris_off.iter().any(|u| u.contains("daily")));
+        assert!(!uris_off.iter().any(|u| u.contains("tasks")));
         assert!(
             read_resource(&backend, &caller, "seevon://workspace/daily/2026-12-01")
                 .await
                 .is_err()
         );
+        assert!(
+            read_resource(&backend, &caller, "seevon://tasks/task-1")
+                .await
+                .is_err()
+        );
 
-        let res_list = list_resources();
-        let today_desc = res_list["resources"]
+        let res_list_off = list_resources(false);
+        let today_desc_off = res_list_off["resources"]
             .as_array()
             .unwrap()
             .iter()
@@ -366,21 +371,26 @@ mod tests {
             .unwrap()["description"]
             .as_str()
             .unwrap();
-        #[cfg(feature = "intelligence")]
-        {
-            assert!(uris.contains(&"seevon://tasks/{id}"));
-            assert!(today_desc.contains("待介入自主任务、"));
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            assert!(!uris.iter().any(|u| u.contains("tasks")));
-            assert!(!today_desc.contains("自主任务"));
-            assert!(
-                read_resource(&backend, &caller, "seevon://tasks/task-1")
-                    .await
-                    .is_err()
-            );
-        }
+        assert!(!today_desc_off.contains("自主任务"));
+
+        let templates_on = list_resource_templates(true);
+        let uris_on: Vec<&str> = templates_on["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["uriTemplate"].as_str())
+            .collect();
+        assert!(uris_on.contains(&"seevon://tasks/{id}"));
+        let res_list_on = list_resources(true);
+        let today_desc_on = res_list_on["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["uri"] == "seevon://today/attention")
+            .unwrap()["description"]
+            .as_str()
+            .unwrap();
+        assert!(today_desc_on.contains("待介入自主任务、"));
 
         let att = read_resource(&backend, &caller, "seevon://today/attention")
             .await

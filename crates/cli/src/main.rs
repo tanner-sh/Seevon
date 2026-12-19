@@ -15,9 +15,7 @@ use serde_json::json;
 
 use commands_ext::{AuthCmd, CodeRefCmd, ConfigCmd, GitlabCmd, JiraCmd, McpCmd, WikiCmd};
 use commands_webhook::WebhookCmd;
-use commands_ws::{ActivityCmd, KbCmd, NoteCmd, TodoCmd, WeeklyCmd};
-#[cfg(feature = "intelligence")]
-use commands_ws::{DaemonCmd, TaskCmd};
+use commands_ws::{ActivityCmd, DaemonCmd, KbCmd, NoteCmd, TaskCmd, TodoCmd, WeeklyCmd};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -117,14 +115,12 @@ enum Commands {
         #[command(subcommand)]
         cmd: CodeRefCmd,
     },
-    /// 智能空间自主任务、工作流模板与关联图谱
-    #[cfg(feature = "intelligence")]
+    /// 智能空间自主任务、工作流模板与关联图谱（需先开启智能工作 Beta）
     Task {
         #[command(subcommand)]
         cmd: TaskCmd,
     },
     /// 本机智能工作守护进程（保障窗口关闭或重启期间任务不中断）
-    #[cfg(feature = "intelligence")]
     Daemon {
         #[command(subcommand)]
         cmd: DaemonCmd,
@@ -187,12 +183,12 @@ async fn execute(cli: Cli) -> Result<()> {
     if let Commands::Completions { shell } = &cli.command {
         return commands_ext::print_completions(shell);
     }
-    #[cfg(feature = "intelligence")]
     if let Commands::Daemon {
         cmd: DaemonCmd::Serve,
     } = &cli.command
     {
         let ctx = seevon_application::AppContext::open_standalone(cli.profile.as_deref())?;
+        ctx.require_intelligence_enabled()?;
         return seevon_application::intelligence::run_daemon_serve(ctx).await;
     }
 
@@ -236,9 +232,7 @@ async fn execute(cli: Cli) -> Result<()> {
             commands_ext::run_gitlab(&backend, &caller, cmd, json_mode).await
         }
         Commands::Coderef { cmd } => commands_ext::run_coderef(&backend, &caller, cmd).await,
-        #[cfg(feature = "intelligence")]
         Commands::Task { cmd } => commands_ws::run_task(&backend, &caller, cmd, json_mode).await,
-        #[cfg(feature = "intelligence")]
         Commands::Daemon { cmd } => {
             commands_ws::run_daemon(&backend, &caller, cmd, json_mode).await
         }
@@ -253,8 +247,7 @@ async fn execute(cli: Cli) -> Result<()> {
                 .await?;
             if json_mode {
                 output::print_json(&v);
-            } else {
-                #[cfg(feature = "intelligence")]
+            } else if output::u(&v, "taskCount") > 0 {
                 println!(
                     "✓ 已备份工作空间至 {}（待办 {} · 文档 {} · 任务 {}）",
                     output::s(&v, "path"),
@@ -262,7 +255,7 @@ async fn execute(cli: Cli) -> Result<()> {
                     output::u(&v, "docCount"),
                     output::u(&v, "taskCount")
                 );
-                #[cfg(not(feature = "intelligence"))]
+            } else {
                 println!(
                     "✓ 已备份工作空间至 {}（待办 {} · 文档 {}）",
                     output::s(&v, "path"),
@@ -278,8 +271,7 @@ async fn execute(cli: Cli) -> Result<()> {
                 .await?;
             if json_mode {
                 output::print_json(&v);
-            } else {
-                #[cfg(feature = "intelligence")]
+            } else if output::u(&v, "taskCount") > 0 {
                 println!(
                     "✓ 已从 {} 恢复工作空间（待办 {} · 文档 {} · 任务 {}）",
                     output::s(&v, "path"),
@@ -287,7 +279,7 @@ async fn execute(cli: Cli) -> Result<()> {
                     output::u(&v, "docCount"),
                     output::u(&v, "taskCount")
                 );
-                #[cfg(not(feature = "intelligence"))]
+            } else {
                 println!(
                     "✓ 已从 {} 恢复工作空间（待办 {} · 文档 {}）",
                     output::s(&v, "path"),
@@ -484,22 +476,15 @@ mod tests {
         }
         assert!(Cli::try_parse_from(["seevon", "daily"]).is_err());
         assert!(Cli::try_parse_from(["seevon", "gitlab", "read", "issue-create"]).is_err());
-        #[cfg(feature = "intelligence")]
-        {
-            assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());
-            assert!(Cli::try_parse_from(["seevon", "task", "steer", "t1", "fix test"]).is_ok());
-            assert!(
-                Cli::try_parse_from(["seevon", "task", "events", "--task-id", "t1", "--follow"])
-                    .is_ok()
-            );
-            assert!(Cli::try_parse_from(["seevon", "daemon", "serve"]).is_ok());
-            assert!(Cli::try_parse_from(["seevon", "daemon", "status"]).is_ok());
-            assert!(Cli::try_parse_from(["seevon", "daemon", "stop"]).is_ok());
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_err());
-            assert!(Cli::try_parse_from(["seevon", "daemon", "status"]).is_err());
-        }
+        assert!(Cli::try_parse_from(["seevon", "task", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["seevon", "task", "steer", "t1", "fix test"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["seevon", "task", "events", "--task-id", "t1", "--follow"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from(["seevon", "daemon", "serve"]).is_ok());
+        assert!(Cli::try_parse_from(["seevon", "daemon", "status"]).is_ok());
+        assert!(Cli::try_parse_from(["seevon", "daemon", "stop"]).is_ok());
+        assert!(Cli::try_parse_from(["seevon", "config", "set-intelligence", "true"]).is_ok());
     }
 }

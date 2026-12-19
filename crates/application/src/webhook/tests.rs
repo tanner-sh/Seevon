@@ -412,20 +412,15 @@ async fn gitlab_mr_tracker_establishes_silent_baseline_and_fires_incremental_eve
             .any(|t| t.ref_key.as_deref() == Some("team/core!12"))
     );
 
-    #[cfg(feature = "intelligence")]
-    {
+        let mut cfg = ctx.config();
+        cfg.intelligence.enabled = true;
+        ctx.update_config(cfg).unwrap();
         let tasks = ctx.workspace.list_tasks().unwrap();
-        let mr12_task = tasks
-            .iter()
-            .find(|t| t.spec.source.ref_id.as_deref() == Some("team/core!12"))
-            .expect("测试版应为新待审 MR 自动创建草稿自主任务");
-        assert_eq!(mr12_task.status, seevon_domain::TaskStatus::Draft);
-        assert!(mr12_task.spec.approval.delivery_required);
-    }
-    #[cfg(not(feature = "intelligence"))]
-    {
+        assert!(
+            tasks.is_empty(),
+            "智能工作默认关闭时不得自动创建草稿自主任务"
+        );
         assert_eq!(r1.tasks_created, 0);
-    }
 
     // 3. 第三轮无新增变化：0 重复推送
     let r2 = poll_and_dispatch_now(&ctx).await.unwrap();
@@ -436,7 +431,6 @@ async fn gitlab_mr_tracker_establishes_silent_baseline_and_fires_incremental_eve
     hook_srv.abort();
 }
 
-#[cfg(feature = "intelligence")]
 #[tokio::test]
 async fn task_event_bus_transitions_trigger_realtime_outbound_webhook() {
     let dir = tempfile::tempdir().unwrap();
@@ -448,6 +442,11 @@ async fn task_event_bus_transitions_trigger_realtime_outbound_webhook() {
         false,
     )
     .unwrap();
+    {
+        let mut cfg = ctx.config();
+        cfg.intelligence.enabled = true;
+        ctx.update_config(cfg).unwrap();
+    }
 
     let hook_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hook_url = format!("http://{}/task-hook", hook_listener.local_addr().unwrap());
@@ -536,7 +535,6 @@ async fn task_event_bus_transitions_trigger_realtime_outbound_webhook() {
     hook_srv.abort();
 }
 
-#[cfg(feature = "intelligence")]
 #[tokio::test]
 async fn replay_consumes_multiple_pages_without_broadcast() {
     let dir = tempfile::tempdir().unwrap();
@@ -548,6 +546,11 @@ async fn replay_consumes_multiple_pages_without_broadcast() {
         false,
     )
     .unwrap();
+    {
+        let mut cfg = ctx.config();
+        cfg.intelligence.enabled = true;
+        ctx.update_config(cfg).unwrap();
+    }
     assert_eq!(ctx.workspace.webhook_task_cursor().unwrap(), 0);
     for _ in 0..350 {
         ctx.workspace

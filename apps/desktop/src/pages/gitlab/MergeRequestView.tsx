@@ -102,7 +102,7 @@ function systemText(body: string): string {
 
 export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; onBack?: () => void; onChanged?: (mr: MergeRequest) => void }) {
   const { navigate } = useNav();
-  const { isReady } = useSettings();
+  const { isReady, intelligenceEnabled } = useSettings();
   const [mr, setMr] = useState<MergeRequest | null>(null);
   const [approvals, setApprovals] = useState<Approvals | null>(null);
   const [discussions, setDiscussions] = useState<Discussion[] | null>(null);
@@ -283,7 +283,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
     mr.state === "opened" && { label: mr.draft ? "标记为就绪" : "标记为草稿", onSelect: toggleDraft },
     { label: "刷新", icon: <RefreshCw size={14} />, onSelect: refresh },
     "separator",
-    ...mrMenu(mr, navigate, { jira: isReady("jira"), standalone, onDelegate: __SEEVON_INTELLIGENCE__ ? () => setDelegating(true) : undefined }),
+    ...mrMenu(mr, navigate, { jira: isReady("jira"), standalone, onDelegate: intelligenceEnabled ? () => setDelegating(true) : undefined }),
     mr.state === "opened" && "separator",
     mr.state === "opened" && { label: "关闭合并请求", icon: <GitPullRequestClosed size={14} />, danger: true, onSelect: () => setState("close") },
   ];
@@ -340,7 +340,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
             ))}
           </div>
           <span className="spacer" />
-          {__SEEVON_INTELLIGENCE__ && (
+          {intelligenceEnabled && (
             <button type="button" className="btn" onClick={() => setDelegating(true)}>
               <Sparkles size={14} />
               交给 Seevon 执行
@@ -501,7 +501,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
           }}
         />
       )}
-      {__SEEVON_INTELLIGENCE__ && delegating && <DelegateTaskGate seed={buildMrDelegateSeed(mr)} onClose={() => setDelegating(false)} />}
+      {intelligenceEnabled && delegating && <DelegateTaskGate seed={buildMrDelegateSeed(mr)} onClose={() => setDelegating(false)} />}
       {moreMenu.menu}
     </div>
   );

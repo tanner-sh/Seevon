@@ -177,7 +177,6 @@ pub fn print_attention(val: &Value, json_mode: bool) {
     }
 }
 
-#[cfg(feature = "intelligence")]
 pub fn print_tasks(val: &Value, json_mode: bool) {
     if json_mode {
         return print_json(val);
@@ -208,9 +207,10 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
         }
         return print_json(&merged);
     }
+    let intelligence_enabled = b(val, "intelligenceEnabled");
     let edition = match s(val, "edition") {
         "" => {
-            if cfg!(feature = "intelligence") {
+            if intelligence_enabled {
                 "beta"
             } else {
                 "stable"
@@ -219,7 +219,14 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
         ed => ed,
     };
     println!("Seevon 环境与健康诊断（{edition}）");
-    println!("  版本形态: {edition}");
+    println!(
+        "  智能工作: {}",
+        if intelligence_enabled {
+            "已开启（Beta）"
+        } else {
+            "未开启（可在设置中开启）"
+        }
+    );
     println!("  配置目录: {}", s(val, "configDir"));
     println!("  数据目录: {}", s(val, "dataDir"));
     println!("  缓存目录: {}", s(val, "cacheDir"));
@@ -230,21 +237,22 @@ pub fn print_doctor(val: &Value, ipc_pid: Option<u32>, json_mode: bool) {
         }
         None => println!("  桌面协同: ○ 未启动（CLI/MCP 当前以独立 SQLite WAL 直连模式运行）"),
     }
-    #[cfg(feature = "intelligence")]
-    println!(
-        "  本地数据: 活跃待办 {} 条 · 自主任务 {} 个 · 本机问题库 {} 条 · 本机 Wiki 库 {} 页",
-        u(val, "activeTodos"),
-        u(val, "activeTasks"),
-        u(val, "jiraIndexedIssues"),
-        u(val, "wikiIndexedPages")
-    );
-    #[cfg(not(feature = "intelligence"))]
-    println!(
-        "  本地数据: 活跃待办 {} 条 · 本机问题库 {} 条 · 本机 Wiki 库 {} 页",
-        u(val, "activeTodos"),
-        u(val, "jiraIndexedIssues"),
-        u(val, "wikiIndexedPages")
-    );
+    if intelligence_enabled {
+        println!(
+            "  本地数据: 活跃待办 {} 条 · 自主任务 {} 个 · 本机问题库 {} 条 · 本机 Wiki 库 {} 页",
+            u(val, "activeTodos"),
+            u(val, "activeTasks"),
+            u(val, "jiraIndexedIssues"),
+            u(val, "wikiIndexedPages")
+        );
+    } else {
+        println!(
+            "  本地数据: 活跃待办 {} 条 · 本机问题库 {} 条 · 本机 Wiki 库 {} 页",
+            u(val, "activeTodos"),
+            u(val, "jiraIndexedIssues"),
+            u(val, "wikiIndexedPages")
+        );
+    }
     if let Some(mcp) = val.get("mcpPolicy") {
         let ro = b(mcp, "readOnly");
         let writes: Vec<&str> = mcp

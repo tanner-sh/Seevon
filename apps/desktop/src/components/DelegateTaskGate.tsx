@@ -9,6 +9,7 @@ import type {
   TaskSource,
   TaskStatus,
 } from "../api";
+import { useSettings } from "../state/settings";
 
 export interface DelegateSeed {
   title?: string;
@@ -32,16 +33,17 @@ export interface DelegateTaskDialogProps {
   onSaved?: (task: Task) => void;
 }
 
-const LazyDelegateTaskDialog = __SEEVON_INTELLIGENCE__
-  ? lazy(() => import("../pages/intelligence/DelegateTaskDialog").then((m) => ({ default: m.DelegateTaskDialog })))
-  : null;
+const LazyDelegateTaskDialog = lazy(() =>
+  import("../pages/intelligence/DelegateTaskDialog").then((m) => ({ default: m.DelegateTaskDialog })),
+);
 
-const LazyTaskStatusPill = __SEEVON_INTELLIGENCE__
-  ? lazy(() => import("../pages/intelligence/TaskStatusPill").then((m) => ({ default: m.TaskStatusPill })))
-  : null;
+const LazyTaskStatusPill = lazy(() =>
+  import("../pages/intelligence/TaskStatusPill").then((m) => ({ default: m.TaskStatusPill })),
+);
 
 export function DelegateTaskGate(props: DelegateTaskDialogProps) {
-  if (!__SEEVON_INTELLIGENCE__ || !LazyDelegateTaskDialog) return null;
+  const { intelligenceEnabled } = useSettings();
+  if (!intelligenceEnabled) return null;
   return (
     <Suspense fallback={null}>
       <LazyDelegateTaskDialog {...props} />
@@ -50,7 +52,8 @@ export function DelegateTaskGate(props: DelegateTaskDialogProps) {
 }
 
 export function TaskStatusPillGate(props: { status: TaskStatus; small?: boolean }) {
-  if (!__SEEVON_INTELLIGENCE__ || !LazyTaskStatusPill) return null;
+  const { intelligenceEnabled } = useSettings();
+  if (!intelligenceEnabled) return null;
   return (
     <Suspense fallback={null}>
       <LazyTaskStatusPill {...props} />

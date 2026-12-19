@@ -6,7 +6,6 @@ pub mod attention;
 pub mod code_refs;
 pub mod context;
 pub mod gitlab_ops;
-#[cfg(feature = "intelligence")]
 pub mod intelligence;
 pub mod ipc;
 pub mod jira_ops;

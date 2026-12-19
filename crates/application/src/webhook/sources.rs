@@ -894,8 +894,7 @@ fn build_mr_event(
     }
 }
 
-/// 将 `TaskEventBus` 流式状态转移事件实时映射为归一化 Webhook 事件（仅 `intelligence` 特性下编译）。
-#[cfg(feature = "intelligence")]
+/// 将 `TaskEventBus` 流式状态转移事件实时映射为归一化 Webhook 事件。
 pub async fn map_task_event_envelope(
     ctx: &AppContext,
     env: &seevon_domain::TaskEventEnvelope,

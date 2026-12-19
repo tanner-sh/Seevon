@@ -6,6 +6,7 @@ import { ErrorBox, Skeleton } from "../../components/common";
 import { refreshAttention } from "../../lib/attention";
 import { formatDay, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
+import { useSettings } from "../../state/settings";
 import { useContextMenu } from "../../components/ContextMenu";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { gitlabRefTarget, todoMenu } from "./todoMenu";
@@ -13,6 +14,7 @@ import { gitlabRefTarget, todoMenu } from "./todoMenu";
 /** 首页的“今天”：到期（含逾期）的待办，可直接勾选；添加和安排在“待办”页（或 ⌘⇧N）。 */
 export function TodayTodos({ onEmptyChange }: { onEmptyChange?: (empty: boolean) => void } = {}) {
   const { navigate } = useNav();
+  const { intelligenceEnabled } = useSettings();
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -78,7 +80,7 @@ export function TodayTodos({ onEmptyChange }: { onEmptyChange?: (empty: boolean)
                     onSaved: () => {},
                     onDeleted: () => {},
                     navigate,
-                    onDelegate: __SEEVON_INTELLIGENCE__ ? setDelegating : undefined,
+                    onDelegate: intelligenceEnabled ? setDelegating : undefined,
                   }),
                   t.id,
                 )
@@ -138,7 +140,7 @@ export function TodayTodos({ onEmptyChange }: { onEmptyChange?: (empty: boolean)
         )}
       </ul>
       )}
-      {__SEEVON_INTELLIGENCE__ && delegating && (
+      {intelligenceEnabled && delegating && (
         <DelegateTaskGate
           seed={{
             title: delegating.title,

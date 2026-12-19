@@ -28,8 +28,9 @@
    - 支持 `IsolatedWorktree`（含 `.seevon/worktree.toml` 哈希审批与 APFS `cp -c` 零拷贝缓存克隆）、`InPlaceLocal`（独占租约与未提交修改保护）及无仓库 `ScratchWorkspace`；
    - 每轮通过独立临时索引写入 `.git/refs/seevon/checkpoints/<task_id>/turn/<seq>` 无父提交快照，不污染 `refs/heads/*`；
    - 子进程强制运行于独立进程组/作业对象与外部 `TMPDIR`，并通过 OS 沙箱显式封禁 `<cache_dir>/ipc-endpoint.json`、`seevon.sock`、`workspace.db`、`<config_dir>`、`~/.ssh` 与 `.git/hooks` 写入。
-5. **编译期正式版/测试版物理剥离**：
-   - `seevon-agent-gateway` 与 `seevon-execution` 作为 `seevon-application` 在 `intelligence` feature 下的可选依赖接入；正式版（`--no-default-features` / `SEEVON_EDITION=stable`）不编译链接智能执行代码且共享同一套 `workspace.db` Schema。
+5. **智能工作（Beta）默认关闭的运行期隔离（2026-12-19 修订，取代原编译期双版本拆分）**：
+   - 应用收敛为统一单安装包发行，以本机 `config.json` 中的 `intelligence.enabled`（默认 `false`，不同步）作为运行期开关；
+   - 关闭时前端隐藏所有智能工作入口且不加载对应 `React.lazy` 页面分包，Rust 应用层 / CLI / MCP 强制拒绝智能工作调用并过滤相关检索与反向链接，且不启动 `seevon daemon serve`；开启与关闭均无损共享同一套 `workspace.db` Schema。
 
 ## 后果
 

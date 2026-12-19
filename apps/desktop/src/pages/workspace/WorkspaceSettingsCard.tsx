@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { confirm as confirmDialog, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { ArchiveRestore, DatabaseBackup, FolderSync, RefreshCw } from "lucide-react";
 import { api, errorMessage, SETTINGS_CHANGED_EVENT, TASKS_EVENT, type WorkspaceSettings } from "../../api";
+import { useSettings } from "../../state/settings";
 import { refreshAttention } from "../../lib/attention";
 import { formatSize, formatTime } from "../../lib/format";
 import { workspaceChanged } from "../../lib/workspace";
@@ -10,6 +11,7 @@ import { toast } from "../../components/Toast";
 
 /** 设置页中的工作空间设置：同步文件夹、Jira 问题自动加入待办、本地数据库备份与恢复。修改后立即生效。 */
 export function WorkspaceSettingsCard() {
+  const { intelligenceEnabled } = useSettings();
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -69,7 +71,7 @@ export function WorkspaceSettingsCard() {
       setBusy(true);
       setActionError(null);
       const info = await api.wsBackup(dest);
-      const summary = __SEEVON_INTELLIGENCE__
+      const summary = intelligenceEnabled
         ? `待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}`
         : `待办 ${info.todoCount}、文档 ${info.docCount}`;
       toast(`已导出备份（${formatSize(info.sizeBytes)} · ${summary}）`);
@@ -100,10 +102,10 @@ export function WorkspaceSettingsCard() {
       setSettings(await api.wsSettings());
       workspaceChanged();
       void refreshAttention().catch(() => {});
-      if (__SEEVON_INTELLIGENCE__) {
+      if (intelligenceEnabled) {
         void api.emit(TASKS_EVENT, null).catch(() => {});
       }
-      const summary = __SEEVON_INTELLIGENCE__
+      const summary = intelligenceEnabled
         ? `待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}`
         : `待办 ${info.todoCount}、文档 ${info.docCount}`;
       toast(`已从备份恢复（${formatSize(info.sizeBytes)} · ${summary}）`);
@@ -201,7 +203,7 @@ export function WorkspaceSettingsCard() {
         <SettingsRow
           title="本地数据备份与恢复"
           description={
-            __SEEVON_INTELLIGENCE__
+            intelligenceEnabled
               ? "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库、任务与附件资产）导出归档；从备份恢复前会自动生成快照。"
               : "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库与附件资产）导出归档；从备份恢复前会自动生成快照。"
           }

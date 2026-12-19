@@ -337,3 +337,21 @@ html[data-density="comfortable"] .settings-layout {
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
+
+.update-progress-wrap { margin-top: 8px; }
+.update-hint { margin: 8px 0 0; line-height: 1.5; }
+.update-error-wrap { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.update-notes-body {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--box);
+  border: 1px solid var(--border);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 55vh;
+  overflow-y: auto;
+}

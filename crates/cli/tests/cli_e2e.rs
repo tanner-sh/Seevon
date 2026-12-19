@@ -35,8 +35,21 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
     let todo_id = todo["id"].as_str().unwrap().to_string();
     assert_eq!(todo["refKey"], "AUTH-42");
 
-    // 2. 创建自主任务并关联该待办，随后查询对象双向关联图谱（仅 Beta 开启 intelligence 时存在）
-    #[cfg(feature = "intelligence")]
+    // 2. 默认关闭智能工作时 task create 应被拒绝；通过 `config set-intelligence true` 开启后可创建自主任务并查询双向关联图谱
+    let blocked_task = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "task", "create", "未开启时不得创建"])
+        .output()
+        .unwrap();
+    assert_eq!(blocked_task.status.code(), Some(5));
+
+    let enable_out = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .args(["--json", "config", "set-intelligence", "true"])
+        .output()
+        .unwrap();
+    assert!(enable_out.status.success());
+
     {
         let task_out = Command::new(bin())
             .env("SEEVON_HOME", home.path())
@@ -96,10 +109,7 @@ fn cli_end_to_end_workspace_tasks_read_only_and_audit() {
     assert!(audit_out.status.success());
     let audits: Value = serde_json::from_slice(&audit_out.stdout).unwrap();
     let arr = audits.as_array().unwrap();
-    #[cfg(feature = "intelligence")]
     assert!(arr.len() >= 3);
-    #[cfg(not(feature = "intelligence"))]
-    assert!(arr.len() >= 2);
     assert_eq!(arr[0]["action"], "ws_delete_todo");
     assert_eq!(arr[0]["allowed"], false);
 }
@@ -390,9 +400,7 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
         String::from_utf8_lossy(&doc_out.stderr)
     );
     let doc_json: Value = serde_json::from_slice(&doc_out.stdout).unwrap();
-    #[cfg(feature = "intelligence")]
-    assert_eq!(doc_json["edition"], "beta");
-    #[cfg(not(feature = "intelligence"))]
+    assert_eq!(doc_json["intelligenceEnabled"], false);
     assert_eq!(doc_json["edition"], "stable");
     assert!(doc_json["configDir"].is_string());
     assert!(doc_json["mcpPolicy"].is_object());
@@ -511,13 +519,12 @@ fn cli_doctor_auth_and_mcp_install_json_contracts_and_exit_codes() {
     );
 }
 
-#[cfg(feature = "intelligence")]
 #[test]
 fn cli_daemon_lifecycle_and_task_workbench_commands_work_end_to_end() {
     let home = tempfile::tempdir().unwrap();
     let creds_file = home.path().join("beta-creds.json");
 
-    // 1. 初始守护进程状态为离线，随后执行 `seevon daemon start` 独立后台拉起并验证在线
+    // 1. 初始守护进程状态为离线，开启智能工作并执行 `seevon daemon start` 独立后台拉起并验证在线
     let st0: Value = serde_json::from_slice(
         &Command::new(bin())
             .env("SEEVON_HOME", home.path())
@@ -529,6 +536,14 @@ fn cli_daemon_lifecycle_and_task_workbench_commands_work_end_to_end() {
     )
     .unwrap();
     assert_eq!(st0["online"], false);
+
+    let en = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "config", "set-intelligence", "true"])
+        .output()
+        .unwrap();
+    assert!(en.status.success());
 
     let started: Value = serde_json::from_slice(
         &Command::new(bin())
@@ -615,13 +630,20 @@ fn cli_daemon_lifecycle_and_task_workbench_commands_work_end_to_end() {
     assert_eq!(stopped["online"], false);
 }
 
-#[cfg(feature = "intelligence")]
 #[test]
 fn cli_daemon_full_fast_thread_worktree_checkpoint_validation_and_delivery_e2e() {
     let home = tempfile::tempdir().unwrap();
     let creds_file = home.path().join("e2e-creds.json");
     let repo_dir = tempfile::tempdir().unwrap();
     let mock_bin_dir = tempfile::tempdir().unwrap();
+
+    let en = Command::new(bin())
+        .env("SEEVON_HOME", home.path())
+        .env("SEEVON_CREDENTIALS_FILE", &creds_file)
+        .args(["--json", "config", "set-intelligence", "true"])
+        .output()
+        .unwrap();
+    assert!(en.status.success());
 
     // 1. 初始化真实本地 Git 仓库
     let run_git = |args: &[&str]| {
@@ -811,49 +833,43 @@ for raw in sys.stdin:
     assert_eq!(stopped["online"], false);
 }
 
-#[cfg(not(feature = "intelligence"))]
 #[test]
-fn cli_stable_rejects_task_subcommand_and_preserves_todo_and_doctor() {
+fn cli_default_disabled_intelligence_rejects_task_and_daemon_start_while_preserving_todo_and_doctor() {
     let home = tempfile::tempdir().unwrap();
     let creds_file = home.path().join("stable-creds.json");
 
-    // 1. 正式版执行 `seevon task list` 与 `seevon daemon status` 必须作为未知子命令以非零退出码失败
-    let unknown_task = Command::new(bin())
+    // 1. 默认关闭智能工作时 `seevon task list` 与 `seevon daemon start` 必须以策略拒绝（退出码 5）失败
+    let blocked_task = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .env("SEEVON_CREDENTIALS_FILE", &creds_file)
-        .args(["task", "list"])
+        .args(["--json", "task", "list"])
         .output()
         .unwrap();
-    assert!(
-        !unknown_task.status.success(),
-        "正式版二进制不应识别 task 子命令"
+    assert_eq!(
+        blocked_task.status.code(),
+        Some(5),
+        "关闭智能工作时 task list 应返回 POLICY_DENIED"
     );
 
-    let unknown_daemon = Command::new(bin())
+    let blocked_daemon = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .env("SEEVON_CREDENTIALS_FILE", &creds_file)
-        .args(["daemon", "status"])
+        .args(["--json", "daemon", "start"])
         .output()
         .unwrap();
-    assert!(
-        !unknown_daemon.status.success(),
-        "正式版二进制不应识别 daemon 子命令"
+    assert_eq!(
+        blocked_daemon.status.code(),
+        Some(5),
+        "关闭智能工作时 daemon start 应返回 POLICY_DENIED"
     );
 
-    // 2. Shell 补全脚本不应包含 `task` 或 `daemon`
+    // 2. Shell 补全脚本可正常输出
     let comp = Command::new(bin())
         .env("SEEVON_HOME", home.path())
         .args(["completions", "zsh"])
         .output()
         .unwrap();
     assert!(comp.status.success());
-    let comp_stdout = String::from_utf8_lossy(&comp.stdout);
-    assert!(
-        !comp_stdout
-            .split_whitespace()
-            .any(|w| matches!(w, "task" | "(task)" | "daemon" | "(daemon)")),
-        "正式版补全词表不应包含 task 或 daemon: {comp_stdout}"
-    );
 
     // 3. `seevon todo` 与 `seevon doctor --json`（edition == "stable"）正常工作
     let add_todo = Command::new(bin())

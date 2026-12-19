@@ -141,13 +141,9 @@ pub struct AppContext {
     pub(crate) wiki_wake: Notify,
     pub(crate) gl_project_names: Mutex<HashMap<u64, String>>,
     pub(crate) wiki_edit_tokens: Mutex<HashMap<String, CachedWikiEdit>>,
-    #[cfg(feature = "intelligence")]
     task_event_bus: tokio::sync::broadcast::Sender<seevon_domain::TaskEventEnvelope>,
-    #[cfg(feature = "intelligence")]
     intelligence: std::sync::OnceLock<Arc<crate::intelligence::IntelligenceRuntime>>,
-    #[cfg(feature = "intelligence")]
     daemon_host: std::sync::atomic::AtomicBool,
-    #[cfg(feature = "intelligence")]
     external_daemon_online: std::sync::atomic::AtomicBool,
 }
 
@@ -164,7 +160,6 @@ impl AppContext {
         }
         let http = http::build_client(config.proxy.as_deref())?;
         let transfer_http = http::build_transfer_client(config.proxy.as_deref())?;
-        #[cfg(feature = "intelligence")]
         let (task_event_bus, _) = tokio::sync::broadcast::channel(1024);
         Ok(Arc::new(Self {
             cache: Cache::new(paths.cache_dir.clone()),
@@ -196,13 +191,9 @@ impl AppContext {
             wiki_wake: Notify::new(),
             gl_project_names: Mutex::new(HashMap::new()),
             wiki_edit_tokens: Mutex::new(HashMap::new()),
-            #[cfg(feature = "intelligence")]
             task_event_bus,
-            #[cfg(feature = "intelligence")]
             intelligence: std::sync::OnceLock::new(),
-            #[cfg(feature = "intelligence")]
             daemon_host: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "intelligence")]
             external_daemon_online: std::sync::atomic::AtomicBool::new(false),
         }))
     }
@@ -224,37 +215,45 @@ impl AppContext {
         self.events.emit(event, Value::Null);
     }
 
-    #[cfg(feature = "intelligence")]
+    pub fn is_intelligence_enabled(&self) -> bool {
+        self.config().intelligence.enabled
+    }
+
+    pub fn require_intelligence_enabled(&self) -> Result<()> {
+        if self.is_intelligence_enabled() {
+            Ok(())
+        } else {
+            Err(Error::PolicyDenied(
+                "智能工作（Beta）尚未开启，请先在「设置 → 通用 → 实验性功能」中启用".into(),
+            ))
+        }
+    }
+
     pub fn mark_as_daemon_host(&self) {
         self.daemon_host
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    #[cfg(feature = "intelligence")]
     pub fn is_daemon_host(&self) -> bool {
         self.daemon_host.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    #[cfg(feature = "intelligence")]
     pub fn set_external_daemon_online(&self, online: bool) {
         self.external_daemon_online
             .store(online, std::sync::atomic::Ordering::SeqCst);
     }
 
-    #[cfg(feature = "intelligence")]
     pub fn is_external_daemon_online(&self) -> bool {
         self.external_daemon_online
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    #[cfg(feature = "intelligence")]
     pub fn subscribe_task_events(
         &self,
     ) -> tokio::sync::broadcast::Receiver<seevon_domain::TaskEventEnvelope> {
         self.task_event_bus.subscribe()
     }
 
-    #[cfg(feature = "intelligence")]
     pub fn publish_task_events(&self, envelopes: &[seevon_domain::TaskEventEnvelope]) {
         if envelopes.is_empty() {
             return;
@@ -276,7 +275,6 @@ impl AppContext {
         }
     }
 
-    #[cfg(feature = "intelligence")]
     pub fn intelligence(self: &Arc<Self>) -> Arc<crate::intelligence::IntelligenceRuntime> {
         self.intelligence
             .get_or_init(|| crate::intelligence::IntelligenceRuntime::new(Arc::downgrade(self)))
@@ -541,7 +539,6 @@ impl AppContext {
                 }
             }
         }
-        #[cfg(feature = "intelligence")]
         if let Ok(profiles) = self.workspace.list_agent_profiles() {
             for ap in profiles {
                 if let Ok(Some(sec)) = self.agent_secret(&ap.id) {

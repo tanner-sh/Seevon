@@ -1,9 +1,10 @@
-declare const __SEEVON_INTELLIGENCE__: boolean | undefined;
-
 import type {
   ActivityEvent,
   ActivityFeed,
   AgentProfile,
+  AppUpdatePreflight,
+  AppUpdateSettings,
+  AppUpdateState,
   Approval,
   Approvals,
   Artifact,
@@ -165,6 +166,7 @@ export const WIKI_INDEX_EVENT = "wiki-index-changed";
 export const TRANSFER_PROGRESS_EVENT = "transfer-progress";
 export const SETTINGS_CHANGED_EVENT = "settings-changed";
 export const ACTIVITY_CHANGED_EVENT = "activity-changed";
+export const APP_UPDATE_EVENT = "app-update-state";
 export const JIRA_ISSUE_CHANGED_EVENT = "seevon-jira-issue-changed";
 export const WEBHOOKS_CHANGED_EVENT = "webhooks-changed";
 export const CAPTURE_OPEN_EVENT = "capture-open";
@@ -209,6 +211,16 @@ export function createSeevonClient(transport: SeevonTransport) {
     cliInstallPath: () => call<CliMcpStatus>("cli_install_path"),
     auditLogs: (limit = 50) => call<AuditLogEntry[]>("audit_logs", { limit }),
 
+    // ---------- 客户端版本检测与在线升级 ----------
+    appUpdateState: () => call<AppUpdateState>("app_update_state"),
+    appUpdateSaveSettings: (settings: AppUpdateSettings) =>
+      call<AppUpdateState>("app_update_save_settings", { settings }),
+    appUpdateCheck: () => call<AppUpdateState>("app_update_check"),
+    appUpdateDownload: () => call<AppUpdateState>("app_update_download"),
+    appUpdateCancel: () => call<AppUpdateState>("app_update_cancel"),
+    appUpdatePreflight: () => call<AppUpdatePreflight>("app_update_preflight"),
+    appUpdateInstall: (force = false) => call<void>("app_update_install", { force }),
+
     // ---------- 出站 Webhook 与事件联动 ----------
     webhookSettingsGet: () => call<WebhookSettingsView>("webhook_settings_get"),
     webhookSettingsSave: (settings: WebhookSettingsConfig) =>
@@ -238,12 +250,7 @@ export function createSeevonClient(transport: SeevonTransport) {
     taskGroupList: () => call<TaskGroupView[]>("task_group_list"),
     taskGroupCreate: (input: CreateTaskGroupInput) => call<CreateTaskGroupOutput>("task_group_create", { input }),
     taskGroupRetryFailed: (groupId: string) => call<RetryGroupOutput>("task_group_retry_failed", { groupId }),
-    taskSourceReferences: (id: string) => {
-      if (typeof __SEEVON_INTELLIGENCE__ !== "undefined" && !__SEEVON_INTELLIGENCE__) {
-        return Promise.reject(new Error("Unsupported operation"));
-      }
-      return call<TaskSourceReference[]>("task_source_references", { id });
-    },
+    taskSourceReferences: (id: string) => call<TaskSourceReference[]>("task_source_references", { id }),
     taskWorkbench: (id: string) => call<TaskWorkbenchView>("task_workbench", { id }),
     taskEvents: (taskId: string | null = null, afterSeq = 0, limit = 500) =>
       call<TaskEventEnvelope[]>("task_events", { taskId, afterSeq, limit }),
@@ -255,9 +262,7 @@ export function createSeevonClient(transport: SeevonTransport) {
     taskSubmit: (id: string, expectedRevision: number | null = null) =>
       call<Task>("task_submit", { id, expectedRevision }),
     taskArchiveAnswer: (id: string, kind: "note" | "page", title: string, content: string) =>
-      typeof __SEEVON_INTELLIGENCE__ !== "undefined" && !__SEEVON_INTELLIGENCE__
-        ? Promise.reject(new Error("Unsupported operation"))
-        : call<Doc>("task_archive_answer", { id, kind, title, content }),
+      call<Doc>("task_archive_answer", { id, kind, title, content }),
     taskTransitionStatus: (id: string, status: TaskStatus, expectedRevision?: number | null) =>
       call<Task>("task_transition_status", { id, status, expectedRevision: expectedRevision ?? null }),
     taskSteer: (id: string, message: string, lineAnnotations: LineAnnotation[] = []) =>
@@ -300,10 +305,7 @@ export function createSeevonClient(transport: SeevonTransport) {
       call<Task>("task_cancel", { id, expectedRevision }),
     taskDelete: (id: string) => call<void>("task_delete", { id }),
     taskValidate: (id: string) => call<ValidationResult>("task_run_validation", { id }),
-    taskRecoverDelivery: (id: string) =>
-      typeof __SEEVON_INTELLIGENCE__ !== "undefined" && !__SEEVON_INTELLIGENCE__
-        ? Promise.reject(new Error("Unsupported operation"))
-        : call<Task>("task_recover_delivery", { id }),
+    taskRecoverDelivery: (id: string) => call<Task>("task_recover_delivery", { id }),
     taskLandDeliverables: (id: string, input: LandDeliverablesInput = {}) =>
       call<LandDeliverablesOutput>("task_land_deliverables", { id, input }),
     taskApplyPatch: (id: string, targetRepoPath: string | null = null) =>

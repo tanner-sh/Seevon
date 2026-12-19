@@ -68,13 +68,10 @@ pub async fn global_search(
                 ctx.run_ws(move |ws| ws.search(&q, limit)).await.ok()
             },
             async {
-                #[cfg(feature = "intelligence")]
-                {
+                if ctx.is_intelligence_enabled() {
                     let q = query.clone();
                     ctx.run_ws(move |ws| ws.search_tasks(&q, limit)).await.ok()
-                }
-                #[cfg(not(feature = "intelligence"))]
-                {
+                } else {
                     None::<Vec<seevon_domain::Task>>
                 }
             },
@@ -277,7 +274,7 @@ mod tests {
             })
             .unwrap();
 
-        let res = global_search(
+        let res_off = global_search(
             &ctx,
             "令牌桶",
             Some(SearchOptions {
@@ -287,14 +284,23 @@ mod tests {
         )
         .await
         .unwrap();
-        #[cfg(feature = "intelligence")]
-        {
-            assert_eq!(res.tasks.len(), 1);
-            assert_eq!(res.tasks[0].title, "排查网关限流抖动");
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            assert!(res.tasks.is_empty());
-        }
+        assert!(res_off.tasks.is_empty());
+
+        let mut cfg = ctx.config();
+        cfg.intelligence.enabled = true;
+        ctx.update_config(cfg).unwrap();
+
+        let res_on = global_search(
+            &ctx,
+            "令牌桶",
+            Some(SearchOptions {
+                phase: Some("local".into()),
+                limit: Some(5),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res_on.tasks.len(), 1);
+        assert_eq!(res_on.tasks[0].title, "排查网关限流抖动");
     }
 }

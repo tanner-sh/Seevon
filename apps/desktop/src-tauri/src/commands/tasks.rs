@@ -466,15 +466,18 @@ pub async fn intelligence_get_settings(state: State<'_, AppState>) -> Result<Val
 
 #[tauri::command]
 pub async fn intelligence_save_settings(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     config: IntelligenceConfig,
 ) -> Result<Value> {
-    desk_rpc(
+    let result = desk_rpc(
         &state,
         "intelligence_save_settings",
         json!({ "config": config }),
     )
-    .await
+    .await?;
+    crate::tray::refresh_menu(&app);
+    Ok(result)
 }
 
 #[tauri::command]

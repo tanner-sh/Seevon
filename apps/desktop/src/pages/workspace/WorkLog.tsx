@@ -6,6 +6,7 @@ import { toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
 import { weekdayOf } from "../../lib/workspace";
 import type { NavTarget } from "../../state/nav";
+import { isIntelligenceEnabled } from "../../state/settings";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 export const clock = (ms: number) => `${pad(new Date(ms).getHours())}:${pad(new Date(ms).getMinutes())}`;
@@ -23,7 +24,7 @@ const KIND_TEXT: Record<string, string> = {
   mr_close: "关闭合并请求",
   edit: "修改页面",
   done: "完成待办",
-  ...(__SEEVON_INTELLIGENCE__ ? { delivered: "协同交付" } : {}),
+  delivered: "协同交付",
 };
 
 /** 一件事的一行说明（时间线中显示）。 */
@@ -94,7 +95,7 @@ export function summarize(log: WorkLog): { title: string; items: string[] }[] {
 
   const todos = [...new Set(events.filter((e) => e.system === "todo").map((e) => e.title))].filter(Boolean);
   if (todos.length) groups.push({ title: "完成的待办", items: todos });
-  if (__SEEVON_INTELLIGENCE__) {
+  if (isIntelligenceEnabled()) {
     const tasks = [...new Set(events.filter((e) => e.system === "task").map((e) => e.title))].filter(Boolean);
     if (tasks.length) groups.push({ title: "智能协同交付", items: tasks });
   }
@@ -135,7 +136,7 @@ export function timeline(events: WorkEvent[]): { at: number; first: WorkEvent; t
 }
 
 export function eventTarget(e: WorkEvent): NavTarget | null {
-  if (__SEEVON_INTELLIGENCE__ && e.system === "task") return { page: "tasks", taskId: e.key ?? undefined };
+  if (isIntelligenceEnabled() && e.system === "task") return { page: "tasks", taskId: e.key ?? undefined };
   if (e.system === "jira" && e.key) return { page: "jira", issueKey: e.key };
   if (e.system === "todo" && e.key) return { page: "jira", issueKey: e.key };
   if (e.system === "wiki" && e.key) return { page: "wiki", wikiPage: e.key };

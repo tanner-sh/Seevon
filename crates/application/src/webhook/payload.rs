@@ -17,7 +17,7 @@ pub struct WebhookEventCatalogItem {
     pub description: String,
 }
 
-pub fn event_catalog() -> Vec<WebhookEventCatalogItem> {
+pub fn event_catalog(intelligence_enabled: bool) -> Vec<WebhookEventCatalogItem> {
     #[allow(unused_mut)]
     let mut items = vec![
         WebhookEventCatalogItem {
@@ -124,8 +124,7 @@ pub fn event_catalog() -> Vec<WebhookEventCatalogItem> {
         },
     ];
 
-    #[cfg(feature = "intelligence")]
-    {
+    if intelligence_enabled {
         items.extend([
             WebhookEventCatalogItem {
                 event_type: "task.awaiting_approval".into(),
@@ -318,11 +317,6 @@ pub fn event_pattern_matches(pattern: &str, event_type: &str) -> bool {
 /// 判断单条归一化事件是否命中指定 Webhook 端点规则。
 pub fn matches_endpoint(event: &NormalizedWebhookEvent, endpoint: &WebhookEndpointRecord) -> bool {
     if !endpoint.enabled {
-        return false;
-    }
-    // 正式版运行时不触发任何 task.* 事件
-    #[cfg(not(feature = "intelligence"))]
-    if event.event_type.starts_with("task.") {
         return false;
     }
 

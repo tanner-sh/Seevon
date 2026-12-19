@@ -4,6 +4,7 @@ import {
   ACTIVITY_CHANGED_EVENT,
   api,
   ATTENTION_EVENT,
+  SETTINGS_CHANGED_EVENT,
   TASKS_EVENT,
   WORKSPACE_SYNCED_EVENT,
   type AttentionItem,
@@ -11,6 +12,7 @@ import {
   type Todo,
 } from "../api";
 import type { NavTarget } from "../state/nav";
+import { isIntelligenceEnabled } from "../state/settings";
 import { gitlabRefTarget, todoInput } from "../pages/workspace/todoMenu";
 import { publishFeed } from "./activity";
 import { WORKSPACE_CHANGED_EVENT, workspaceChanged } from "./workspace";
@@ -29,7 +31,8 @@ function ensureEvents() {
   subscribed = true;
   const trigger = () => void refreshAttention().catch(() => {});
   api.subscribe(ATTENTION_EVENT, trigger);
-  if (__SEEVON_INTELLIGENCE__) api.subscribe(TASKS_EVENT, trigger);
+  api.subscribe(TASKS_EVENT, trigger);
+  api.subscribe(SETTINGS_CHANGED_EVENT, trigger);
   api.subscribe(WORKSPACE_SYNCED_EVENT, trigger);
   api.subscribe(ACTIVITY_CHANGED_EVENT, trigger);
   window.addEventListener(WORKSPACE_CHANGED_EVENT, trigger);
@@ -66,7 +69,7 @@ export function useAttention(): AttentionView | null {
 
 /** 点击关注项时直接跳转到真实源对象。 */
 export function attentionTarget(item: AttentionItem): NavTarget | null {
-  if (__SEEVON_INTELLIGENCE__ && item.source === "task" && item.key) return { page: "tasks", taskId: item.key };
+  if (isIntelligenceEnabled() && item.source === "task" && item.key) return { page: "tasks", taskId: item.key };
   if (item.source === "todo" && item.key) return { page: "todos", todoId: item.key };
   if (item.source === "mr" && item.mrIid && (item.projectId || item.projectPath)) {
     return {

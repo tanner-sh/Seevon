@@ -518,7 +518,7 @@ test("源码合规护栏：0 处 window.alert()、0 处用户可见内部 PRD �
   assert.deepEqual(prdHits, [], `用户可见代码中不得残留内部 PRD 编号：${prdHits.join("; ")}`);
 });
 
-test("WorkspaceSettingsCard.tsx 中 TASKS_EVENT 与 taskCount 均受 __SEEVON_INTELLIGENCE__ 门控保护", () => {
+test("WorkspaceSettingsCard.tsx 中 TASKS_EVENT 与 taskCount 均受 intelligenceEnabled 运行期开关门控保护", () => {
   const src = stripTsComments(
     fs.readFileSync(path.join(SRC_DIR, "pages", "workspace", "WorkspaceSettingsCard.tsx"), "utf8"),
   );
@@ -534,8 +534,8 @@ test("WorkspaceSettingsCard.tsx 中 TASKS_EVENT 与 taskCount 均受 __SEEVON_IN
     for (const lineIdx of usages) {
       const windowText = lines.slice(Math.max(0, lineIdx - 3), lineIdx + 1).join("\n");
       assert.ok(
-        windowText.includes("__SEEVON_INTELLIGENCE__"),
-        `WorkspaceSettingsCard.tsx 第 ${lineIdx + 1} 行使用 ${symbol} 未位于 __SEEVON_INTELLIGENCE__ 条件分支内`,
+        windowText.includes("intelligenceEnabled"),
+        `WorkspaceSettingsCard.tsx 第 ${lineIdx + 1} 行使用 ${symbol} 未位于 intelligenceEnabled 条件分支内`,
       );
     }
   };

@@ -114,6 +114,7 @@ async fn fast_thread_e2e_streaming_ipc_diff_annotation_revert_val01_and_idempote
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     // 1. 启动守护进程流式 IPC 服务端并建立实时 NDJSON 游标订阅客户端
@@ -792,6 +793,7 @@ async fn dag_case(case: &str) {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     let repo = tmp.path().join("fullstack-repo");
@@ -1050,6 +1052,7 @@ while True:
                 false,
             )
             .unwrap();
+    { let mut _c = other.config(); _c.intelligence.enabled = true; other.update_config(_c).unwrap(); }
             other.mark_as_daemon_host();
             other
                 .intelligence()
@@ -1444,6 +1447,7 @@ async fn dag_auto_hibernate_preserves_worktree_and_wakes_with_resume_event() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     let repo = tmp.path().join("hib-repo");
@@ -1597,6 +1601,7 @@ async fn dag_compare_candidates_evaluates_both_and_promotes_selected_only() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     let repo = tmp.path().join("cmp-repo");
@@ -1752,6 +1757,7 @@ async fn dag_visual_editor_edit_plan_validates_and_runs_without_llm_planner() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     let repo = tmp.path().join("edit-repo");
@@ -1948,6 +1954,7 @@ async fn subdirectory_agent_and_validator_start_in_selected_directory() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
     let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
     let agent = make_executable_python(
@@ -2025,6 +2032,7 @@ async fn explicit_scratch_never_inherits_default_and_plain_folders_are_not_writa
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
     let mut cfg = ctx.config();
     cfg.intelligence.default_workspace_path = tmp.path().display().to_string();
@@ -2068,6 +2076,7 @@ async fn in_place_local_followup_succeeds_after_head_advances() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
     let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
     let initial_head = String::from_utf8(
@@ -2187,6 +2196,7 @@ async fn workspace_guides_only_expose_known_names_in_the_selected_directory() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
     let project = tmp.path().join("project");
     std::fs::create_dir_all(project.join("docs/agents")).unwrap();
@@ -2236,6 +2246,7 @@ async fn multi_repo_task_group_tracks_repos_and_retries_only_failed() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     let repo_a = tmp.path().join("repo-api");
@@ -2478,6 +2489,7 @@ async fn real_local_agent_e2e_smoke() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
 
     let desktop = CallerInfo::desktop();
@@ -2736,6 +2748,7 @@ async fn research_archives_answer_and_resolves_pinned_sources_after_cleanup() {
         false,
     )
     .unwrap();
+    { let mut _c = ctx.config(); _c.intelligence.enabled = true; ctx.update_config(_c).unwrap(); }
     ctx.mark_as_daemon_host();
     let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
     let mock = make_executable_python(

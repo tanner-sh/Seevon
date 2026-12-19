@@ -5,6 +5,7 @@ import { ErrorBox, Skeleton } from "../../components/common";
 import { toast } from "../../components/Toast";
 import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
+import { useSettings } from "../../state/settings";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { Backlinks } from "./Backlinks";
@@ -32,6 +33,7 @@ const edits = createPatchQueue<DocPatch, Doc>(async (id, patch) => {
 
 export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
   const { navigate } = useNav();
+  const { intelligenceEnabled } = useSettings();
   const [doc, setDoc] = useState<Doc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -134,7 +136,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
         />
         <div className="doc-actions">
           {actions?.(doc)}
-          {__SEEVON_INTELLIGENCE__ && exists && (
+          {intelligenceEnabled && exists && (
             <button type="button" className="btn subtle small-btn" title="交给 Seevon 执行" onClick={() => setDelegating(true)}>
               <Sparkles size={13} /> 交给 Seevon
             </button>
@@ -185,7 +187,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
         onChange={(content) => save({ content })}
         onOpenDoc={(id) => openDoc(id)}
         onOpenIssue={(key) => navigate({ page: "jira", issueKey: key })}
-        onDelegateSelection={__SEEVON_INTELLIGENCE__ ? (text) => setDelegatingSelection(text) : undefined}
+        onDelegateSelection={intelligenceEnabled ? (text) => setDelegatingSelection(text) : undefined}
         onAttachFiles={async (files) => {
           try {
             setActionError(null);
@@ -230,7 +232,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
 
       {exists && <Backlinks system="doc" itemKey={doc.id} title="关联工作对象" hideEmpty />}
 
-      {__SEEVON_INTELLIGENCE__ && delegating && (
+      {intelligenceEnabled && delegating && (
         <DelegateTaskGate
           seed={{
             title: doc.title || "未命名文档",
@@ -241,7 +243,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
           onClose={() => setDelegating(false)}
         />
       )}
-      {__SEEVON_INTELLIGENCE__ && delegatingSelection !== null && (
+      {intelligenceEnabled && delegatingSelection !== null && (
         <DelegateTaskGate
           seed={{
             title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || doc.title || "未命名文档",

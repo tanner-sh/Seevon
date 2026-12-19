@@ -133,33 +133,24 @@ fn to_endpoint_view(ctx: &AppContext, rec: WebhookEndpointRecord) -> WebhookEndp
     let mut secret_header_names: Vec<String> = secrets.secret_headers.keys().cloned().collect();
     secret_header_names.sort();
 
-    let local_action = {
-        #[cfg(feature = "intelligence")]
-        {
-            rec.local_action
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            WebhookLocalAction {
-                auto_create_task: false,
-                auto_task_workspace_path: None,
-                ..rec.local_action
-            }
+    let intelligence_enabled = ctx.is_intelligence_enabled();
+    let local_action = if intelligence_enabled {
+        rec.local_action
+    } else {
+        WebhookLocalAction {
+            auto_create_task: false,
+            auto_task_workspace_path: None,
+            ..rec.local_action
         }
     };
 
-    let events = {
-        #[cfg(feature = "intelligence")]
-        {
-            rec.events
-        }
-        #[cfg(not(feature = "intelligence"))]
-        {
-            rec.events
-                .into_iter()
-                .filter(|e| !e.starts_with("task."))
-                .collect()
-        }
+    let events = if intelligence_enabled {
+        rec.events
+    } else {
+        rec.events
+            .into_iter()
+            .filter(|e| !e.starts_with("task."))
+            .collect()
     };
 
     WebhookEndpointView {
@@ -201,7 +192,7 @@ pub fn get_webhook_settings(ctx: &AppContext) -> WebhookSettingsView {
     let (settings, _) = live_webhook_runtime_config(ctx);
     WebhookSettingsView {
         settings,
-        catalog: event_catalog(),
+        catalog: event_catalog(ctx.is_intelligence_enabled()),
     }
 }
 
@@ -228,11 +219,10 @@ pub async fn save_endpoint(
     ctx: &AppContext,
     input: SaveWebhookEndpointInput,
 ) -> Result<WebhookEndpointView> {
-    #[cfg(feature = "intelligence")]
-    let (events, local_action) = (input.events, input.local_action);
-    #[cfg(not(feature = "intelligence"))]
-    let (events, local_action) = {
-        // 遵守 PRD §17.3 双版本无损切换：正式版隐藏并不执行 task.* 与 auto_create_task，但编辑既有端点时无损保留原先在测试版保存的字段
+    let (events, local_action) = if ctx.is_intelligence_enabled() {
+        (input.events, input.local_action)
+    } else {
+        // 智能工作关闭时隐藏并不执行 task.* 与 auto_create_task，但编辑既有端点时无损保留原先保存的字段
         let existing_ep = if let Some(ref existing_id) = input.id {
             let lookup = existing_id.trim().to_string();
             if lookup.is_empty() {
@@ -544,10 +534,13 @@ async fn route_with_cursor(
 ) -> Result<(usize, usize, usize)> {
     let seq = cursor.map(|(seq, _)| seq);
     let endpoints = ctx.run_ws(|ws| ws.list_webhook_endpoints()).await?;
+    let intelligence_enabled = ctx.is_intelligence_enabled();
     let matched: Vec<WebhookEndpointRecord> = endpoints
         .into_iter()
         .filter(|ep| {
-            cursor.is_none_or(|(_, at)| ep.created_at <= at) && matches_endpoint(event, ep)
+            cursor.is_none_or(|(_, at)| ep.created_at <= at)
+                && (intelligence_enabled || !event.event_type.starts_with("task."))
+                && matches_endpoint(event, ep)
         })
         .collect();
     if matched.is_empty() && seq.is_none() {
@@ -558,15 +551,13 @@ async fn route_with_cursor(
     let now_sec = now_ms / 1000;
     let mut batch = Vec::new();
     let mut want_todo = false;
-    #[cfg(feature = "intelligence")]
     let mut want_task_cfg: Option<WebhookLocalAction> = None;
 
     for ep in &matched {
         if ep.local_action.auto_create_todo {
             want_todo = true;
         }
-        #[cfg(feature = "intelligence")]
-        if ep.local_action.auto_create_task && want_task_cfg.is_none() {
+        if intelligence_enabled && ep.local_action.auto_create_task && want_task_cfg.is_none() {
             want_task_cfg = Some(ep.local_action.clone());
         }
 
@@ -655,7 +646,6 @@ async fn route_with_cursor(
     }
 
     let mut tasks_created = 0usize;
-    #[cfg(feature = "intelligence")]
     if let Some(action_cfg) = want_task_cfg
         && maybe_auto_create_task(ctx, event, &action_cfg)
             .await
@@ -663,8 +653,6 @@ async fn route_with_cursor(
     {
         tasks_created += 1;
     }
-    #[cfg(not(feature = "intelligence"))]
-    let _ = &mut tasks_created;
 
     if enqueued > 0 {
         ctx.webhook_wake.notify_one();
@@ -674,7 +662,6 @@ async fn route_with_cursor(
     Ok((enqueued, todos_created, tasks_created))
 }
 
-#[cfg(feature = "intelligence")]
 async fn maybe_auto_create_task(
     ctx: &Arc<AppContext>,
     event: &NormalizedWebhookEvent,
@@ -1100,21 +1087,16 @@ fn detect_im_bot_payload_error(format: WebhookPayloadFormat, body_text: &str) ->
 }
 
 async fn should_yield_to_external_daemon(ctx: &AppContext) -> bool {
-    #[cfg(feature = "intelligence")]
-    {
-        if ctx.is_daemon_host() {
-            return false;
-        }
-        if ctx.is_external_daemon_online() {
-            return true;
-        }
-        crate::ipc::probe_daemon_ipc(&ctx.paths).await.is_some()
+    if !ctx.is_intelligence_enabled() {
+        return false;
     }
-    #[cfg(not(feature = "intelligence"))]
-    {
-        let _ = ctx;
-        false
+    if ctx.is_daemon_host() {
+        return false;
     }
+    if ctx.is_external_daemon_online() {
+        return true;
+    }
+    crate::ipc::probe_daemon_ipc(&ctx.paths).await.is_some()
 }
 
 /// 启动后台出站 Webhook 定时探测、Outbox 退避重试与（测试版）`TaskEventBus` 实时转发循环。
@@ -1196,8 +1178,7 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
         });
     }
 
-    // 3. 测试版（intelligence）：先同步完成内存广播通道订阅，再派生异步消费循环，消除启动瞬间竞态丢帧
-    #[cfg(feature = "intelligence")]
+    // 3. 智能工作（Beta）：先同步完成内存广播通道订阅，再派生异步消费循环，消除启动瞬间竞态丢帧
     {
         let mut bus_rx = ctx.subscribe_task_events();
         let task_ctx = ctx;
@@ -1209,7 +1190,8 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
                 if *rx.borrow() {
                     break;
                 }
-                if !should_yield_to_external_daemon(&task_ctx).await
+                if task_ctx.is_intelligence_enabled()
+                    && !should_yield_to_external_daemon(&task_ctx).await
                     && matches!(replay_task_events(&task_ctx, &rx).await, Ok(true))
                 {
                     continue;
@@ -1231,7 +1213,6 @@ pub fn spawn_webhook_background_loops(ctx: Arc<AppContext>) -> tokio::sync::watc
 }
 
 /// 逐批补齐持久化事件。仅在端点入队成功后推进游标，出错时下一轮从已确认位置继续。
-#[cfg(feature = "intelligence")]
 async fn replay_task_events(
     ctx: &Arc<AppContext>,
     stop: &tokio::sync::watch::Receiver<bool>,

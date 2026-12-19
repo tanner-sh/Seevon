@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  ArrowDownCircle,
   BookOpen,
   BookText,
   Bot,
@@ -29,6 +30,7 @@ import { ACTIVITY_INTERVAL_MS, pollActivity } from "./lib/activity";
 import { checkReminders, useReminderIssueChanges, useReminders } from "./lib/reminders";
 import { refreshAttention, useAttention } from "./lib/attention";
 import { useWorkspaceRefresh, workspaceChanged } from "./lib/workspace";
+import { hasPendingUpdateBadge, normalizeVersionText, updateProgressPercent, useAppUpdate } from "./lib/updater";
 import { HomePage } from "./pages/HomePage";
 import { QuickTodo } from "./pages/workspace/QuickTodo";
 import { DelegateTaskGate } from "./components/DelegateTaskGate";
@@ -37,7 +39,7 @@ import { Toasts } from "./components/Toast";
 import { WebLoginNotice } from "./components/WebLoginNotice";
 import { FileDropLayer } from "./components/FileDropLayer";
 import { ToolbarSlotContext } from "./components/ToolbarSlot";
-import { NavProvider, PAGE_IDS, PageActiveContext, useNav, type NavTarget, type PageId } from "./state/nav";
+import { INTELLIGENCE_PAGE_IDS, NavProvider, PAGE_IDS, PageActiveContext, useNav, type NavTarget, type PageId } from "./state/nav";
 import { openLink } from "./lib/links";
 import { SettingsProvider, useSettings } from "./state/settings";
 
@@ -47,10 +49,10 @@ const StatsPage = page(() => import("./pages/jira/StatsPage"), "StatsPage");
 const KnowledgePage = page(() => import("./pages/workspace/KnowledgePage"), "KnowledgePage");
 const NotesPage = page(() => import("./pages/workspace/NotesPage"), "NotesPage");
 const TodoPage = page(() => import("./pages/workspace/TodoPage"), "TodoPage");
-const TasksPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/TasksPage"), "TasksPage") : null;
-const WorkflowsPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/WorkflowsPage"), "WorkflowsPage") : null;
-const AgentsPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/AgentsPage"), "AgentsPage") : null;
-const ArtifactsPage = __SEEVON_INTELLIGENCE__ ? page(() => import("./pages/intelligence/ArtifactsPage"), "ArtifactsPage") : null;
+const TasksPage = page(() => import("./pages/intelligence/TasksPage"), "TasksPage");
+const WorkflowsPage = page(() => import("./pages/intelligence/WorkflowsPage"), "WorkflowsPage");
+const AgentsPage = page(() => import("./pages/intelligence/AgentsPage"), "AgentsPage");
+const ArtifactsPage = page(() => import("./pages/intelligence/ArtifactsPage"), "ArtifactsPage");
 const SettingsPage = page(() => import("./pages/SettingsPage"), "SettingsPage");
 const GitlabPage = page(() => import("./pages/gitlab/GitlabPage"), "GitlabPage");
 const JiraHubPage = page(() => import("./pages/jira/JiraHubPage"), "JiraHubPage");
@@ -62,7 +64,7 @@ const KEEP_ALIVE: Partial<Record<PageId, ComponentType>> = {
   todos: TodoPage,
   notes: NotesPage,
   kb: KnowledgePage,
-  ...(__SEEVON_INTELLIGENCE__ && TasksPage ? { tasks: TasksPage } : {}),
+  tasks: TasksPage,
   jira: JiraHubPage,
   wiki: WikiHubPage,
   gitlab: GitlabPage,
@@ -76,14 +78,12 @@ const WORKSPACE_NAV: NavEntry[] = [
   { id: "kb", label: "知识库", icon: BookOpen },
 ];
 
-const INTELLIGENCE_NAV: NavEntry[] = __SEEVON_INTELLIGENCE__
-  ? [
-      { id: "tasks", label: "自主任务", icon: Sparkles },
-      { id: "workflows", label: "工作流", icon: GitBranch },
-      { id: "agents", label: "Agents", icon: Bot },
-      { id: "artifacts", label: "交付物", icon: PackageCheck },
-    ]
-  : [];
+const INTELLIGENCE_NAV: NavEntry[] = [
+  { id: "tasks", label: "自主任务", icon: Sparkles },
+  { id: "workflows", label: "工作流", icon: GitBranch },
+  { id: "agents", label: "Agents", icon: Bot },
+  { id: "artifacts", label: "交付物", icon: PackageCheck },
+];
 
 const ENTERPRISE_NAV: (NavEntry & { service: "jira" | "confluence" | "gitlab" })[] = [
   { id: "jira", label: "Jira", icon: CircleDot, service: "jira" },
@@ -92,18 +92,20 @@ const ENTERPRISE_NAV: (NavEntry & { service: "jira" | "confluence" | "gitlab" })
 ];
 
 /** ⌘1…⌘9、⌘0 依次对应的页面；侧栏提示里的快捷键也由它生成。 */
-const SHORTCUT_ORDER: PageId[] = [
-  "home",
-  "todos",
-  "notes",
-  "kb",
-  ...(__SEEVON_INTELLIGENCE__ ? (["tasks", "workflows", "agents", "artifacts"] as PageId[]) : []),
-  "jira",
-  "wiki",
-  ...(!__SEEVON_INTELLIGENCE__ ? (["gitlab"] as PageId[]) : []),
-];
-const shortcutKey = (id: PageId): string | undefined => {
-  const index = SHORTCUT_ORDER.indexOf(id);
+function shortcutOrder(intelligenceEnabled: boolean): PageId[] {
+  return [
+    "home",
+    "todos",
+    "notes",
+    "kb",
+    ...(intelligenceEnabled ? (["tasks", "workflows", "agents", "artifacts"] as PageId[]) : []),
+    "jira",
+    "wiki",
+    ...(!intelligenceEnabled ? (["gitlab"] as PageId[]) : []),
+  ];
+}
+const shortcutKey = (id: PageId, intelligenceEnabled: boolean): string | undefined => {
+  const index = shortcutOrder(intelligenceEnabled).indexOf(id);
   return index < 0 ? undefined : index === 9 ? "0" : String(index + 1);
 };
 const SIDEBAR_HIDDEN_KEY = "seevon.sidebarHidden";
@@ -134,7 +136,7 @@ export function App() {
 
 function Shell() {
   const { current, navigate } = useNav();
-  const { isReady, baseUrl } = useSettings();
+  const { isReady, baseUrl, intelligenceEnabled } = useSettings();
   const [sidebarHidden, setSidebarHidden] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "true";
@@ -148,8 +150,27 @@ function Shell() {
   const [quickTask, setQuickTask] = useState(false);
   const [issueCount, setIssueCount] = useState<number | null>(null);
   const [activeTaskCount, setActiveTaskCount] = useState<number | null>(null);
+  const appUpdate = useAppUpdate();
+  const appUpdateRef = useRef(appUpdate);
+  appUpdateRef.current = appUpdate;
   const [kept, setKept] = useState<PageId[]>([]);
-  if (KEEP_ALIVE[current.page] && !kept.includes(current.page)) setKept([...kept, current.page]);
+  if (
+    KEEP_ALIVE[current.page] &&
+    (intelligenceEnabled || !INTELLIGENCE_PAGE_IDS.has(current.page)) &&
+    !kept.includes(current.page)
+  ) {
+    setKept([...kept, current.page]);
+  }
+
+  useEffect(() => {
+    if (intelligenceEnabled) return;
+    setActiveTaskCount(null);
+    setQuickTask(false);
+    setKept((prev) => prev.filter((id) => !INTELLIGENCE_PAGE_IDS.has(id)));
+    if (INTELLIGENCE_PAGE_IDS.has(current.page)) {
+      navigate({ page: "home" });
+    }
+  }, [intelligenceEnabled, current.page, navigate]);
 
   const jiraReady = isReady("jira");
   const wikiReady = isReady("confluence");
@@ -201,7 +222,7 @@ function Shell() {
         setQuickTodo(true);
         return;
       }
-      if (__SEEVON_INTELLIGENCE__ && e.shiftKey && e.key.toLowerCase() === "t") {
+      if (intelligenceEnabled && e.shiftKey && e.key.toLowerCase() === "t") {
         e.preventDefault();
         setQuickTask(true);
         return;
@@ -211,9 +232,10 @@ function Shell() {
         navigate({ page: "settings" });
         return;
       }
+      const order = shortcutOrder(intelligenceEnabled);
       const index = /^[0-9]$/.test(e.key) ? (e.key === "0" ? 9 : Number(e.key) - 1) : -1;
-      if (!e.shiftKey && !e.altKey && index >= 0 && index < SHORTCUT_ORDER.length) {
-        const targetPage = SHORTCUT_ORDER[index];
+      if (!e.shiftKey && !e.altKey && index >= 0 && index < order.length) {
+        const targetPage = order[index];
         if ((targetPage === "jira" && !jiraReady) || (targetPage === "wiki" && !wikiReady) || (targetPage === "gitlab" && !gitlabReady)) {
           return;
         }
@@ -223,24 +245,24 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate, jiraReady, wikiReady, gitlabReady, paletteOpen]);
+  }, [navigate, jiraReady, wikiReady, gitlabReady, paletteOpen, intelligenceEnabled]);
 
   useEffect(() => {
     void refreshAttention().catch(() => {});
   }, []);
 
   const loadActiveTasks = useCallback(() => {
-    if (!__SEEVON_INTELLIGENCE__) return;
+    if (!intelligenceEnabled) return;
     api.taskList().then(
       (list) => setActiveTaskCount(list.filter((t) => !["DELIVERED", "FAILED", "CANCELLED"].includes(t.status)).length),
       () => {},
     );
-  }, []);
+  }, [intelligenceEnabled]);
   useEffect(() => {
-    if (!__SEEVON_INTELLIGENCE__) return;
+    if (!intelligenceEnabled) return;
     loadActiveTasks();
     return api.subscribe(TASKS_EVENT, loadActiveTasks);
-  }, [loadActiveTasks]);
+  }, [loadActiveTasks, intelligenceEnabled]);
 
   useEffect(() => {
     return api.subscribe<NavTarget>(NAVIGATE_MAIN_EVENT, (target) => {
@@ -251,18 +273,25 @@ function Shell() {
   useEffect(() => {
     return api.subscribe<string>(TRAY_EVENT, (payload) => {
       if (payload === "quick-todo") setQuickTodo(true);
-      else if (__SEEVON_INTELLIGENCE__ && (payload === "new-task" || payload === "quick-task")) setQuickTask(true);
+      else if (intelligenceEnabled && (payload === "new-task" || payload === "quick-task")) setQuickTask(true);
       else if (payload === "gitlab") navigate({ page: "gitlab" });
       else if (payload === "search") setPaletteOpen(true);
+      else if (payload === "check-updates") {
+        navigate({ page: "settings", anchor: "update" });
+        const curPhase = appUpdateRef.current?.phase;
+        if (!curPhase || curPhase === "idle" || curPhase === "upToDate" || curPhase === "error") {
+          void api.appUpdateCheck().catch(() => {});
+        }
+      }
       else if (payload.startsWith("page:")) {
         const targetPage = payload.slice(5) as PageId;
-        if (!__SEEVON_INTELLIGENCE__ && targetPage === "tasks") return;
+        if (!intelligenceEnabled && INTELLIGENCE_PAGE_IDS.has(targetPage)) return;
         if (PAGE_IDS.includes(targetPage)) navigate({ page: targetPage });
       } else if (payload.startsWith("url:")) {
         void openLink(payload.slice(4), baseUrl, navigate);
       }
     });
-  }, [navigate, baseUrl]);
+  }, [navigate, baseUrl, intelligenceEnabled]);
 
   const attention = useAttention();
   const [unscheduled, setUnscheduled] = useState<number | null>(null);
@@ -332,7 +361,7 @@ function Shell() {
           type="button"
           className="search-trigger"
           onClick={() => setPaletteOpen(true)}
-          title={__SEEVON_INTELLIGENCE__ ? "搜索工作空间、任务与企业系统（⌘K）" : "搜索工作空间与企业系统（⌘K）"}
+          title={intelligenceEnabled ? "搜索工作空间、任务与企业系统（⌘K）" : "搜索工作空间与企业系统（⌘K）"}
         >
           <Search size={14} />
           <span>搜索</span>
@@ -345,7 +374,7 @@ function Shell() {
               id="home"
               label="今天"
               icon={LayoutDashboard}
-              shortcut={shortcutKey("home")}
+              shortcut={shortcutKey("home", intelligenceEnabled)}
               active={current.page === "home"}
               count={counts.home || null}
               onClick={() => navigate({ page: "home" })}
@@ -358,7 +387,7 @@ function Shell() {
               <NavButton
                 key={item.id}
                 {...item}
-                shortcut={shortcutKey(item.id)}
+                shortcut={shortcutKey(item.id, intelligenceEnabled)}
                 active={current.page === item.id}
                 count={counts[item.id] || null}
                 onClick={() => navigate({ page: item.id })}
@@ -366,14 +395,14 @@ function Shell() {
             ))}
           </div>
 
-          {__SEEVON_INTELLIGENCE__ && (
+          {intelligenceEnabled && (
             <div className="nav-group">
               <div className="nav-group-label">智能工作</div>
               {INTELLIGENCE_NAV.map((item) => (
                 <NavButton
                   key={item.id}
                   {...item}
-                  shortcut={shortcutKey(item.id)}
+                  shortcut={shortcutKey(item.id, intelligenceEnabled)}
                   active={current.page === item.id}
                   count={counts[item.id] || null}
                   onClick={() => navigate({ page: item.id })}
@@ -391,7 +420,7 @@ function Shell() {
                   id={item.id}
                   label={item.label}
                   icon={item.icon}
-                  shortcut={shortcutKey(item.id)}
+                  shortcut={shortcutKey(item.id, intelligenceEnabled)}
                   active={current.page === item.id}
                   count={counts[item.id] || null}
                   alert={item.id === "jira" && overdue > 0 ? `${overdue} 个问题已逾期或今天到期` : undefined}
@@ -408,6 +437,39 @@ function Shell() {
         </div>
 
         <div className="sidebar-footer">
+          {appUpdate &&
+            (hasPendingUpdateBadge(appUpdate) || appUpdate.phase === "downloading") &&
+            appUpdate.release && (
+              <button
+                type="button"
+                className={`nav-item nav-update${appUpdate.phase === "ready" ? " is-ready" : ""}`}
+                onClick={() => navigate({ page: "settings", anchor: "update" })}
+                title={
+                  appUpdate.phase === "ready"
+                    ? `新版本 v${normalizeVersionText(appUpdate.release.version)} 已就绪，点击重启并更新`
+                    : appUpdate.phase === "downloading"
+                      ? `正在下载 v${normalizeVersionText(appUpdate.release.version)}`
+                      : `发现新版本 v${normalizeVersionText(appUpdate.release.version)}，点击查看更新`
+                }
+              >
+                <ArrowDownCircle size={16} strokeWidth={1.9} />
+                <span className="ellipsis">
+                  {appUpdate.phase === "ready"
+                    ? "重启更新"
+                    : appUpdate.phase === "downloading"
+                      ? "下载更新中"
+                      : "发现新版本"}
+                </span>
+                <span className="nav-count">
+                  {appUpdate.phase === "downloading"
+                    ? (() => {
+                        const p = updateProgressPercent(appUpdate.progress);
+                        return p === null ? "…" : `${p}%`;
+                      })()
+                    : `v${normalizeVersionText(appUpdate.release.version)}`}
+                </span>
+              </button>
+            )}
           <NavButton id="settings" label="设置" icon={Settings2} shortcut="," active={current.page === "settings"} onClick={() => navigate({ page: "settings" })} />
         </div>
       </nav>
@@ -427,9 +489,9 @@ function Shell() {
             <ErrorBoundary resetKey={current.page}>
               <Suspense fallback={<div className="page"><Spinner /></div>}>
                 {current.page === "home" && <HomePage />}
-                {__SEEVON_INTELLIGENCE__ && WorkflowsPage && current.page === "workflows" && <WorkflowsPage />}
-                {__SEEVON_INTELLIGENCE__ && AgentsPage && current.page === "agents" && <AgentsPage />}
-                {__SEEVON_INTELLIGENCE__ && ArtifactsPage && current.page === "artifacts" && <ArtifactsPage />}
+                {intelligenceEnabled && current.page === "workflows" && <WorkflowsPage />}
+                {intelligenceEnabled && current.page === "agents" && <AgentsPage />}
+                {intelligenceEnabled && current.page === "artifacts" && <ArtifactsPage />}
                 {current.page === "activity" && <ActivityPage />}
                 {current.page === "weekly" && <WeeklyPage />}
                 {current.page === "stats" && <StatsPage />}
@@ -445,11 +507,11 @@ function Shell() {
         <CommandPalette
           onClose={() => setPaletteOpen(false)}
           onQuickTodo={() => setQuickTodo(true)}
-          onQuickTask={__SEEVON_INTELLIGENCE__ ? () => setQuickTask(true) : undefined}
+          onQuickTask={intelligenceEnabled ? () => setQuickTask(true) : undefined}
         />
       )}
       {quickTodo && <QuickTodo onClose={() => setQuickTodo(false)} />}
-      {__SEEVON_INTELLIGENCE__ && quickTask && <DelegateTaskGate onClose={() => setQuickTask(false)} />}
+      {intelligenceEnabled && quickTask && <DelegateTaskGate onClose={() => setQuickTask(false)} />}
       <FileDropLayer />
       <Toasts />
     </div>

@@ -39,7 +39,9 @@ import { TransitionDialog } from "./TransitionDialog";
 const COLLAPSED_FIELD_COUNT = 10;
 
 export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; preview?: IssueSummary; onChanged?: (issue: IssueDetail) => void }) {
-  const baseUrl = useSettings().baseUrl("jira");
+  const settingsCtx = useSettings();
+  const baseUrl = settingsCtx.baseUrl("jira");
+  const { intelligenceEnabled } = settingsCtx;
   const [issue, setIssue] = useState<IssueDetail | null>(null);
   const windowTarget = { kind: "jira", key: issueKey } as const;
   const standalone = useOwnDetailWindow(windowTarget);
@@ -288,7 +290,7 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
             <Pencil size={14} />
             编辑
           </button>
-          {__SEEVON_INTELLIGENCE__ && (
+          {intelligenceEnabled && (
             <button className="btn" onClick={() => setDelegating(true)}>
               <Sparkles size={14} />
               交给 Seevon 执行
@@ -576,7 +578,7 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
           }}
         />
       )}
-      {__SEEVON_INTELLIGENCE__ && delegating && (
+      {intelligenceEnabled && delegating && (
         <DelegateTaskGate
           seed={buildIssueDelegateSeed(issue, baseUrl)}
           onClose={() => setDelegating(false)}

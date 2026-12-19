@@ -25,15 +25,15 @@ import { JiraToolsSettingsCard } from "./jira/JiraToolsSettingsCard";
 import { WikiToolsSettingsCard } from "./wiki/WikiToolsSettingsCard";
 import { CliMcpSettingsCard } from "./settings/CliMcpSettingsCard";
 import { WebhooksSettingsCard } from "./settings/WebhooksSettingsCard";
+import { BetaFeaturesCard } from "./settings/BetaFeaturesCard";
+import { UpdateSettingsCard } from "./settings/UpdateSettingsCard";
 import { Badge, ErrorBox, SettingsCardSkeleton, SettingsRow, SettingsSectionHeader, StatusBadge } from "../components/common";
 
-const LazyIntelligenceSettingsCard = __SEEVON_INTELLIGENCE__
-  ? lazy(() =>
-      import("./settings/IntelligenceSettingsCard").then((m) => ({
-        default: m.IntelligenceSettingsCard,
-      })),
-    )
-  : null;
+const LazyIntelligenceSettingsCard = lazy(() =>
+  import("./settings/IntelligenceSettingsCard").then((m) => ({
+    default: m.IntelligenceSettingsCard,
+  })),
+);
 
 export type SettingsTabId =
   | "general"
@@ -87,41 +87,47 @@ interface SearchIndexEntry {
   keywords: string;
 }
 
-const SETTINGS_TABS: SettingsTabDef[] = [
-  { id: "general", group: "应用", label: "通用", icon: SlidersHorizontal },
-  ...(__SEEVON_INTELLIGENCE__
-    ? ([{ id: "intelligence", group: "应用", label: "自主执行", icon: Cpu }] as SettingsTabDef[])
-    : []),
-  { id: "automation", group: "应用", label: "开发者与自动化", icon: Terminal },
-  { id: "network", group: "企业连接", label: "网络", icon: Globe },
-  { id: "jira", group: "企业连接", label: "Jira", icon: CircleDot },
-  { id: "confluence", group: "企业连接", label: "Confluence", icon: BookOpen },
-  { id: "gitlab", group: "企业连接", label: "GitLab", icon: FolderGit2 },
-];
+function buildSettingsTabs(intelligenceEnabled: boolean): SettingsTabDef[] {
+  return [
+    { id: "general", group: "应用", label: "通用", icon: SlidersHorizontal },
+    ...(intelligenceEnabled
+      ? ([{ id: "intelligence", group: "应用", label: "自主执行", icon: Cpu }] as SettingsTabDef[])
+      : []),
+    { id: "automation", group: "应用", label: "开发者与自动化", icon: Terminal },
+    { id: "network", group: "企业连接", label: "网络", icon: Globe },
+    { id: "jira", group: "企业连接", label: "Jira", icon: CircleDot },
+    { id: "confluence", group: "企业连接", label: "Confluence", icon: BookOpen },
+    { id: "gitlab", group: "企业连接", label: "GitLab", icon: FolderGit2 },
+  ];
+}
 
-const SETTINGS_SEARCH_INDEX: SearchIndexEntry[] = [
-  { id: "appearance-theme", tab: "general", anchorId: "settings-appearance", title: "主题与外观", tabLabel: "通用", keywords: "外观 主题 浅色 深色 跟随系统 theme light dark system" },
-  { id: "appearance-density", tab: "general", anchorId: "settings-appearance", title: "显示密度", tabLabel: "通用", keywords: "外观 密度 紧凑 标准 行高 留白 density compact comfortable" },
-  { id: "workspace-sync", tab: "general", anchorId: "settings-workspace", title: "工作空间与同步文件夹", tabLabel: "通用", keywords: "工作空间 同步 icloud 坚果云 nas workspace sync" },
-  { id: "workspace-shortcut", tab: "general", anchorId: "settings-workspace", title: "快速记录快捷键", tabLabel: "通用", keywords: "快速记录 快捷键 capture shortcut" },
-  { id: "workspace-backup", tab: "general", anchorId: "settings-workspace", title: "本地数据备份与恢复", tabLabel: "通用", keywords: "备份 恢复 导出 sqlite 快照 backup restore" },
-  ...(__SEEVON_INTELLIGENCE__
-    ? [
-        { id: "intel-daemon", tab: "intelligence" as const, anchorId: "settings-intelligence", title: "守护进程与后台协同", tabLabel: "自主执行", keywords: "自主执行 守护进程 daemon unix tcp 后台 协同" },
-        { id: "intel-workspace", tab: "intelligence" as const, anchorId: "settings-intelligence", title: "默认工作区与隔离策略", tabLabel: "自主执行", keywords: "默认工作区 检出策略 worktree 权限门禁 沙箱 checkout permission" },
-        { id: "intel-validation", tab: "intelligence" as const, anchorId: "settings-intelligence", title: "独立验收命令白名单", tabLabel: "自主执行", keywords: "独立验收 命令 白名单 validation cargo test npm pytest" },
-      ]
-    : []),
-  { id: "auto-cli-mcp", tab: "automation", anchorId: "settings-cli-mcp", title: "命令行与 MCP", tabLabel: "开发者与自动化", keywords: "命令行 cli mcp 桌面协同 只读 写权限 工具集 toolset claude codex cursor 审计 audit" },
-  { id: "auto-webhooks", tab: "automation", anchorId: "settings-webhooks", title: "Webhook 与自动化", tabLabel: "开发者与自动化", keywords: "webhook 自动化 监控 轮询 飞书 钉钉 企微 slack 投递 签名" },
-  { id: "conn-network", tab: "network", anchorId: "settings-network", title: "网络与代理", tabLabel: "网络", keywords: "网络 代理 proxy http socks" },
-  { id: "conn-jira", tab: "jira", anchorId: "settings-jira", title: "Jira 连接与网页登录", tabLabel: "Jira", keywords: "jira 地址 访问令牌 token pat 网页登录 测试连接" },
-  { id: "conn-jira-tools", tab: "jira", anchorId: "settings-jira-tools", title: "Jira 本机问题库、提醒与模板", tabLabel: "Jira", keywords: "jira 本机问题库 索引 同步 jql 到期提醒 停滞 模板 template" },
-  { id: "conn-confluence", tab: "confluence", anchorId: "settings-confluence", title: "Confluence 连接与网页登录", tabLabel: "Confluence", keywords: "confluence wiki 地址 访问令牌 token 网页登录 测试连接" },
-  { id: "conn-weekly", tab: "confluence", anchorId: "settings-weekly", title: "周报页面与人名", tabLabel: "Confluence", keywords: "周报 weekly 页面 表格 名字" },
-  { id: "conn-wiki-tools", tab: "confluence", anchorId: "settings-wiki-tools", title: "Wiki 本机库、页面任务与动态", tabLabel: "Confluence", keywords: "wiki 本机库 空间 索引 页面任务 动态 不提示修改" },
-  { id: "conn-gitlab", tab: "gitlab", anchorId: "settings-gitlab", title: "GitLab 连接", tabLabel: "GitLab", keywords: "gitlab 地址 访问令牌 token pat 代码 合并请求 mr" },
-];
+function buildSettingsSearchIndex(intelligenceEnabled: boolean): SearchIndexEntry[] {
+  return [
+    { id: "appearance-theme", tab: "general", anchorId: "settings-appearance", title: "主题与外观", tabLabel: "通用", keywords: "外观 主题 浅色 深色 跟随系统 theme light dark system" },
+    { id: "appearance-density", tab: "general", anchorId: "settings-appearance", title: "显示密度", tabLabel: "通用", keywords: "外观 密度 紧凑 标准 行高 留白 density compact comfortable" },
+    { id: "workspace-sync", tab: "general", anchorId: "settings-workspace", title: "工作空间与同步文件夹", tabLabel: "通用", keywords: "工作空间 同步 icloud 坚果云 nas workspace sync" },
+    { id: "workspace-shortcut", tab: "general", anchorId: "settings-workspace", title: "快速记录快捷键", tabLabel: "通用", keywords: "快速记录 快捷键 capture shortcut" },
+    { id: "workspace-backup", tab: "general", anchorId: "settings-workspace", title: "本地数据备份与恢复", tabLabel: "通用", keywords: "备份 恢复 导出 sqlite 快照 backup restore" },
+    { id: "beta-intelligence", tab: "general", anchorId: "settings-beta", title: "实验性功能：智能工作（Beta）", tabLabel: "通用", keywords: "实验性 beta 智能工作 自主任务 开关 intelligence experimental" },
+    { id: "about-update", tab: "general", anchorId: "settings-update", title: "关于与更新", tabLabel: "通用", keywords: "关于 更新 升级 版本 检查更新 自动更新 镜像 update version release about" },
+    ...(intelligenceEnabled
+      ? [
+          { id: "intel-daemon", tab: "intelligence" as const, anchorId: "settings-intelligence", title: "守护进程与后台协同", tabLabel: "自主执行", keywords: "自主执行 守护进程 daemon unix tcp 后台 协同" },
+          { id: "intel-workspace", tab: "intelligence" as const, anchorId: "settings-intelligence", title: "默认工作区与隔离策略", tabLabel: "自主执行", keywords: "默认工作区 检出策略 worktree 权限门禁 沙箱 checkout permission" },
+          { id: "intel-validation", tab: "intelligence" as const, anchorId: "settings-intelligence", title: "独立验收命令白名单", tabLabel: "自主执行", keywords: "独立验收 命令 白名单 validation cargo test npm pytest" },
+        ]
+      : []),
+    { id: "auto-cli-mcp", tab: "automation", anchorId: "settings-cli-mcp", title: "命令行与 MCP", tabLabel: "开发者与自动化", keywords: "命令行 cli mcp 桌面协同 只读 写权限 工具集 toolset claude codex cursor 审计 audit" },
+    { id: "auto-webhooks", tab: "automation", anchorId: "settings-webhooks", title: "Webhook 与自动化", tabLabel: "开发者与自动化", keywords: "webhook 自动化 监控 轮询 飞书 钉钉 企微 slack 投递 签名" },
+    { id: "conn-network", tab: "network", anchorId: "settings-network", title: "网络与代理", tabLabel: "网络", keywords: "网络 代理 proxy http socks" },
+    { id: "conn-jira", tab: "jira", anchorId: "settings-jira", title: "Jira 连接与网页登录", tabLabel: "Jira", keywords: "jira 地址 访问令牌 token pat 网页登录 测试连接" },
+    { id: "conn-jira-tools", tab: "jira", anchorId: "settings-jira-tools", title: "Jira 本机问题库、提醒与模板", tabLabel: "Jira", keywords: "jira 本机问题库 索引 同步 jql 到期提醒 停滞 模板 template" },
+    { id: "conn-confluence", tab: "confluence", anchorId: "settings-confluence", title: "Confluence 连接与网页登录", tabLabel: "Confluence", keywords: "confluence wiki 地址 访问令牌 token 网页登录 测试连接" },
+    { id: "conn-weekly", tab: "confluence", anchorId: "settings-weekly", title: "周报页面与人名", tabLabel: "Confluence", keywords: "周报 weekly 页面 表格 名字" },
+    { id: "conn-wiki-tools", tab: "confluence", anchorId: "settings-wiki-tools", title: "Wiki 本机库、页面任务与动态", tabLabel: "Confluence", keywords: "wiki 本机库 空间 索引 页面任务 动态 不提示修改" },
+    { id: "conn-gitlab", tab: "gitlab", anchorId: "settings-gitlab", title: "GitLab 连接", tabLabel: "GitLab", keywords: "gitlab 地址 访问令牌 token pat 代码 合并请求 mr" },
+  ];
+}
 
 const SERVICE_META: Record<Service, { kind: string; placeholder: string; icon: ComponentType<LucideProps> }> = {
   jira: { kind: "Jira Server / Data Center", placeholder: "https://jira.example.com", icon: CircleDot },
@@ -131,18 +137,24 @@ const SERVICE_META: Record<Service, { kind: string; placeholder: string; icon: C
 
 const KEYCHAIN_HINT = "凭据（访问令牌与网页密码）仅保存在本机系统钥匙串，不会随工作空间同步。";
 
-function resolveSettingsAnchor(anchor?: string): { tab: SettingsTabId; elementId?: string } {
+function resolveSettingsAnchor(anchor: string | undefined, intelligenceEnabled: boolean): { tab: SettingsTabId; elementId?: string } {
   const key = (anchor ?? "").trim().toLowerCase();
   switch (key) {
     case "appearance":
       return { tab: "general", elementId: "settings-appearance" };
     case "workspace":
       return { tab: "general", elementId: "settings-workspace" };
+    case "beta":
+      return { tab: "general", elementId: "settings-beta" };
+    case "update":
+    case "updates":
+    case "about":
+      return { tab: "general", elementId: "settings-update" };
     case "general":
       return { tab: "general" };
     case "intelligence":
     case "daemon":
-      return __SEEVON_INTELLIGENCE__ ? { tab: "intelligence" } : { tab: "general" };
+      return intelligenceEnabled ? { tab: "intelligence" } : { tab: "general", elementId: "settings-beta" };
     case "automation":
       return { tab: "automation" };
     case "cli":
@@ -235,12 +247,20 @@ async function confirmDiscardChanges(message: string, okLabel: string): Promise<
 
 export function SettingsPage() {
   const { current } = useNav();
-  const { settings, setSettings, webAccess, refreshSessions } = useSettings();
-  const initialTarget = resolveSettingsAnchor(current.anchor);
+  const { settings, setSettings, webAccess, refreshSessions, intelligenceEnabled } = useSettings();
+  const settingsTabs = useMemo(() => buildSettingsTabs(intelligenceEnabled), [intelligenceEnabled]);
+  const searchIndex = useMemo(() => buildSettingsSearchIndex(intelligenceEnabled), [intelligenceEnabled]);
+  const initialTarget = resolveSettingsAnchor(current.anchor, intelligenceEnabled);
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTarget.tab);
   const [pendingScrollId, setPendingScrollId] = useState<string | null>(initialTarget.elementId ?? null);
   const [searchQuery, setSearchQuery] = useState("");
   const lastAnchorRef = useRef<string | undefined>(current.anchor);
+
+  useEffect(() => {
+    if (!intelligenceEnabled && activeTab === "intelligence") {
+      setActiveTab("general");
+    }
+  }, [intelligenceEnabled, activeTab]);
 
   const [baseline, setBaseline] = useState<Settings | null>(settings);
   const [draft, setDraft] = useState<SettingsDraftState>(() => createDraftState(settings));
@@ -254,7 +274,7 @@ export function SettingsPage() {
     if (current.anchor === lastAnchorRef.current) return;
     lastAnchorRef.current = current.anchor;
     if (!current.anchor) return;
-    const resolved = resolveSettingsAnchor(current.anchor);
+    const resolved = resolveSettingsAnchor(current.anchor, intelligenceEnabled);
     setActiveTab(resolved.tab);
     setPendingScrollId(resolved.elementId ?? null);
     setSearchQuery("");
@@ -493,11 +513,11 @@ export function SettingsPage() {
   const searchMatches = useMemo(() => {
     const tokens = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (tokens.length === 0) return [];
-    return SETTINGS_SEARCH_INDEX.filter((entry) => {
+    return searchIndex.filter((entry) => {
       const haystack = `${entry.title} ${entry.tabLabel} ${entry.keywords}`.toLowerCase();
       return tokens.every((tk) => haystack.includes(tk));
     });
-  }, [searchQuery]);
+  }, [searchQuery, searchIndex]);
 
   const serviceById = (service: Service): ServiceEntry | undefined =>
     settings?.services.find((item) => item.service === service);
@@ -731,13 +751,13 @@ export function SettingsPage() {
             </div>
           ) : (
             <nav className="settings-nav settings-nav-responsive" aria-label="设置分区">
-              {SETTINGS_TABS.map((tab, i) => {
+              {settingsTabs.map((tab, i) => {
                 const Icon = tab.icon;
                 const indicator = navIndicator(tab.id);
                 const tabDirty = isTabDirty(tab.id);
                 return (
                   <div key={tab.id}>
-                    {(i === 0 || tab.group !== SETTINGS_TABS[i - 1].group) && (
+                    {(i === 0 || tab.group !== settingsTabs[i - 1].group) && (
                       <div className="settings-nav-group">{tab.group}</div>
                     )}
                     <button
@@ -783,10 +803,16 @@ export function SettingsPage() {
               <div id="settings-workspace">
                 <WorkspaceSettingsCard />
               </div>
+              <div id="settings-beta">
+                <BetaFeaturesCard />
+              </div>
+              <div id="settings-update">
+                <UpdateSettingsCard />
+              </div>
             </>
           )}
 
-          {__SEEVON_INTELLIGENCE__ && activeTab === "intelligence" && LazyIntelligenceSettingsCard && (
+          {intelligenceEnabled && activeTab === "intelligence" && (
             <>
               <div className="settings-category-head">
                 <div className="settings-category-title-row">

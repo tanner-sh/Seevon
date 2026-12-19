@@ -9,18 +9,13 @@
   ],
   "scripts": {
     "dev": "npm -w @seevon/desktop run dev",
-    "dev:stable": "SEEVON_EDITION=stable npm -w @seevon/desktop run dev",
     "build": "npm -w @seevon/types run typecheck && npm -w @seevon/sdk run typecheck && npm -w @seevon/desktop run build",
-    "build:stable": "SEEVON_EDITION=stable npm run build",
     "typecheck": "npm -w @seevon/types run typecheck && npm -w @seevon/sdk run typecheck && npm -w @seevon/desktop run typecheck",
     "tauri": "npx -w @seevon/desktop tauri",
-    "tauri:build:beta": "SEEVON_EDITION=beta npx -w @seevon/desktop tauri build",
-    "tauri:build:stable": "SEEVON_EDITION=stable npx -w @seevon/desktop tauri build -- --no-default-features",
-    "install:mac:beta": "bash scripts/install-macos-local.sh beta",
-    "install:mac:stable": "bash scripts/install-macos-local.sh stable",
+    "tauri:build": "npx -w @seevon/desktop tauri build",
+    "install:mac": "bash scripts/install-macos-local.sh",
     "test:ui": "node --experimental-strip-types --test apps/desktop/tests/*.test.mjs",
-    "test:rust": "cargo test --workspace",
-    "test:rust:stable": "cargo test -p seevon-application -p seevon-mcp -p seevon-cli -p seevon-desktop --no-default-features"
+    "test:rust": "cargo test --workspace"
   },
   "devDependencies": {
     "typescript": "^7.0.2"

@@ -59,7 +59,7 @@ export function MenuHost({ children }: { children: ReactNode }) {
   const menu = useContextMenu();
   const issueMenu = useIssueMenu();
   const wiki = useWikiPageMenu();
-  const { baseUrl, isReady } = useSettings();
+  const { baseUrl, isReady, intelligenceEnabled } = useSettings();
   const { navigate } = useNav();
   const [delegatingText, setDelegatingText] = useState<string | null>(null);
 
@@ -73,14 +73,14 @@ export function MenuHost({ children }: { children: ReactNode }) {
   };
 
   // 监听器只挂一次，通过 ref 取最新的服务
-  const latest = useRef({ services, baseUrl, isReady, navigate });
-  latest.current = { services, baseUrl, isReady, navigate };
+  const latest = useRef({ services, baseUrl, isReady, intelligenceEnabled, navigate });
+  latest.current = { services, baseUrl, isReady, intelligenceEnabled, navigate };
 
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
       if (e.defaultPrevented || e.altKey) return;
       e.preventDefault();
-      const { services, baseUrl, isReady, navigate } = latest.current;
+      const { services, baseUrl, isReady, intelligenceEnabled, navigate } = latest.current;
       const target = e.target instanceof Element ? e.target : null;
       const specific = target
         ? targetItems(target, {
@@ -92,7 +92,7 @@ export function MenuHost({ children }: { children: ReactNode }) {
               jira: isReady("jira") ? (text) => navigate({ page: "jira", jql: `text ~ "${text.replace(/["\\]/g, " ")}" ORDER BY updated DESC` }) : null,
               wiki: isReady("confluence") ? (text) => navigate({ page: "wiki", wikiSearch: text }) : null,
             },
-            delegate: __SEEVON_INTELLIGENCE__
+            delegate: intelligenceEnabled
               ? (text, el) => {
                   const ev = new CustomEvent(DELEGATE_SELECTION_EVENT, { detail: text, bubbles: true, cancelable: true });
                   if (el.dispatchEvent(ev)) {
@@ -113,7 +113,7 @@ export function MenuHost({ children }: { children: ReactNode }) {
       {children}
       {menu.menu}
       {issueMenu.dialogs}
-      {__SEEVON_INTELLIGENCE__ && delegatingText !== null && (
+      {intelligenceEnabled && delegatingText !== null && (
         <DelegateTaskGate
           seed={{
             title: delegatingText.split("\n")[0].trim().slice(0, 120),

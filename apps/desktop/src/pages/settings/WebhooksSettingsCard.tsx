@@ -16,6 +16,7 @@ import {
 } from "../../api";
 import { Badge, ErrorBox, Modal, SettingsCardSkeleton, SettingsDisclosure, SettingsRow, SettingsSectionHeader, SwitchRow, type SemanticTone } from "../../components/common";
 import { Time } from "../../components/Time";
+import { useSettings } from "../../state/settings";
 
 const POLL_INTERVAL_OPTIONS: { seconds: number; label: string }[] = [
   { seconds: 60, label: "1 分钟" },
@@ -200,6 +201,7 @@ function parseHeadersInput(raw: string): Record<string, string> | null {
 }
 
 export function WebhooksSettingsCard() {
+  const { intelligenceEnabled } = useSettings();
   const [settings, setSettings] = useState<WebhookSettingsConfig | null>(null);
   const [catalog, setCatalog] = useState<WebhookEventCatalogItem[]>([]);
   const [endpoints, setEndpoints] = useState<WebhookEndpointView[]>([]);
@@ -377,7 +379,7 @@ export function WebhooksSettingsCard() {
           keywords: splitCsv(draft.keywordsText),
           ignoreSelfActions: draft.ignoreSelfActions,
         },
-        localAction: __SEEVON_INTELLIGENCE__
+        localAction: intelligenceEnabled
           ? {
               autoCreateTodo: draft.autoCreateTodo,
               autoCreateTask: draft.autoCreateTask,
@@ -512,7 +514,7 @@ export function WebhooksSettingsCard() {
                     <Badge size="sm" tone="info">{FORMAT_SHORT_LABELS[ep.payloadFormat]}</Badge>
                     {ep.hasSigningSecret && <Badge size="sm">已配密钥</Badge>}
                     {ep.localAction.autoCreateTodo && <Badge size="sm">自动转待办</Badge>}
-                    {__SEEVON_INTELLIGENCE__ && ep.localAction.autoCreateTask && (
+                    {intelligenceEnabled && ep.localAction.autoCreateTask && (
                       <Badge size="sm" tone="info">自动建任务 ({ep.localAction.autoTaskMode ?? "plan"})</Badge>
                     )}
                     {ep.consecutiveFailures > 0 && (
@@ -929,7 +931,7 @@ export function WebhooksSettingsCard() {
               <span className="muted small">按来源引用自动去重创建未完成待办，不重复建项</span>
             </div>
 
-            {__SEEVON_INTELLIGENCE__ && (
+            {intelligenceEnabled && (
               <>
                 <div className="settings-check-item">
                   <label className="checkbox">

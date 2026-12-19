@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本机 macOS 构建与安装脚本（默认安装测试版 Beta，传 stable 则安装正式版）
+# 本机 macOS 构建与安装脚本（统一单版本；「智能工作」默认关闭，可在设置 → 通用 → 实验性功能中开启）
 # - 自动确保并信任本机固定代码签名证书 "Seevon Local"，避免每次重装都触发 macOS 钥匙串重复授权
 # - 平滑退出运行中的 Seevon、安装到 /Applications/Seevon.app
 # - 注销并清理 target 下的临时 .app，避免 Spotlight / LaunchServices 出现两个 Seevon
@@ -13,7 +13,6 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-EDITION="${1:-${SEEVON_EDITION:-beta}}"
 CERT_NAME="${SEEVON_LOCAL_CERT:-Seevon Local}"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
 
@@ -69,20 +68,10 @@ EOF
 ensure_local_codesign_cert
 
 SIGN_IDENTITY="${APPLE_SIGNING_IDENTITY:-$CERT_NAME}"
-echo "[install-macos-local] 使用签名身份: $SIGN_IDENTITY (版本模式: $EDITION)"
+echo "[install-macos-local] 使用签名身份: $SIGN_IDENTITY"
 
-EXTRA_CARGO_ARGS=()
-if [[ "$EDITION" == "stable" ]]; then
-  EXTRA_CARGO_ARGS+=(--no-default-features)
-fi
-
-if [[ ${#EXTRA_CARGO_ARGS[@]} -gt 0 ]]; then
-  SEEVON_EDITION="$EDITION" APPLE_SIGNING_IDENTITY="$SIGN_IDENTITY" \
-    npx -w @seevon/desktop tauri build --bundles app -- "${EXTRA_CARGO_ARGS[@]}"
-else
-  SEEVON_EDITION="$EDITION" APPLE_SIGNING_IDENTITY="$SIGN_IDENTITY" \
-    npx -w @seevon/desktop tauri build --bundles app
-fi
+APPLE_SIGNING_IDENTITY="$SIGN_IDENTITY" \
+  npx -w @seevon/desktop tauri build --bundles app
 
 BUILT_APP="$REPO_ROOT/target/release/bundle/macos/Seevon.app"
 if [[ ! -d "$BUILT_APP" ]]; then

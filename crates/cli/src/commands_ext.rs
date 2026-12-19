@@ -545,6 +545,11 @@ pub enum ConfigCmd {
     SetUrl { service: String, url: String },
     /// 设置或清空 HTTP/SOCKS5 代理（传空字符串清空）
     SetProxy { proxy: String },
+    /// 开启或关闭「智能工作（Beta）」实验性功能（true / false）
+    SetIntelligence {
+        #[arg(action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
     /// 配置默认 MCP 安全策略
     Mcp {
         #[arg(long)]
@@ -1436,6 +1441,16 @@ pub async fn run_config(b: &HybridBackend, c: &CallerInfo, cmd: ConfigCmd) -> Re
                 .await?;
             print_json(&res);
         }
+        ConfigCmd::SetIntelligence { enabled } => {
+            let cur = b.call(c, "intelligence_get_settings", json!({})).await?;
+            let mut config: seevon_core::IntelligenceConfig =
+                serde_json::from_value(cur["config"].clone())?;
+            config.enabled = enabled;
+            let saved = b
+                .call(c, "intelligence_save_settings", json!({ "config": config }))
+                .await?;
+            print_json(&saved);
+        }
         ConfigCmd::Mcp {
             read_only,
             allow_write,
@@ -1916,10 +1931,7 @@ pub async fn run_mcp(
 }
 
 pub fn print_completions(shell: &str) -> Result<()> {
-    #[cfg(feature = "intelligence")]
     let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef task daemon webhook sync backup restore doctor config auth audit preview mcp completions";
-    #[cfg(not(feature = "intelligence"))]
-    let subs = "today search worklog activity todo note kb weekly jira wiki gitlab gl coderef webhook sync backup restore doctor config auth audit preview mcp completions";
     match shell {
         "zsh" => println!(
             "#compdef seevon\n_seevon() {{\n  local -a subcmds\n  subcmds=({subs})\n  if (( CURRENT == 2 )); then\n    _describe 'command' subcmds\n  fi\n}}\ncompdef _seevon seevon"

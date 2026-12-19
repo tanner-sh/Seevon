@@ -35,26 +35,28 @@ function saveHistory(list: string[]) {
   }
 }
 
-const ALL_SCOPES: [Scope, string][] = [
-  ["all", "全部"],
-  ["workspace", "工作空间"],
-  ...(__SEEVON_INTELLIGENCE__ ? ([["tasks", "自主任务"]] as [Scope, string][]) : []),
-  ["jira", "Jira"],
-  ["wiki", "Wiki"],
-  ["gitlab", "GitLab"],
-];
+function buildScopes(intelligenceEnabled: boolean): [Scope, string][] {
+  return [
+    ["all", "全部"],
+    ["workspace", "工作空间"],
+    ...(intelligenceEnabled ? ([["tasks", "自主任务"]] as [Scope, string][]) : []),
+    ["jira", "Jira"],
+    ["wiki", "Wiki"],
+    ["gitlab", "GitLab"],
+  ];
+}
 
 /** 每类结果的条数；“全部”中每类只显示前几条。 */
 const LIMIT = 50;
 const PREVIEW = 5;
 
-function count(results: SearchResults | null, scope: Scope): number {
+function count(results: SearchResults | null, scope: Scope, intelligenceEnabled: boolean): number {
   if (!results) return 0;
   switch (scope) {
     case "workspace":
       return results.workspace.length;
     case "tasks":
-      return __SEEVON_INTELLIGENCE__ ? results.tasks.length : 0;
+      return intelligenceEnabled ? results.tasks.length : 0;
     case "jira":
       return results.issues.length;
     case "wiki":
@@ -62,16 +64,19 @@ function count(results: SearchResults | null, scope: Scope): number {
     case "gitlab":
       return results.mergeRequests.length + results.projects.length;
     default:
-      return ALL_SCOPES.slice(1).reduce((n, [s]) => n + count(results, s), 0);
+      return buildScopes(intelligenceEnabled)
+        .slice(1)
+        .reduce((n, [s]) => n + count(results, s, intelligenceEnabled), 0);
   }
 }
 
 /** 统一搜索：工作空间、自主任务、Jira 问题、Wiki 页面、GitLab 合并请求和项目，按类型筛选。 */
 export function SearchPage() {
   const { current } = useNav();
-  const { isReady } = useSettings();
+  const { isReady, intelligenceEnabled } = useSettings();
+  const allScopes = useMemo(() => buildScopes(intelligenceEnabled), [intelligenceEnabled]);
   const [input, setInput] = useState(current.searchQuery ?? "");
-  const [scope, setScope] = useState<Scope>((ALL_SCOPES.find(([s]) => s === current.searchScope)?.[0] as Scope) ?? "all");
+  const [scope, setScope] = useState<Scope>((allScopes.find(([s]) => s === current.searchScope)?.[0] as Scope) ?? "all");
   const [retryNonce, setRetryNonce] = useState(0);
   const [history, setHistory] = useState<string[]>(loadHistory);
   const { results, pending, error } = useUnifiedSearch(input, LIMIT, 250 + (retryNonce % 2));
@@ -83,13 +88,13 @@ export function SearchPage() {
 
   const visibleScopes = useMemo(
     () =>
-      ALL_SCOPES.filter(([s]) => {
-        if (s === "jira") return jiraReady || count(results, "jira") > 0;
-        if (s === "wiki") return wikiReady || count(results, "wiki") > 0;
-        if (s === "gitlab") return gitlabReady || count(results, "gitlab") > 0;
+      allScopes.filter(([s]) => {
+        if (s === "jira") return jiraReady || count(results, "jira", intelligenceEnabled) > 0;
+        if (s === "wiki") return wikiReady || count(results, "wiki", intelligenceEnabled) > 0;
+        if (s === "gitlab") return gitlabReady || count(results, "gitlab", intelligenceEnabled) > 0;
         return true;
       }),
-    [jiraReady, wikiReady, gitlabReady, results],
+    [allScopes, jiraReady, wikiReady, gitlabReady, results, intelligenceEnabled],
   );
 
   useEffect(() => {
@@ -100,18 +105,18 @@ export function SearchPage() {
   useEffect(() => {
     if (current.page !== "search") return;
     if (current.searchQuery !== undefined) setInput(current.searchQuery);
-    if (current.searchScope && ALL_SCOPES.some(([s]) => s === current.searchScope)) {
+    if (current.searchScope && allScopes.some(([s]) => s === current.searchScope)) {
       setScope(current.searchScope as Scope);
     }
     inputRef.current?.focus();
-  }, [current]);
+  }, [current, allScopes]);
 
   const q = input.trim();
 
   // 记录已完成的有效搜索词（仅存短查询词，不存正文或 URL）
   useEffect(() => {
     if (!results || pending || q.length < 2 || q.length > 80 || /^https?:\/\//.test(q)) return;
-    if (count(results, "all") === 0) return;
+    if (count(results, "all", intelligenceEnabled) === 0) return;
     setHistory((prev) => {
       const next = [q, ...prev.filter((item) => item !== q)].slice(0, MAX_HISTORY);
       saveHistory(next);
@@ -136,15 +141,15 @@ export function SearchPage() {
       </button>
     ) : null;
 
-  const totalAll = count(results, "all");
-  const totalScope = count(results, scope);
+  const totalAll = count(results, "all", intelligenceEnabled);
+  const totalScope = count(results, scope, intelligenceEnabled);
 
   return (
     <section className="page search-page">
       <PageHeader
         title="搜索"
         description={
-          __SEEVON_INTELLIGENCE__
+          intelligenceEnabled
             ? "本机数据（待办、笔记、知识库、自主任务、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"
             : "本机数据（待办、笔记、知识库、本机问题库和 Wiki 库）先显示，GitLab 等服务器结果随后补上。"
         }
@@ -185,7 +190,7 @@ export function SearchPage() {
             onClick={() => setScope(s)}
           >
             {label}
-            {results && <span className="seg-count">{count(results, s)}</span>}
+            {results && <span className="seg-count">{count(results, s, intelligenceEnabled)}</span>}
           </button>
         ))}
       </div>
@@ -258,7 +263,7 @@ export function SearchPage() {
               })}
             </ResultGroup>
           )}
-          {__SEEVON_INTELLIGENCE__ && show("tasks") && results.tasks.length > 0 && (
+          {intelligenceEnabled && show("tasks") && results.tasks.length > 0 && (
             <ResultGroup title="自主任务" n={results.tasks.length} more={more("tasks", results.tasks.length)}>
               {take(results.tasks).map((t) => (
                 <Row
@@ -311,7 +316,7 @@ export function SearchPage() {
             </ResultGroup>
           )}
           {show("gitlab") && results.mergeRequests.length > 0 && (
-            <ResultGroup title="GitLab 合并请求" n={results.mergeRequests.length} more={more("gitlab", count(results, "gitlab"))}>
+            <ResultGroup title="GitLab 合并请求" n={results.mergeRequests.length} more={more("gitlab", count(results, "gitlab", intelligenceEnabled))}>
               {take(results.mergeRequests).map((m) => (
                 <Row
                   key={m.id}
@@ -327,7 +332,7 @@ export function SearchPage() {
             </ResultGroup>
           )}
           {show("gitlab") && results.projects.length > 0 && (
-            <ResultGroup title="GitLab 项目" n={results.projects.length} more={more("gitlab", count(results, "gitlab"))}>
+            <ResultGroup title="GitLab 项目" n={results.projects.length} more={more("gitlab", count(results, "gitlab", intelligenceEnabled))}>
               {take(results.projects).map((p) => (
                 <Row
                   key={p.id}

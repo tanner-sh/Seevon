@@ -128,8 +128,7 @@ function selectionItems(text: string, services: TargetServices | null, target?: 
         toast("已添加待办");
       }),
     },
-    __SEEVON_INTELLIGENCE__ &&
-      services.delegate &&
+    services.delegate &&
       target && {
         label: "交给 Seevon 执行",
         icon: <Sparkles size={14} />,
