@@ -4321,7 +4321,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-agent-gateway"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4341,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-application"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4370,7 +4370,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-cli"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "clap",
@@ -4386,7 +4386,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-confluence"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4408,7 +4408,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-core"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "dirs",
@@ -4424,7 +4424,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-desktop"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4461,7 +4461,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-desktop-os"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "arboard",
  "image",
@@ -4473,7 +4473,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-document"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "dom_query 0.30.0",
  "pulldown-cmark",
@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-domain"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "serde",
  "serde_json",
@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-execution"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "dirs",
@@ -4517,7 +4517,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-gitlab"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "base64 0.23.1",
  "percent-encoding",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-jira"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "bytes",
  "chrono",
@@ -4549,7 +4549,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-mcp"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "seevon-application",
@@ -4563,7 +4563,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-preview"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "calamine",
  "chrono",
@@ -4575,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "seevon-workspace"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "rusqlite",
