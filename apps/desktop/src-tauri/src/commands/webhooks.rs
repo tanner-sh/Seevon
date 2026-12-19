@@ -1,5 +1,7 @@
 //! 桌面端出站 Webhook 设置、端点管理、连通性测试与投递日志命令薄封装。
 
+#[cfg(feature = "intelligence")]
+use seevon_application::CallerInfo;
 use seevon_application::webhook::{
     self, SaveWebhookEndpointInput, WebhookEndpointView, WebhookPollReport, WebhookSettingsView,
     WebhookTestResult,
@@ -74,6 +76,7 @@ pub async fn webhook_poll_now(state: State<'_, AppState>) -> Result<WebhookPollR
     #[cfg(feature = "intelligence")]
     if let Some(res) = seevon_application::intelligence::try_forward_to_external_daemon(
         &state.ctx,
+        &CallerInfo::desktop(),
         "webhook_poll_now",
         &serde_json::json!({}),
     )

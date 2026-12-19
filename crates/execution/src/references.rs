@@ -3,7 +3,23 @@
 use crate::worktree::{PreparedWorkspace, run_git};
 use seevon_core::{Error, Result};
 use serde::Serialize;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
+
+// Long answers often cite many ranges of the same file. Bound Git reads separately.
+const MAX_REFERENCES: usize = 256;
+const MAX_BLOBS: usize = 64;
+
+fn source_text(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(Cow::Borrowed(text)),
+        Err(_) => encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes),
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +60,7 @@ fn locations(answer: &str) -> Vec<(String, String, usize, usize)> {
         if !refs.contains(&item) {
             refs.push(item);
         }
-        if refs.len() > 64 {
+        if refs.len() > MAX_REFERENCES {
             break;
         }
     }
@@ -90,6 +106,7 @@ pub async fn resolve(
         }
     }
     let mut result = vec![];
+    let mut by_blob = BTreeMap::<&str, Vec<(usize, usize)>>::new();
     for (label, file, line, end) in refs {
         let mut reference = SourceReference {
             label,
@@ -105,39 +122,66 @@ pub async fn resolve(
         let exact = matches
             .iter()
             .find(|(p, _)| *p == file || ws.relative_to_scope(p) == Some(&file));
-        if result.len() >= 64 {
-            reference.problem = Some("超过 64 条引用，未全部核查".into());
+        if result.len() >= MAX_REFERENCES {
+            reference.problem = Some(format!("超过 {MAX_REFERENCES} 条引用，未全部核查"));
         } else if matches.is_empty() {
             reference.problem = Some("版本或范围内没有可预览的文件".into());
         } else if matches.len() > 1 && exact.is_none() {
             reference.problem = Some("存在同名文件，请补充相对路径".into());
         } else {
             let (path, oid) = exact.copied().unwrap_or(matches[0]);
-            let blob = run_git(repo, &["cat-file", "blob", oid]).await?;
-            if let Ok(text) = std::str::from_utf8(&blob.stdout)
-                && !text.contains('\0')
-                && line > 0
-                && end >= line
-                && end <= text.lines().count()
-            {
-                reference.path = Some(path.to_string());
-                if preview {
-                    reference.excerpt = text
-                        .lines()
-                        .skip(line - 1)
-                        .take((end - line + 1).min(20))
-                        .enumerate()
-                        .map(|(i, s)| {
-                            format!("{}  {}", line + i, s.chars().take(240).collect::<String>())
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                }
+            if by_blob.len() >= MAX_BLOBS && !by_blob.contains_key(oid) {
+                reference.problem = Some(format!("超过 {MAX_BLOBS} 个源码文件，未全部核查"));
             } else {
-                reference.problem = Some("行号越界或文件不是文本".into());
+                reference.path = Some(path.to_string());
+                by_blob.entry(oid).or_default().push((result.len(), end));
             }
         }
         result.push(reference);
     }
+    // Read each pinned blob once, keeping at most one decoded file in memory.
+    for (oid, ranges) in by_blob {
+        let blob = run_git(repo, &["cat-file", "blob", oid]).await?;
+        let text = source_text(&blob.stdout);
+        let lines = text.as_deref().map(|t| t.lines().collect::<Vec<_>>());
+        for (index, end) in ranges {
+            let reference = &mut result[index];
+            let line = reference.line;
+            let Some(lines) = lines.as_ref() else {
+                reference.path = None;
+                reference.problem = Some("文件为二进制或编码不受支持".into());
+                continue;
+            };
+            if line == 0 || end < line || end > lines.len() {
+                reference.path = None;
+                reference.problem = Some("行号越界".into());
+            } else if preview {
+                reference.excerpt = lines[line - 1..end]
+                    .iter()
+                    .take(20)
+                    .enumerate()
+                    .map(|(i, s)| {
+                        format!("{}  {}", line + i, s.chars().take(240).collect::<String>())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+    }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_decoding_preserves_utf8_and_gbk_and_rejects_binary() {
+        let text = "示例代码\r\n第二行";
+        let (bytes, _, _) = encoding_rs::GBK.encode(text);
+        assert_eq!(source_text(&bytes).as_deref(), Some(text));
+        assert_eq!(source_text(text.as_bytes()).as_deref(), Some(text));
+        assert!(source_text(b"hello\0world").is_none());
+        assert!(source_text(&[0x81]).is_none());
+    }
 }

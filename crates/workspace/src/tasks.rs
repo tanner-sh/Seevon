@@ -934,7 +934,30 @@ impl Workspace {
     }
 
     pub fn add_object_link(&self, link: &ObjectLink) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        Self::insert_link(&self.conn.lock().unwrap(), link)
+    }
+
+    /// 文档与来源关系在同一事务内写入，避免保存失败后留下无来源的副本。
+    pub fn save_task_doc(&self, task_id: &str, input: crate::DocInput) -> Result<crate::Doc> {
+        self.save_doc_with(input, |conn, doc| {
+            if task_by_id(conn, task_id)?.is_none() {
+                return Err(Error::Other("自主任务不存在".into()));
+            }
+            Self::insert_link(
+                conn,
+                &ObjectLink {
+                    source_type: ObjectKind::Task.as_str().into(),
+                    source_id: task_id.into(),
+                    target_type: ObjectKind::Doc.as_str().into(),
+                    target_id: doc.id.clone(),
+                    relation: LinkRelation::ProducedBy.as_str().into(),
+                    created_at: now_ms(),
+                },
+            )
+        })
+    }
+
+    fn insert_link(conn: &Connection, link: &ObjectLink) -> Result<()> {
         conn.execute(
             "INSERT OR IGNORE INTO object_links (source_type, source_id, target_type, target_id, relation, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

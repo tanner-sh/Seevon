@@ -308,6 +308,8 @@ pub fn run() {
         tasks::task_create,
         tasks::task_update_draft,
         tasks::task_submit,
+        tasks::task_archive_answer,
+        tasks::task_recover_delivery,
         tasks::task_transition_status,
         tasks::task_steer,
         tasks::task_queue_input,

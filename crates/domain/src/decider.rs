@@ -1021,11 +1021,10 @@ pub fn decide(
             actor,
             note,
         } => {
-            let task = state.check_revision(*expected_revision)?;
             let existing = state
                 .approvals
                 .iter()
-                .find(|a| a.id == *approval_id && a.status == ApprovalStatus::Pending)
+                .find(|a| a.id == *approval_id)
                 .ok_or_else(|| DeciderError::ApprovalNotPending(approval_id.clone()))?;
             if let Some(sub_ver) = subject_version
                 && *sub_ver != existing.subject_version
@@ -1035,6 +1034,23 @@ pub fn decide(
                     submitted: *sub_ver,
                 });
             }
+            if existing.subject_type == "delivery" && existing.subject_id != state.candidate_hash {
+                return Err(DeciderError::ApprovalNotPending(approval_id.clone()));
+            }
+            // 重复点击、IPC 重放和桌面重连可能再次提交同一决定。相同决定安全返回当前聚合，
+            // 不重复追加事件，也不覆盖首次确认人的身份。相反决定仍然拒绝，避免审批被改写。
+            if existing.status != ApprovalStatus::Pending {
+                let same_decision = matches!(
+                    (existing.status, *approved),
+                    (ApprovalStatus::Approved, true) | (ApprovalStatus::Rejected, false)
+                );
+                return if same_decision {
+                    Ok(Vec::new())
+                } else {
+                    Err(DeciderError::ApprovalNotPending(approval_id.clone()))
+                };
+            }
+            let task = state.check_revision(*expected_revision)?;
             if let Some(exp) = existing.expires_at
                 && now_ms > exp
             {
@@ -1063,9 +1079,6 @@ pub fn decide(
                     .as_ref()
                     .is_none_or(|p| p.version != existing.subject_version || p.frozen)
             {
-                return Err(DeciderError::ApprovalNotPending(approval_id.clone()));
-            }
-            if existing.subject_type == "delivery" && existing.subject_id != state.candidate_hash {
                 return Err(DeciderError::ApprovalNotPending(approval_id.clone()));
             }
             // 当方案审批通过时冻结当前计划并自动切回 Build/Running
@@ -1403,10 +1416,38 @@ pub fn decide(
                 result: result.clone(),
                 revision: rev,
             }];
-            if result.is_passed()
+            let needs_approval = result.is_passed()
                 && state.review_passes(&result.candidate_hash)
                 && !state.has_open_feedback()
-                && *require_delivery_approval
+                && *require_delivery_approval;
+            // 同一候选重复验收保留一张有效审批；候选变更、验收失败及历史重复单均明确过期。
+            let mut retained = false;
+            for approval in state
+                .approvals
+                .iter()
+                .filter(|a| a.subject_type == "delivery" && a.status == ApprovalStatus::Pending)
+            {
+                if needs_approval
+                    && !retained
+                    && approval.subject_id.as_ref() == Some(&result.candidate_hash)
+                    && approval.subject_version == result.contract_version.max(1)
+                    && approval.expires_at.is_none_or(|expires| expires >= now_ms)
+                {
+                    retained = true;
+                    continue;
+                }
+                rev += 1;
+                events.push(TaskDomainEvent::ApprovalDecided {
+                    approval_id: approval.id.clone(),
+                    status: ApprovalStatus::Expired,
+                    actor: "seevon".into(),
+                    note: Some("已由最新验收结果取代".into()),
+                    decided_at: now_ms,
+                    revision: rev,
+                });
+            }
+            if needs_approval
+                && !retained
                 && let Some(aid) = delivery_approval_id
             {
                 rev += 1;
@@ -1431,18 +1472,20 @@ pub fn decide(
                     },
                     revision: rev,
                 });
-                if task.status != TaskStatus::AwaitingApproval
-                    && task.status.can_transition_to(TaskStatus::AwaitingApproval)
-                {
-                    rev += 1;
-                    events.push(TaskDomainEvent::TaskStateChanged {
-                        from: task.status,
-                        to: TaskStatus::AwaitingApproval,
-                        revision: rev,
-                        reason: Some("独立验收已通过，等待用户确认交付".into()),
-                        resume_target: Some(TaskStatus::Delivering),
-                    });
-                }
+            }
+            if needs_approval
+                && (retained || delivery_approval_id.is_some())
+                && task.status != TaskStatus::AwaitingApproval
+                && task.status.can_transition_to(TaskStatus::AwaitingApproval)
+            {
+                rev += 1;
+                events.push(TaskDomainEvent::TaskStateChanged {
+                    from: task.status,
+                    to: TaskStatus::AwaitingApproval,
+                    revision: rev,
+                    reason: Some("独立验收已通过，等待用户确认交付".into()),
+                    resume_target: Some(TaskStatus::Delivering),
+                });
             }
             Ok(events)
         }
@@ -2253,6 +2296,118 @@ mod tests {
         .unwrap();
         assert_eq!(agg.task.as_ref().unwrap().status, TaskStatus::Delivered);
         assert_eq!(agg.artifacts.len(), 1);
+    }
+
+    #[test]
+    fn duplicate_approval_decision_is_idempotent() {
+        let mut state = TaskAggregate::default();
+        let spec = TaskSpec {
+            objective: "审批幂等测试".into(),
+            approval: crate::TaskApprovalPolicy {
+                plan_required: false,
+                delivery_required: false,
+            },
+            ..Default::default()
+        };
+        run_cmd(
+            &mut state,
+            TaskCommand::CreateTask {
+                id: "task-idempotent".into(),
+                title: "审批幂等".into(),
+                spec,
+                submit: true,
+            },
+            100,
+        )
+        .unwrap();
+        run_cmd(
+            &mut state,
+            TaskCommand::TransitionStatus {
+                expected_revision: None,
+                next_status: TaskStatus::Contextualizing,
+                reason: None,
+            },
+            105,
+        )
+        .unwrap();
+        run_cmd(
+            &mut state,
+            TaskCommand::TransitionStatus {
+                expected_revision: None,
+                next_status: TaskStatus::Planning,
+                reason: None,
+            },
+            106,
+        )
+        .unwrap();
+        run_cmd(
+            &mut state,
+            TaskCommand::RequestApproval {
+                expected_revision: None,
+                approval: Approval {
+                    id: "approval-idempotent".into(),
+                    task_id: "task-idempotent".into(),
+                    subject_type: "tool_permission".into(),
+                    subject_id: None,
+                    subject_version: 1,
+                    requested_action: "执行一次受控操作".into(),
+                    status: ApprovalStatus::Pending,
+                    actor: None,
+                    decision_note: None,
+                    payload_json: None,
+                    expires_at: None,
+                    created_at: 110,
+                    decided_at: None,
+                },
+            },
+            110,
+        )
+        .unwrap();
+        run_cmd(
+            &mut state,
+            TaskCommand::DecideApproval {
+                expected_revision: None,
+                approval_id: "approval-idempotent".into(),
+                subject_version: Some(1),
+                approved: true,
+                actor: "first-user".into(),
+                note: Some("确认".into()),
+            },
+            120,
+        )
+        .unwrap();
+        let revision = state.task.as_ref().unwrap().revision;
+        let events = run_cmd(
+            &mut state,
+            TaskCommand::DecideApproval {
+                expected_revision: Some(revision - 1),
+                approval_id: "approval-idempotent".into(),
+                subject_version: Some(1),
+                approved: true,
+                actor: "second-user".into(),
+                note: Some("重复确认".into()),
+            },
+            130,
+        )
+        .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(state.task.as_ref().unwrap().revision, revision);
+        assert_eq!(state.approvals[0].actor.as_deref(), Some("first-user"));
+        assert!(
+            run_cmd(
+                &mut state,
+                TaskCommand::DecideApproval {
+                    expected_revision: None,
+                    approval_id: "approval-idempotent".into(),
+                    subject_version: Some(1),
+                    approved: false,
+                    actor: "second-user".into(),
+                    note: None,
+                },
+                140,
+            )
+            .is_err()
+        );
     }
 
     #[test]

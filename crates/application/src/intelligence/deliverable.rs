@@ -105,14 +105,7 @@ async fn apply_once(
     ctx.run_ws(move |ws| ws.set_meta(&key, "done")).await
 }
 
-/// 校验独立验收新鲜度并幂等落地所选交付物。
-pub async fn land_deliverables(
-    ctx: &AppContext,
-    caller: &CallerInfo,
-    task_id: &str,
-    ws: &PreparedWorkspace,
-    input: LandDeliverablesInput,
-) -> Result<LandDeliverablesOutput> {
+pub(super) fn lock_delivery(ctx: &AppContext, task_id: &str) -> Result<std::fs::File> {
     // 串行化同一任务的跨进程交付，包含远程 MR 检查与最终回执落库。
     let lock_dir = ctx.paths.artifacts_dir();
     std::fs::create_dir_all(&lock_dir)?;
@@ -125,6 +118,58 @@ pub async fn land_deliverables(
     delivery_lock
         .try_lock()
         .map_err(|_| Error::Conflict("该任务正在交付，请等待当前操作完成".into()))?;
+    Ok(delivery_lock)
+}
+
+// 调用者持有跨进程交付锁。只回退状态，不重放任何可能已成功的写入。
+pub(super) async fn reset_interrupted_delivery(ctx: &AppContext, task_id: &str) -> Result<Task> {
+    let tid = task_id.to_string();
+    let (task, envs) = ctx
+        .run_ws(move |ws| {
+            let current = ws
+                .get_task(&tid)?
+                .ok_or_else(|| Error::Other("自主任务不存在".into()))?;
+            if current.status != TaskStatus::Delivering {
+                return Ok((current, Vec::new()));
+            }
+            ws.execute_task_command(
+                &tid,
+                None,
+                TaskCommand::TransitionStatus {
+                    expected_revision: Some(current.revision),
+                    next_status: TaskStatus::Verifying,
+                    reason: Some("交付中断，请先核对目标状态和交付回执".into()),
+                },
+            )
+        })
+        .await?;
+    ctx.publish_task_events(&envs);
+    Ok(task)
+}
+
+/// 校验独立验收新鲜度并幂等落地所选交付物。
+pub async fn land_deliverables(
+    ctx: &AppContext,
+    caller: &CallerInfo,
+    task_id: &str,
+    ws: &PreparedWorkspace,
+    input: LandDeliverablesInput,
+) -> Result<LandDeliverablesOutput> {
+    let _lock = lock_delivery(ctx, task_id)?;
+    let result = land_locked(ctx, caller, task_id, ws, input).await;
+    if result.is_err() {
+        reset_interrupted_delivery(ctx, task_id).await?;
+    }
+    result
+}
+
+async fn land_locked(
+    ctx: &AppContext,
+    caller: &CallerInfo,
+    task_id: &str,
+    ws: &PreparedWorkspace,
+    input: LandDeliverablesInput,
+) -> Result<LandDeliverablesOutput> {
     let tid = task_id.to_string();
     let agg = ctx
         .run_ws(move |w| w.load_task_aggregate(&tid))
@@ -516,23 +561,17 @@ pub async fn land_deliverables(
                     let task_id_link = task.id.clone();
                     let saved_doc = ctx
                         .run_ws(move |w| {
-                            let d = w.save_doc(DocInput {
-                                id: doc_id_opt,
-                                kind: "page".into(),
-                                title: doc_title,
-                                content: doc_body,
-                                tags: vec!["smart-work".into()],
-                                ..Default::default()
-                            })?;
-                            w.add_object_link(&ObjectLink {
-                                source_type: ObjectKind::Task.as_str().into(),
-                                source_id: task_id_link,
-                                target_type: ObjectKind::Doc.as_str().into(),
-                                target_id: d.id.clone(),
-                                relation: LinkRelation::ProducedBy.as_str().into(),
-                                created_at: chrono::Utc::now().timestamp_millis(),
-                            })?;
-                            Ok(d)
+                            w.save_task_doc(
+                                &task_id_link,
+                                DocInput {
+                                    id: doc_id_opt,
+                                    kind: "page".into(),
+                                    title: doc_title,
+                                    content: doc_body,
+                                    tags: vec!["smart-work".into()],
+                                    ..Default::default()
+                                },
+                            )
                         })
                         .await?;
                     ctx.emit_empty(WORKSPACE_SYNCED_EVENT);

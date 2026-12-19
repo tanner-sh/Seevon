@@ -1235,6 +1235,14 @@ impl Workspace {
     }
 
     pub fn save_doc(&self, input: DocInput) -> Result<Doc> {
+        self.save_doc_with(input, |_, _| Ok(()))
+    }
+
+    fn save_doc_with(
+        &self,
+        input: DocInput,
+        after_write: impl FnOnce(&rusqlite::Connection, &Doc) -> Result<()>,
+    ) -> Result<Doc> {
         if input.kind.trim().eq_ignore_ascii_case("daily") {
             return Err(Error::Other("不支持日记类型（daily）文档".into()));
         }
@@ -1315,6 +1323,7 @@ impl Workspace {
             }
         };
         write_doc(&conn, &doc, true)?;
+        after_write(&conn, &doc)?;
         conn.commit().db()?;
         Ok(doc)
     }

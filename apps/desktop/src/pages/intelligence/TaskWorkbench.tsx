@@ -581,7 +581,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   useEffect(() => {
     if (!inspectorOpen || inspectorTab !== "diff" || !diffWorkspace || research) return;
     void loadDiff(diffScope, diffTurnSeq);
-  }, [inspectorOpen, inspectorTab, diffScope, diffTurnSeq, checkpointCount, candidateHash, revision, diffWorkspace, loadDiff]);
+    return () => { diffRequest.current++; };
+  }, [inspectorOpen, inspectorTab, diffScope, diffTurnSeq, checkpointCount, candidateHash, revision, diffWorkspace, loadDiff, research]);
 
   // 贴底时跟随流式输出自动滚动
   useEffect(() => {
@@ -598,8 +599,10 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
     el.scrollTop = el.scrollHeight;
   }, [timelineItems, delivered, noChanges]);
 
+  const actionPending = useRef(false);
   const runAction = async <T,>(fn: () => Promise<T>, successToast?: string): Promise<T | null> => {
-    if (acting) return null;
+    if (actionPending.current) return null;
+    actionPending.current = true;
     setActing(true);
     setError(null);
     try {
@@ -613,6 +616,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
       setError(errorMessage(e));
       return null;
     } finally {
+      actionPending.current = false;
       setActing(false);
     }
   };
@@ -727,14 +731,14 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const verifiedFresh = isValidationFresh(latestValidation, candidateHash) && workbench.deliveryReady!==false;
   const openIssues=unresolved(aggregate.workflow??[]).length;
   const waitingForReview=!!openIssues||track==="governed_workflow" && isValidationFresh(latestValidation,candidateHash)&&!verifiedFresh;
-  const validateBlocked=track==="governed_workflow"&&(sessionLive||task.status!=="VERIFYING"||openIssues>0);
+  const validateBlocked=task.status==="DELIVERING" || track==="governed_workflow"&&(sessionLive||task.status!=="VERIFYING"||openIssues>0);
   const validationFailed = Boolean(latestValidation && !isValidationPassed(latestValidation));
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
   const activeFollowups = queuedFollowups.filter((f) => f.status === "queued");
   const released=research && delivered && checkoutMode==="isolated_worktree" && !!latestRun && !latestRun.worktreePath;
   const hasWorkspace = !released && Boolean(latestRun?.worktreePath || task.spec.execution.workspacePath);
   const localArchive = track === "fast_thread" && !task.spec.deliverables.includes("merge_request");
-  const showDeliverableStrip = !(delivered && noChanges) && (!research || task.status === "DELIVERING") && (Boolean(candidateHash) ||
+  const showDeliverableStrip = !(delivered && noChanges) && (!research || task.status === "DELIVERING" || (task.status === "VERIFYING" && !sessionLive)) && (Boolean(candidateHash) ||
     ["VERIFYING", "AWAITING_APPROVAL", "DELIVERING", "DELIVERED"].includes(task.status));
   const agentName=profiles.find(p=>p.id===activeProfileId)?.name;
   const elapsed=latestRun ? Math.max(0,Math.round((latestRun.updatedAt-latestRun.startedAt)/1000)) : 0;
@@ -1070,6 +1074,19 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 <GitPullRequest size={13} /> 创建 MR…
               </button>
             )}
+            {task.status === "DELIVERING" && (
+              <button
+                type="button"
+                className="btn small-btn"
+                disabled={acting}
+                title="仅在交付中断时使用。恢复后请核对目标状态和回执，不会自动重试"
+                onClick={() =>
+                  void runAction(() => api.taskRecoverDelivery(task.id), "已恢复为待核实，请核对交付回执")
+                }
+              >
+                <RefreshCw size={13} /> 恢复到待核实
+              </button>
+            )}
             {task.status !== "DELIVERED" && !pendingApprovals.some((a) => a.subjectType === "delivery") && (
               <button
                 type="button"
@@ -1187,7 +1204,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                     <div key={item.key} className="timeline-agent-msg">
                       <div className="timeline-agent-avatar"><Bot size={14} /></div>
                       <div className="timeline-agent-body">{turnSource(item.turnId)&&<strong>{turnSource(item.turnId)?.node} · </strong>}
-                        <Answer title={task.title} text={item.text} complete={!sessionLive} onReference={lastCheckpoint?.summary.trim()===item.text.trim()?openReference:undefined}/>
+                        <Answer title={task.title} taskId={task.id} text={item.text} complete={!sessionLive} onReference={lastCheckpoint?.summary.trim()===item.text.trim()?openReference:undefined}/>
                       </div>
                     </div>
                   );

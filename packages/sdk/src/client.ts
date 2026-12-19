@@ -254,6 +254,10 @@ export function createSeevonClient(transport: SeevonTransport) {
       call<Task>("task_update_draft", { id, input, expectedRevision }),
     taskSubmit: (id: string, expectedRevision: number | null = null) =>
       call<Task>("task_submit", { id, expectedRevision }),
+    taskArchiveAnswer: (id: string, kind: "note" | "page", title: string, content: string) =>
+      typeof __SEEVON_INTELLIGENCE__ !== "undefined" && !__SEEVON_INTELLIGENCE__
+        ? Promise.reject(new Error("Unsupported operation"))
+        : call<Doc>("task_archive_answer", { id, kind, title, content }),
     taskTransitionStatus: (id: string, status: TaskStatus, expectedRevision?: number | null) =>
       call<Task>("task_transition_status", { id, status, expectedRevision: expectedRevision ?? null }),
     taskSteer: (id: string, message: string, lineAnnotations: LineAnnotation[] = []) =>
@@ -296,6 +300,10 @@ export function createSeevonClient(transport: SeevonTransport) {
       call<Task>("task_cancel", { id, expectedRevision }),
     taskDelete: (id: string) => call<void>("task_delete", { id }),
     taskValidate: (id: string) => call<ValidationResult>("task_run_validation", { id }),
+    taskRecoverDelivery: (id: string) =>
+      typeof __SEEVON_INTELLIGENCE__ !== "undefined" && !__SEEVON_INTELLIGENCE__
+        ? Promise.reject(new Error("Unsupported operation"))
+        : call<Task>("task_recover_delivery", { id }),
     taskLandDeliverables: (id: string, input: LandDeliverablesInput = {}) =>
       call<LandDeliverablesOutput>("task_land_deliverables", { id, input }),
     taskApplyPatch: (id: string, targetRepoPath: string | null = null) =>

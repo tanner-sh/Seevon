@@ -276,6 +276,7 @@ export function TasksPage() {
 
       {deleting && (
         <DeleteTaskDialog
+          key={deleting.id}
           task={deleting}
           onClose={() => setDeleting(null)}
           onDeleted={() => {
@@ -305,6 +306,7 @@ function DeleteTaskDialog({
 
   useEffect(() => {
     let active = true;
+    setImpact(null);
     setLoadingError(null);
     Promise.all([
       api.objectLinksFor("task", task.id),
@@ -329,7 +331,7 @@ function DeleteTaskDialog({
     setError(null);
     try {
       await api.taskDelete(task.id);
-      toast(task.spec.track==="governed_workflow"?"已删除任务记录，工作区与 Git 检查点已保留":"已删除任务并回收隔离工作区与检查点");
+      toast(task.spec.track==="governed_workflow"?"已删除任务记录，工作区与 Git 检查点已保留":"已删除任务并清理任务占用的本地资源");
       onDeleted();
     } catch (e) {
       setError(errorMessage(e));
@@ -352,7 +354,7 @@ function DeleteTaskDialog({
         </>
       }
     >
-      <p>将永久删除「<strong>{task.title}</strong>」及其事件流。{task.spec.track==="governed_workflow"?"将保留分支、工作区和 Git 检查点。若要回收已合并的子工作区，请先在分工页预览清理。":"将同时删除隔离 Worktree 和 Git 检查点。"}</p>
+      <p>将永久删除「<strong>{task.title}</strong>」及其事件流。{task.spec.track==="governed_workflow"?"将保留分支、工作区和 Git 检查点。若要回收已合并的子工作区，请先在分工页预览清理。" : task.spec.checkoutMode === "isolated_worktree" ? "将同时删除任务的隔离工作树、本地任务分支及 Git 检查点。未保存到其他位置的改动将丢失。" : "将同时清理临时工作区及任务检查点，保留原目录。"}</p>
       {impact && (
         <p className="muted">
           同时清理 {impact.links} 条关联记录、{impact.approvals} 条审批记录和 {impact.artifacts} 条交付物归档。

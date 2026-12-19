@@ -24,11 +24,13 @@ export function Answer({
   text,
   title,
   complete,
+  taskId,
   onReference,
 }: {
   text: string;
   title: string;
   complete: boolean;
+  taskId?: string;
   onReference?: (label: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -86,7 +88,11 @@ export function Answer({
     setBusy(true);
     setError("");
     try {
-      await api.wsSaveDoc({ kind, title, content: text, tags: ["智能工作"] });
+      if (taskId) {
+        await api.taskArchiveAnswer(taskId, kind, title, text);
+      } else {
+        await api.wsSaveDoc({ kind, title, content: text, tags: ["智能工作"] });
+      }
       toast(kind === "note" ? "已保存到笔记" : "已保存到知识库");
     } catch (e) {
       setError(errorMessage(e));
