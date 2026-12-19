@@ -324,7 +324,7 @@ jobs:
             console.log("Staged release bundles:", found);
           '
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d2296645e5dc5ba9c38 # v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.target }}
           path: dist-release/*
