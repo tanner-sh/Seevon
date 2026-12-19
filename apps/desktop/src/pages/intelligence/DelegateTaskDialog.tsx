@@ -1,3 +1,4 @@
+import "./intelligence.css";
 import { useEffect, useId, useRef, useState } from "react";
 import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowRight, ChevronDown, Link2, Loader2, Plus, SlidersHorizontal, Sparkles, X } from "lucide-react";
@@ -435,23 +436,36 @@ export function DelegateTaskDialog({
           </label>
         </div>
 
-        {track==="governed_workflow" && <details className="card" open={workflowId==="dynamic-v1"}>
-          <summary>分工与范围 · 最多 {parallel} 个并行节点</summary>
-          {workflowId==="dynamic-v1" && <p className="muted small">只读规划后确认方案。限单个隔离仓库，交付前需审查及人工确认。</p>}
-          <div className="delegate-field-grid">
-            {Object.entries({planner:"规划",developer:"开发",qa:"补测",reviewer:"审查"}).map(([role,label])=>
-              <label key={role} className="form-field">{label}
-                <select value={mapping[role]??""} onChange={e=>setMapping({...mapping,[role]:e.target.value})}>
-                  <option value="">使用默认 Agent</option>
-                  {profiles.filter(p=>p.enabled).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+        {track === "governed_workflow" && (
+          <details className="delegate-details" open={workflowId === "dynamic-v1"}>
+            <summary>分工与范围 · 最多 {parallel} 个并行节点</summary>
+            {workflowId === "dynamic-v1" && <p className="muted small">只读规划后确认方案。限单个隔离仓库，交付前需审查及人工确认。</p>}
+            <div className="delegate-field-grid">
+              {Object.entries({ planner: "规划", developer: "开发", qa: "补测", reviewer: "审查" }).map(([role, label]) => (
+                <label key={role} className="form-field">
+                  <span>{label}</span>
+                  <select value={mapping[role] ?? ""} onChange={(e) => setMapping({ ...mapping, [role]: e.target.value })}>
+                    <option value="">使用默认 Agent</option>
+                    {profiles.filter((p) => p.enabled).map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+              <label className="form-field">
+                <span>并发上限</span>
+                <select value={parallel} onChange={(e) => setParallel(Number(e.target.value))}>
+                  <option value={1}>1 · 串行</option>
+                  <option value={2}>2 · 并行</option>
                 </select>
-              </label>)}
-            <label className="form-field">并发上限<select value={parallel} onChange={e=>setParallel(Number(e.target.value))}>
-              <option value={1}>1 · 串行</option><option value={2}>2 · 并行</option>
-            </select></label>
-            <label className="form-field">允许写入的相对路径<textarea rows={2} value={allowed} placeholder="每行一个目录或文件，留空沿用工作区范围" onChange={e=>setAllowed(e.target.value)} /></label>
-          </div>
-        </details>}
+              </label>
+              <label className="form-field">
+                <span>允许写入的相对路径</span>
+                <textarea rows={2} value={allowed} placeholder="每行一个目录或文件，留空沿用工作区范围" onChange={(e) => setAllowed(e.target.value)} />
+              </label>
+            </div>
+          </details>
+        )}
         <div className="form-field">
           <label htmlFor={`${id}-workspace`}>授权工作区 <small className="muted">留空则在临时隔离沙箱运行</small></label>
           <div className="row-actions">
@@ -566,7 +580,7 @@ export function DelegateTaskDialog({
             <div className="form-field">
               <span>显式上下文引用 <small className="muted">例如 todo:id、doc:id、jira:KEY-1、wiki:12345</small></span>
               {contextRefs.length > 0 && (
-                <div className="composer-chips" style={{ marginBottom: 6 }}>
+                <div className="composer-chips">
                   {contextRefs.map((ref) => (
                     <span key={ref} className="composer-chip">
                       <code>{ref}</code>
@@ -614,7 +628,7 @@ export function DelegateTaskDialog({
             </div>
 
             <label className="form-field">
-              <span>独立验证命令（D-10） <small className="muted">每行一条，留空则按项目类型自动探测编译与测试命令</small></span>
+              <span>独立验收命令 <small className="muted">每行一条，留空则按项目类型自动探测编译与测试命令</small></span>
               <textarea
                 rows={2}
                 value={validationText}

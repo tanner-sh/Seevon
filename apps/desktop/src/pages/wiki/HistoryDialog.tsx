@@ -1,5 +1,5 @@
 import { Time } from "../../components/Time";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type WikiPageDetail, type WikiVersion } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { RichHtml } from "../../components/RichHtml";
@@ -14,22 +14,27 @@ export function HistoryDialog({ page, onClose }: { page: WikiPageDetail; onClose
   const [base, setBase] = useState<number | null>(null);
   const [mode, setMode] = useState<"diff" | "view">("diff");
 
-  useEffect(() => {
+  const loadVersions = useCallback(() => {
+    setError(null);
     api.wikiVersions(page.id).then(setVersions, (e) => setError(errorMessage(e)));
   }, [page.id]);
+
+  useEffect(() => {
+    loadVersions();
+  }, [loadVersions]);
 
   const from = base ?? (versions?.find((v) => v.number < selected)?.number ?? null);
 
   return (
     <Modal title={`历史版本 · ${page.title}`} onClose={onClose} wide>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={loadVersions} />}
       {!versions && !error && <Skeleton lines={6} />}
       {versions && (
         <div className="wiki-history">
           <ul className="wiki-versions">
             {versions.map((v) => (
               <li key={v.number}>
-                <button className={`doc-item${v.number === selected ? " selected" : ""}`} onClick={() => setSelected(v.number)}>
+                <button type="button" className={`doc-item${v.number === selected ? " selected" : ""}`} onClick={() => setSelected(v.number)}>
                   <span className="doc-item-title">
                     第 {v.number} 版{v.number === page.version && <span className="muted small"> · 当前</span>}
                     {v.minorEdit && <span className="muted small"> · 小修改</span>}
@@ -44,11 +49,11 @@ export function HistoryDialog({ page, onClose }: { page: WikiPageDetail; onClose
           </ul>
           <div className="wiki-history-main">
             <div className="list-meta">
-              <div className="segmented small-seg">
-                <button className={mode === "diff" ? "active" : ""} onClick={() => setMode("diff")}>
+              <div className="segmented small-seg" role="tablist" aria-label="版本查看方式">
+                <button type="button" role="tab" aria-selected={mode === "diff"} className={mode === "diff" ? "active" : ""} onClick={() => setMode("diff")}>
                   变化
                 </button>
-                <button className={mode === "view" ? "active" : ""} onClick={() => setMode("view")}>
+                <button type="button" role="tab" aria-selected={mode === "view"} className={mode === "view" ? "active" : ""} onClick={() => setMode("view")}>
                   完整内容
                 </button>
               </div>
@@ -87,6 +92,7 @@ export function HistoryDialog({ page, onClose }: { page: WikiPageDetail; onClose
 function VersionDiff({ pageId, from, to }: { pageId: string; from: number; to: number }) {
   const [diff, setDiff] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   useEffect(() => {
     let alive = true;
     setDiff(null);
@@ -98,8 +104,8 @@ function VersionDiff({ pageId, from, to }: { pageId: string; from: number; to: n
     return () => {
       alive = false;
     };
-  }, [pageId, from, to]);
-  if (error) return <ErrorBox message={error} />;
+  }, [pageId, from, to, reloadSeq]);
+  if (error) return <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />;
   if (diff === null) return <Skeleton lines={8} />;
   return (
     <>
@@ -180,9 +186,11 @@ function Changed({ text, other }: { text: string; other: string }) {
 function VersionContent({ pageId, version }: { pageId: string; version: number }) {
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   useEffect(() => {
     let alive = true;
     setHtml(null);
+    setError(null);
     api.wikiVersionHtml(pageId, version).then(
       (h) => alive && setHtml(h),
       (e) => alive && setError(errorMessage(e)),
@@ -190,8 +198,8 @@ function VersionContent({ pageId, version }: { pageId: string; version: number }
     return () => {
       alive = false;
     };
-  }, [pageId, version]);
-  if (error) return <ErrorBox message={error} />;
+  }, [pageId, version, reloadSeq]);
+  if (error) return <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />;
   if (html === null) return <Skeleton lines={8} />;
   return <RichHtml service="confluence" className="wiki-content" html={html} />;
 }

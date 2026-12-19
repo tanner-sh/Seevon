@@ -161,6 +161,15 @@ export function TodoPage() {
     }
   }, [current]);
 
+  // 深链跳转待办时，若目标不在当前视图则自动切换到目标所属视图
+  useEffect(() => {
+    if (current.page !== "todos" || !current.todoId || !todos) return;
+    const target = todos.find((t) => t.id === current.todoId);
+    if (!target || inView(target, view, day)) return;
+    setView(target.done ? "done" : target.due === null ? "unscheduled" : target.due <= day ? "today" : "upcoming");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, todos, day]);
+
   const counts = useMemo(() => {
     const result = {} as Record<View, number>;
     for (const v of VIEWS) result[v.id] = (todos ?? []).filter((t) => inView(t, v.id, day)).length;
@@ -269,7 +278,7 @@ export function TodoPage() {
           {syncNote && (
             <div className="notice ok small">
               <span className="grow">{syncNote}</span>
-              <button className="btn subtle icon" onClick={() => setSyncNote(null)} aria-label="关闭">
+              <button type="button" className="btn subtle icon" onClick={() => setSyncNote(null)} aria-label="关闭同步提示">
                 <X size={13} />
               </button>
             </div>
@@ -277,16 +286,16 @@ export function TodoPage() {
         </div>
         {error && <ErrorBox message={error} onRetry={load} />}
         {!todos && !error && (
-          <div style={{ padding: "8px 12px" }}>
+          <div className="list-skeleton">
             <Skeleton lines={6} height={18} />
           </div>
         )}
         {showTrash ? (
           <ul className="doc-list">
             {deletedTodos.map((t) => (
-              <li key={t.id} className="doc-item" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <div className="grow ellipsis">
-                  <div className="doc-item-title">{t.title || "无标题"}</div>
+              <li key={t.id} className="trash-item">
+                <div className="trash-item-main">
+                  <div className="trash-item-title">{t.title || "无标题"}</div>
                   <div className="muted small">删除于 <Time value={t.updatedAt} /></div>
                 </div>
                 <button type="button" className="btn small-btn" onClick={() => void restoreTodo(t.id)}>
@@ -297,7 +306,7 @@ export function TodoPage() {
             {deletedTodos.length === 0 && <li className="muted list-empty">最近 30 天内没有已删除的待办</li>}
           </ul>
         ) : (
-          <ul className="todo-list">
+          <ul className="todo-list" role="listbox" aria-label="待办列表">
             {visible.map((todo) => (
               <TodoRow
                 key={todo.id}
@@ -453,15 +462,37 @@ function TodoRow(props: {
   // 提醒时间是否已过随时间变化
   useMinute();
   const overdue = !todo.done && todo.due !== null && todo.due < day;
+  const onRowKeyDown = (e: React.KeyboardEvent<HTMLLIElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      (e.currentTarget.nextElementSibling as HTMLElement | null)?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus();
+    }
+  };
   return (
-    <li className={`todo-row${selected ? " selected" : ""}${menuOpen ? " menu-target" : ""}${todo.done ? " done" : ""}`} onClick={onSelect} onContextMenu={props.onContextMenu}>
+    <li
+      className={`todo-row${selected ? " selected" : ""}${menuOpen ? " menu-target" : ""}${todo.done ? " done" : ""}`}
+      role="option"
+      aria-selected={selected}
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={onRowKeyDown}
+      onContextMenu={props.onContextMenu}
+    >
       <button
+        type="button"
         className={`check prio-${todo.priority}${todo.done ? " checked" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           onToggle();
         }}
-        aria-label={todo.done ? "标记为未完成" : "标记为完成"}
+        aria-label={todo.done ? `标记「${todo.title}」为未完成` : `标记「${todo.title}」为完成`}
       >
         {todo.done && <Check size={12} strokeWidth={3} />}
       </button>
@@ -544,10 +575,10 @@ function TodoRow(props: {
       </div>
       {props.onPlan && (
         <span className="row-actions todo-plan" onClick={(e) => e.stopPropagation()}>
-          <button className="btn small-btn" onClick={() => props.onPlan!(day)}>
+          <button type="button" className="btn small-btn" onClick={() => props.onPlan!(day)}>
             今天
           </button>
-          <button className="btn subtle small-btn" onClick={() => props.onPlan!(addDays(day, 1))}>
+          <button type="button" className="btn subtle small-btn" onClick={() => props.onPlan!(addDays(day, 1))}>
             明天
           </button>
         </span>
@@ -566,6 +597,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
   const [delegating, setDelegating] = useState(false);
   const [delegatingSelection, setDelegatingSelection] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
+  const deletedRef = useRef(false);
   const latest = useRef(draft);
   latest.current = draft;
 
@@ -576,6 +608,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
 
   const save = useCallback(
     async (next: Todo) => {
+      if (deletedRef.current) return;
       try {
         onSaved(await api.wsSaveTodo(todoInput(next)));
         setError(null);
@@ -588,6 +621,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
 
   /** 文字输入停顿后保存，其他修改立即保存。 */
   const update = (patch: Partial<Todo>, debounce = false) => {
+    if (deletedRef.current) return;
     const next = { ...latest.current, ...patch };
     setDraft(next);
     latest.current = next;
@@ -595,7 +629,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
     if (debounce) {
       timer.current = window.setTimeout(() => {
         timer.current = null;
-        void save(latest.current);
+        if (!deletedRef.current) void save(latest.current);
       }, 500);
     } else {
       timer.current = null;
@@ -627,18 +661,25 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
     () => () => {
       if (timer.current) {
         window.clearTimeout(timer.current);
-        void save(latest.current);
+        timer.current = null;
+        if (!deletedRef.current) void save(latest.current);
       }
     },
     [save],
   );
 
   const remove = async () => {
+    if (timer.current) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    deletedRef.current = true;
     try {
       await api.wsDeleteTodo(todo.id);
       void refreshAttention().catch(() => {});
       onDeleted();
     } catch (e) {
+      deletedRef.current = false;
       setError(errorMessage(e));
     }
   };
@@ -743,7 +784,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
                   {draft.refKey}
                   {draft.refTitle ? ` · ${draft.refTitle}` : ""}
                 </button>
-                <button className="btn subtle icon" title="取消关联" onClick={() => update({ refSystem: null, refKey: null, refTitle: null })}>
+                <button type="button" className="btn subtle icon" title="取消关联" aria-label="取消关联的合并请求" onClick={() => update({ refSystem: null, refKey: null, refTitle: null })}>
                   <X size={14} />
                 </button>
               </span>
@@ -755,11 +796,11 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
           <div className="prop-value grow">
             {linked ? (
               <span className="linked-issue">
-                <button className="link" onClick={() => navigate({ page: "jira", issueKey: linked.key })}>
+                <button type="button" className="link" onClick={() => navigate({ page: "jira", issueKey: linked.key })}>
                   {linked.key}
                 </button>
                 <span className="ellipsis">{linked.summary}</span>
-                <button className="btn subtle icon" title="取消关联" onClick={() => update({ refSystem: null, refKey: null, refTitle: null })}>
+                <button type="button" className="btn subtle icon" title="取消关联" aria-label={`取消关联问题 ${linked.key}`} onClick={() => update({ refSystem: null, refKey: null, refTitle: null })}>
                   <X size={14} />
                 </button>
               </span>
@@ -798,7 +839,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
       <Checklist items={draft.checklist} onChange={(checklist, debounce) => update({ checklist }, debounce)} />
 
       <div className="form-field">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div className="form-field-head">
           <span>备注</span>
           <label className="checkbox small">
             <input
@@ -813,6 +854,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
           <NoteEditor
             key={`${todo.id}-md`}
             docId={todo.id}
+            compact
             value={draft.notes}
             onChange={(notes) => update({ notes, markdownNotes: true }, true)}
             placeholder="支持 Markdown、截图粘贴、[[ 链接文档与 Jira 问题键…"
@@ -820,8 +862,9 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
               api.wsDoc(id).then(
                 (target) => {
                   if (target) navigate({ page: target.kind === "page" ? "kb" : "notes", docId: target.id });
+                  else toast("关联文档不存在或已被删除", true);
                 },
-                () => {},
+                (err) => toast(`无法打开关联文档：${errorMessage(err)}`, true),
               );
             }}
             onOpenIssue={(key) => navigate({ page: "jira", issueKey: key })}
@@ -855,31 +898,35 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
 
       <div className="todo-actions">
         {__SEEVON_INTELLIGENCE__ && (
-          <button className="btn primary" onClick={() => setDelegating(true)}>
+          <button type="button" className="btn primary" onClick={() => setDelegating(true)}>
             <Sparkles size={14} />
             交给 Seevon 执行
           </button>
         )}
         {!linked && !draft.refKey && isReady("jira") && (
-          <button className="btn" onClick={() => setPromoting(true)}>
+          <button type="button" className="btn" onClick={() => setPromoting(true)}>
             <CircleDot size={14} />
             创建为 Jira 问题
           </button>
         )}
         <span className="spacer" />
-        {!confirmDelete && <span className="muted small">创建于 {new Date(todo.createdAt).toLocaleString()}</span>}
+        {!confirmDelete && (
+          <span className="muted small">
+            创建于 <Time value={todo.createdAt} />
+          </span>
+        )}
         {confirmDelete ? (
           <span className="inline-confirm">
             {linked && <span className="muted small">{fromJiraSync(todo) ? "只删除待办，不影响 Jira 问题，之后也不会再自动添加" : "只删除待办，不影响 Jira 问题"}</span>}
-            <button className="btn danger small-btn" onClick={remove}>
+            <button type="button" className="btn danger small-btn" onClick={() => void remove()}>
               确认删除
             </button>
-            <button className="btn small-btn" onClick={() => setConfirmDelete(false)}>
+            <button type="button" className="btn small-btn" onClick={() => setConfirmDelete(false)}>
               取消
             </button>
           </span>
         ) : (
-          <button className="btn subtle" onClick={() => setConfirmDelete(true)}>
+          <button type="button" className="btn subtle" onClick={() => setConfirmDelete(true)}>
             <Trash2 size={14} />
             {linked || draft.refSystem === "gitlab" ? "删除待办" : "删除"}
           </button>
@@ -940,14 +987,15 @@ function Checklist({ items, onChange }: { items: ChecklistItem[]; onChange: (ite
           {items.map((item) => (
             <li key={item.id} className={item.done ? "done" : ""}>
               <button
+                type="button"
                 className={`check small${item.done ? " checked" : ""}`}
                 onClick={() => onChange(items.map((i) => (i.id === item.id ? { ...i, done: !i.done } : i)))}
-                aria-label={item.done ? "标记为未完成" : "标记为完成"}
+                aria-label={item.done ? `标记检查项「${item.text}」为未完成` : `标记检查项「${item.text}」为完成`}
               >
                 {item.done && <Check size={10} strokeWidth={3} />}
               </button>
-              <input value={item.text} onChange={(e) => onChange(items.map((i) => (i.id === item.id ? { ...i, text: e.target.value } : i)), true)} />
-              <button className="btn subtle icon" title="删除" onClick={() => onChange(items.filter((i) => i.id !== item.id))}>
+              <input value={item.text} aria-label="检查项内容" onChange={(e) => onChange(items.map((i) => (i.id === item.id ? { ...i, text: e.target.value } : i)), true)} />
+              <button type="button" className="btn subtle icon" title="删除检查项" aria-label={`删除检查项「${item.text}」`} onClick={() => onChange(items.filter((i) => i.id !== item.id))}>
                 <X size={13} />
               </button>
             </li>

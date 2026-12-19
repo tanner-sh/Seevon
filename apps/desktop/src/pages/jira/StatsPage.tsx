@@ -75,6 +75,8 @@ export function StatsPage() {
   const headerRange = stats?.period === period ? { from: stats.from, to: stats.to } : previewRange;
   const q = useMemo(() => queries(activeRange.from, activeRange.to), [activeRange]);
 
+  const [reloadSeq, setReloadSeq] = useState(0);
+
   useEffect(() => {
     if (!isReady("jira")) return;
     let alive = true;
@@ -95,7 +97,7 @@ export function StatsPage() {
     return () => {
       alive = false;
     };
-  }, [period, isReady, day]);
+  }, [period, isReady, day, reloadSeq]);
 
   if (!isReady("jira")) {
     return (
@@ -109,9 +111,9 @@ export function StatsPage() {
     <section className="page stats-page">
       <PageHeader title="统计" description="处理过：你修改过状态的问题；解决：这段时间内解决、经办人是你或由你流转的问题；解决用时：从创建到解决" />
       <div className="page-filter-row">
-        <div className="segmented">
+        <div className="segmented" role="tablist" aria-label="统计周期">
           {PERIODS.map((p) => (
-            <button key={p.id} className={period === p.id ? "active" : ""} onClick={() => setPeriod(p.id)}>
+            <button type="button" role="tab" aria-selected={period === p.id} key={p.id} className={period === p.id ? "active" : ""} onClick={() => setPeriod(p.id)}>
               {p.label}
             </button>
           ))}
@@ -120,7 +122,7 @@ export function StatsPage() {
           {headerRange.from} 至 {headerRange.to}
         </span>
       </div>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />}
       {!stats && !error && <Skeleton lines={8} height={18} />}
       {stats && <StatsBody stats={stats} range={activeRange} queries={q} loading={loading} />}
     </section>
@@ -164,7 +166,7 @@ function StatsBody({ stats, range, queries: q, loading }: { stats: JiraPersonalS
   const open = (jql: string) => navigate({ page: "jira", jql });
 
   return (
-    <div className={`stats-body${loading ? " refreshing" : ""}`}>
+    <div className={`stats-body${loading ? " refreshing" : ""}`} aria-busy={loading || undefined}>
       <div className="kpi-row">
         <Kpi label="处理过的问题" value={stats.handledTotal} onClick={() => open(q.handled)} />
         <Kpi label="解决的问题" value={stats.resolvedTotal} onClick={() => open(q.resolved)} />
@@ -242,7 +244,21 @@ function StatsBody({ stats, range, queries: q, loading }: { stats: JiraPersonalS
               const at = i.extra?.resolutiondate;
               const days = at ? (parseTime(at).getTime() - parseTime(i.created).getTime()) / DAY_MS : null;
               return (
-                <tr key={i.key} className={menus.target === i.key ? "menu-target" : undefined} onClick={() => navigate({ page: "jira", issueKey: i.key })} onContextMenu={(e) => menus.open(e, menus.issue(i), i.key)}>
+                <tr
+                  key={i.key}
+                  className={menus.target === i.key ? "menu-target" : undefined}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`打开 ${i.key} ${i.summary}`}
+                  onClick={() => navigate({ page: "jira", issueKey: i.key })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      navigate({ page: "jira", issueKey: i.key });
+                    }
+                  }}
+                  onContextMenu={(e) => menus.open(e, menus.issue(i), i.key)}
+                >
                   <td>
                     <span className="stats-issue">
                       <SysImg service="jira" src={i.issueType.iconUrl} className="icon16" />
@@ -375,7 +391,16 @@ function ColumnChart({ buckets }: { buckets: Bucket[] }) {
           const top = pad.top + plotH - h;
           const r = Math.min(4, h, barW / 2);
           return (
-            <g key={b.title} onPointerEnter={() => setHover(i)} onPointerLeave={() => setHover((v) => (v === i ? null : v))}>
+            <g
+              key={b.title}
+              tabIndex={0}
+              role="img"
+              aria-label={`${b.title}：解决 ${b.count} 个问题`}
+              onPointerEnter={() => setHover(i)}
+              onPointerLeave={() => setHover((v) => (v === i ? null : v))}
+              onFocus={() => setHover(i)}
+              onBlur={() => setHover((v) => (v === i ? null : v))}
+            >
               {/* 命中区域为整个分段，比柱子本身大 */}
               <rect x={pad.left + band * i} y={pad.top} width={band} height={plotH} fill="transparent" />
               {h > 0 && <path d={`M${x},${pad.top + plotH} V${top + r} Q${x},${top} ${x + r},${top} H${x + barW - r} Q${x + barW},${top} ${x + barW},${top + r} V${pad.top + plotH} Z`} className={`chart-bar${hover === i ? " hover" : ""}`} />}

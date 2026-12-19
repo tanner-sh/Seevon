@@ -1,7 +1,8 @@
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { BookOpen, CheckSquare, Link2, NotepadText, Sparkles, Square } from "lucide-react";
-import { api, TASKS_EVENT, type Backlink } from "../../api";
+import { api, errorMessage, TASKS_EVENT, type Backlink } from "../../api";
+import { ErrorBox } from "../../components/common";
 import { useWorkspaceRefresh } from "../../lib/workspace";
 import { useNav, type NavTarget } from "../../state/nav";
 
@@ -32,16 +33,25 @@ export function Backlinks(props: {
   const { navigate } = useNav();
   const key = `${props.system}:${props.itemKey}`;
   const [loaded, setLoaded] = useState<{ key: string; links: Backlink[] } | null>(null);
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const requestId = useRef(0);
   const links = loaded?.key === key ? loaded.links : null;
+  const activeError = error?.key === key ? error.message : null;
 
   const load = useCallback(() => {
     const id = ++requestId.current;
-    const apply = (raw: Backlink[]) => {
-      const links = __SEEVON_INTELLIGENCE__ ? raw : raw.filter((l) => l.kind !== "task" && l.itemType !== "task");
-      if (id === requestId.current) setLoaded({ key, links });
-    };
-    api.wsBacklinks(props.system, props.itemKey).then(apply, () => apply([]));
+    api.wsBacklinks(props.system, props.itemKey).then(
+      (raw) => {
+        const next = __SEEVON_INTELLIGENCE__ ? raw : raw.filter((l) => l.kind !== "task" && l.itemType !== "task");
+        if (id === requestId.current) {
+          setLoaded({ key, links: next });
+          setError(null);
+        }
+      },
+      (err) => {
+        if (id === requestId.current) setError({ key, message: errorMessage(err) });
+      },
+    );
   }, [key, props.system, props.itemKey]);
   useEffect(() => {
     load();
@@ -57,23 +67,25 @@ export function Backlinks(props: {
     onCount?.(links?.length ?? 0);
   }, [links, onCount]);
 
-  if (!links || (props.hideEmpty && links.length === 0 && !props.actions)) return null;
+  if (!activeError && (!links || (props.hideEmpty && links.length === 0 && !props.actions))) return null;
   return (
     <section className="block" id={props.id}>
       <div className="block-title">
         <h2>
           <Link2 size={16} className="muted" />
-          {props.title ?? "工作空间中的引用"} {links.length > 0 && <span className="count">{links.length}</span>}
+          {props.title ?? "工作空间中的引用"} {links && links.length > 0 && <span className="count">{links.length}</span>}
         </h2>
         {props.actions && <div className="block-actions">{props.actions}</div>}
       </div>
-      {links.length > 0 ? (
+      {activeError ? (
+        <ErrorBox message={activeError} onRetry={load} compact />
+      ) : links && links.length > 0 ? (
         <ul className="links">
           {links.map((l) => {
             const Icon = l.itemType === "todo" && !l.done ? Square : ICONS[l.kind];
             return (
               <li key={`${l.itemType}-${l.id}-${l.relation}`} className="backlink-row">
-                <button className="link-plain" onClick={() => navigate(backlinkTarget(l))}>
+                <button type="button" className="link-plain" onClick={() => navigate(backlinkTarget(l))}>
                   <Icon size={14} className="muted" />
                   <span className="muted small nowrap">{KIND_LABEL[l.kind]}</span>
                   <span className={`ellipsis grow${l.done ? " strike" : ""}`}>{l.title || "无标题"}</span>

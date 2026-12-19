@@ -1,5 +1,5 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, MessageSquarePlus } from "lucide-react";
+import { Fragment, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, MessageSquarePlus, WrapText } from "lucide-react";
 import type { FileDiff } from "../../api";
 import { CommentBox } from "../../components/CommentBox";
 
@@ -65,22 +65,84 @@ export interface DiffAnnotations {
 }
 
 export function DiffList({ diffs, annotations }: { diffs: FileDiff[]; annotations?: DiffAnnotations }) {
+  const idPrefix = useId();
+  const [nowrap, setNowrap] = useState(false);
+  const parsed = useMemo(() => diffs.map((d) => parseDiff(d.diff)), [diffs]);
+  const [openMap, setOpenMap] = useState<Record<number, boolean>>(() => {
+    const initial: Record<number, boolean> = {};
+    diffs.forEach((d, i) => {
+      const hasThreads = !!annotations?.threads && [...annotations.threads.keys()].some((k) => k.startsWith(`${d.newPath}\n`));
+      initial[i] = parsed[i].length <= COLLAPSE_ROWS || hasThreads;
+    });
+    return initial;
+  });
+
+  useEffect(() => {
+    setOpenMap(() => {
+      const next: Record<number, boolean> = {};
+      diffs.forEach((d, i) => {
+        const hasThreads = !!annotations?.threads && [...annotations.threads.keys()].some((k) => k.startsWith(`${d.newPath}\n`));
+        next[i] = parsed[i].length <= COLLAPSE_ROWS || hasThreads;
+      });
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [diffs]);
+
+  const allExpanded = diffs.length > 0 && diffs.every((_, i) => openMap[i] !== false);
+  const toggleAll = () => {
+    const target = !allExpanded;
+    const next: Record<number, boolean> = {};
+    diffs.forEach((_, i) => {
+      next[i] = target;
+    });
+    setOpenMap(next);
+  };
+
+  const jumpToFile = (index: number) => {
+    setOpenMap((prev) => ({ ...prev, [index]: true }));
+    requestAnimationFrame(() => {
+      document.getElementById(`${idPrefix}-diff-${index}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
+
   return (
     <div className="diff-list">
+      <div className="diff-toolbar">
+        <span className="muted small">共 {diffs.length} 个文件</span>
+        <span className="spacer" />
+        <button type="button" className={`btn subtle small-btn${nowrap ? " active" : ""}`} aria-pressed={nowrap} onClick={() => setNowrap((v) => !v)}>
+          <WrapText size={13} />
+          {nowrap ? "横向滚动" : "自动换行"}
+        </button>
+        {diffs.length > 1 && (
+          <button type="button" className="btn subtle small-btn" onClick={toggleAll}>
+            {allExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+            {allExpanded ? "全部折叠" : "全部展开"}
+          </button>
+        )}
+      </div>
       <ul className="diff-files">
         {diffs.map((d, i) => (
           <li key={i}>
-            <a href={`#diff-${i}`} onClick={(e) => {
-              e.preventDefault();
-              document.getElementById(`diff-${i}`)?.scrollIntoView({ behavior: "smooth" });
-            }}>
-              <FileBadge diff={d} /> {d.newPath}
-            </a>
+            <button type="button" className="diff-file-jump" onClick={() => jumpToFile(i)}>
+              <FileBadge diff={d} />
+              <span className="ellipsis">{d.newPath}</span>
+            </button>
           </li>
         ))}
       </ul>
       {diffs.map((d, i) => (
-        <FileDiffView key={i} id={`diff-${i}`} diff={d} annotations={annotations} />
+        <FileDiffView
+          key={i}
+          id={`${idPrefix}-diff-${i}`}
+          diff={d}
+          rows={parsed[i]}
+          open={openMap[i] !== false}
+          nowrap={nowrap}
+          onToggle={() => setOpenMap((prev) => ({ ...prev, [i]: !(prev[i] !== false) }))}
+          annotations={annotations}
+        />
       ))}
     </div>
   );
@@ -93,11 +155,9 @@ function FileBadge({ diff }: { diff: FileDiff }) {
   return <span className="badge">修改</span>;
 }
 
-function FileDiffView({ id, diff, annotations }: { id: string; diff: FileDiff; annotations?: DiffAnnotations }) {
-  const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
+function FileDiffView({ id, diff, rows, open, nowrap, onToggle, annotations }: { id: string; diff: FileDiff; rows: DiffRow[]; open: boolean; nowrap: boolean; onToggle: () => void; annotations?: DiffAnnotations }) {
   const threads = annotations?.threads;
   const hasThreads = useMemo(() => !!threads && [...threads.keys()].some((k) => k.startsWith(`${diff.newPath}\n`)), [threads, diff.newPath]);
-  const [open, setOpen] = useState(rows.length <= COLLAPSE_ROWS || hasThreads);
   const [composing, setComposing] = useState<number | null>(null);
   const onComment = annotations?.onComment;
   const added = rows.filter((r) => r.kind === "add").length;
@@ -105,12 +165,12 @@ function FileDiffView({ id, diff, annotations }: { id: string; diff: FileDiff; a
 
   return (
     <div className="file-diff" id={id}>
-      <button className="file-diff-header" onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="file-diff-header" aria-expanded={open} onClick={onToggle}>
         {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
         <FileBadge diff={diff} />
         <span className="ellipsis">{diff.renamedFile ? `${diff.oldPath} → ${diff.newPath}` : diff.newPath}</span>
         <span className="spacer" />
-        {hasThreads && <MessageSquarePlus size={14} className="muted" />}
+        {hasThreads && <MessageSquarePlus size={14} className="muted" aria-label="包含行内评论" />}
         <span className="diff-stat add">+{added}</span>
         <span className="diff-stat del">−{removed}</span>
       </button>
@@ -118,50 +178,58 @@ function FileDiffView({ id, diff, annotations }: { id: string; diff: FileDiff; a
         (rows.length === 0 ? (
           <p className="muted small diff-empty">没有可显示的文本改动（可能是二进制文件或改动过大）。</p>
         ) : (
-          <table className="diff-table">
-            <tbody>
-              {rows.map((r, i) => {
-                const key = rowKey(diff.newPath, r);
-                const thread = key ? threads?.get(key) : undefined;
-                return (
-                  <Fragment key={i}>
-                    <tr className={r.kind}>
-                      <td className="ln">{r.oldNo ?? ""}</td>
-                      <td className="ln">
-                        {r.newNo ?? ""}
-                        {onComment && key && (
-                          <button className="line-comment" title="评论这一行" onClick={() => setComposing(composing === i ? null : i)}>
-                            <MessageSquarePlus size={12} />
-                          </button>
-                        )}
-                      </td>
-                      <td className="mark">{r.kind === "add" ? "+" : r.kind === "del" ? "−" : ""}</td>
-                      <td className="src">{r.text}</td>
-                    </tr>
-                    {thread && (
-                      <tr className="diff-thread">
-                        <td colSpan={4}>{thread}</td>
-                      </tr>
-                    )}
-                    {composing === i && onComment && (
-                      <tr className="diff-thread">
-                        <td colSpan={4}>
-                          <CommentBox
-                            placeholder={`评论第 ${r.newNo ?? r.oldNo} 行（⌘↵ 发送，Esc 取消）`}
-                            onCancel={() => setComposing(null)}
-                            onSubmit={async (body) => {
-                              await onComment(diff, { oldLine: r.kind === "add" ? null : r.oldNo, newLine: r.kind === "del" ? null : r.newNo }, body);
-                              setComposing(null);
-                            }}
-                          />
+          <div className="diff-table-wrap">
+            <table className={`diff-table${nowrap ? " nowrap-diff" : ""}`}>
+              <tbody>
+                {rows.map((r, i) => {
+                  const key = rowKey(diff.newPath, r);
+                  const thread = key ? threads?.get(key) : undefined;
+                  return (
+                    <Fragment key={i}>
+                      <tr className={r.kind}>
+                        <td className="ln">{r.oldNo ?? ""}</td>
+                        <td className={`ln${onComment ? " ln-commentable" : ""}`}>
+                          {r.newNo ?? ""}
+                          {onComment && key && (
+                            <button
+                              type="button"
+                              className="line-comment"
+                              title="评论这一行"
+                              aria-label={`评论 ${diff.newPath} 第 ${r.newNo ?? r.oldNo} 行`}
+                              onClick={() => setComposing(composing === i ? null : i)}
+                            >
+                              <MessageSquarePlus size={12} />
+                            </button>
+                          )}
                         </td>
+                        <td className="mark">{r.kind === "add" ? "+" : r.kind === "del" ? "−" : ""}</td>
+                        <td className="src">{r.text}</td>
                       </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </tbody>
-          </table>
+                      {thread && (
+                        <tr className="diff-thread">
+                          <td colSpan={4}>{thread}</td>
+                        </tr>
+                      )}
+                      {composing === i && onComment && (
+                        <tr className="diff-thread">
+                          <td colSpan={4}>
+                            <CommentBox
+                              placeholder={`评论第 ${r.newNo ?? r.oldNo} 行（⌘↵ 发送，Esc 取消）`}
+                              onCancel={() => setComposing(null)}
+                              onSubmit={async (body) => {
+                                await onComment(diff, { oldLine: r.kind === "add" ? null : r.oldNo, newLine: r.kind === "del" ? null : r.newNo }, body);
+                                setComposing(null);
+                              }}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         ))}
     </div>
   );

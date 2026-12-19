@@ -115,8 +115,18 @@ export const APPROVAL_SUBJECT_LABELS: Record<string, string> = {
   delivery: "成果交付确认",
 };
 
+export const NODE_ATTEMPT_STATUS_LABELS: Record<string, string> = {
+  pending: "待调度",
+  running: "运行中",
+  succeeded: "已完成",
+  failed: "失败",
+  hibernated: "已休眠",
+  cancelled: "已取消",
+  unknown: "状态待核实",
+};
+
 export const TASK_QUEUE_HINT =
-  "支持交互快轨（Fast Thread）与多角色治理工作流：默认在独立 Git Worktree 沙箱中执行，须通过平台 D-10 独立验收后方可交付。";
+  "支持交互快轨（Fast Thread）与多角色治理工作流：默认在独立 Git Worktree 沙箱中执行，须通过平台独立验收后方可交付。";
 
 /** 校验最新验收结果是否通过所有必选检查且与当前候选哈希完全一致（PRD §12 / VAL-01）。 */
 export function isValidationPassed(result: ValidationResult | null | undefined): boolean {

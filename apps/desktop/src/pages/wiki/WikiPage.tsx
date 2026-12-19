@@ -94,20 +94,20 @@ export function WikiPage() {
   return (
     <ResizableSplit paneKey="wiki" label="Wiki 列表" listClassName="wiki-sidebar" list={<>
         <div className="list-toolbar">
-          <div className="segmented small-seg wiki-tabs">
-            <button className={tab === "recent" ? "active" : ""} onClick={() => switchTab("recent")}>
+          <div className="segmented small-seg wiki-tabs" role="tablist" aria-label="Wiki 浏览方式">
+            <button type="button" role="tab" aria-selected={tab === "recent"} className={tab === "recent" ? "active" : ""} onClick={() => switchTab("recent")}>
               <Clock3 size={13} />
               最近
             </button>
-            <button className={tab === "favorites" ? "active" : ""} onClick={() => switchTab("favorites")}>
+            <button type="button" role="tab" aria-selected={tab === "favorites"} className={tab === "favorites" ? "active" : ""} onClick={() => switchTab("favorites")}>
               <Star size={13} />
               收藏
             </button>
-            <button className={tab === "spaces" ? "active" : ""} onClick={() => switchTab("spaces")}>
+            <button type="button" role="tab" aria-selected={tab === "spaces"} className={tab === "spaces" ? "active" : ""} onClick={() => switchTab("spaces")}>
               <Folder size={13} />
               空间
             </button>
-            <button className={tab === "search" ? "active" : ""} onClick={() => switchTab("search")}>
+            <button type="button" role="tab" aria-selected={tab === "search"} className={tab === "search" ? "active" : ""} onClick={() => switchTab("search")}>
               <Search size={13} />
               搜索
             </button>
@@ -181,7 +181,7 @@ function RecentList({ selected, onOpen }: { selected: string | null; onOpen: (id
     <>
       {error && <ErrorBox message={error} onRetry={load} />}
       {!list && !error && (
-        <div style={{ padding: "8px 12px" }}>
+        <div className="list-skeleton-pad">
           <Skeleton lines={8} height={16} />
         </div>
       )}
@@ -318,8 +318,11 @@ function SpaceTree({ tree, selected, onOpen, onCreate }: { tree: SpaceTreeState;
     }
     if (!Array.isArray(list)) {
       return (
-        <li className="muted small" style={{ paddingLeft: 8 + depth * 14 }}>
-          {list.error}
+        <li className="wiki-tree-error small" style={{ paddingLeft: 8 + depth * 14 }}>
+          <span className="ellipsis grow">{list.error}</span>
+          <button type="button" className="btn subtle small-btn" onClick={() => tree.refreshChildren(id)}>
+            重试
+          </button>
         </li>
       );
     }
@@ -335,12 +338,8 @@ function SpaceTree({ tree, selected, onOpen, onCreate }: { tree: SpaceTreeState;
       return (
         <li key={node.id}>
           <div
-            className={itemClass("tree-item", selected === node.id, menus.target === node.id)}
+            className={itemClass("wiki-tree-row", selected === node.id, menus.target === node.id)}
             style={{ paddingLeft: 4 + depth * 14 }}
-            onClick={() => onOpen(node.id)}
-            onDoubleClick={(e) => {
-              if (!(e.target as Element).closest("button")) void openDetailWindow({ kind: "wiki", id: node.id })();
-            }}
             onContextMenu={(e) =>
               menus.open(
                 e,
@@ -353,31 +352,37 @@ function SpaceTree({ tree, selected, onOpen, onCreate }: { tree: SpaceTreeState;
                 node.id,
               )
             }
-            title={node.title}
           >
             {node.hasChildren ? (
               <button
+                type="button"
                 className="tree-toggle"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  tree.toggle(node.id);
-                }}
+                aria-label={open ? `收起 ${node.title}` : `展开 ${node.title}`}
+                aria-expanded={open}
+                onClick={() => tree.toggle(node.id)}
               >
                 {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </button>
             ) : (
-              <span className="tree-toggle">
+              <span className="tree-toggle" aria-hidden>
                 <FileText size={13} />
               </span>
             )}
-            <span className="ellipsis grow">{node.title}</span>
             <button
+              type="button"
+              className="wiki-tree-main"
+              onClick={() => onOpen(node.id)}
+              onDoubleClick={openDetailWindow({ kind: "wiki", id: node.id })}
+              title={node.title}
+            >
+              <span className="ellipsis grow">{node.title}</span>
+            </button>
+            <button
+              type="button"
               className="tree-add"
               title="新建子页面"
-              onClick={(e) => {
-                e.stopPropagation();
-                onCreate(space.key, node.id);
-              }}
+              aria-label={`在 ${node.title} 下新建子页面`}
+              onClick={() => onCreate(space.key, node.id)}
             >
               <Plus size={13} />
             </button>
@@ -394,16 +399,16 @@ function SpaceTree({ tree, selected, onOpen, onCreate }: { tree: SpaceTreeState;
         <div className="list-meta">
           <div className="input-icon">
             <Search size={14} />
-            <input value={filter} placeholder="筛选空间" onChange={(e) => setFilter(e.target.value)} />
+            <input value={filter} placeholder="筛选空间" aria-label="筛选空间" onChange={(e) => setFilter(e.target.value)} />
           </div>
-          <button className="btn subtle icon" title="刷新" onClick={tree.loadSpaces}>
+          <button type="button" className="btn subtle icon" title="刷新" aria-label="刷新空间列表" onClick={tree.loadSpaces}>
             <RefreshCw size={15} />
           </button>
         </div>
       </div>
       {tree.error && <ErrorBox message={tree.error} onRetry={tree.loadSpaces} />}
       {!tree.spaces && !tree.error && (
-        <div style={{ padding: "8px 12px" }}>
+        <div className="list-skeleton-pad">
           <Skeleton lines={8} height={16} />
         </div>
       )}
@@ -414,8 +419,7 @@ function SpaceTree({ tree, selected, onOpen, onCreate }: { tree: SpaceTreeState;
           return (
             <li key={s.key}>
               <div
-                className={itemClass("tree-item wiki-space", false, menus.target === id)}
-                onClick={() => tree.toggle(id)}
+                className={itemClass("wiki-tree-row wiki-space", false, menus.target === id)}
                 onContextMenu={(e) =>
                   menus.open(
                     e,
@@ -427,30 +431,35 @@ function SpaceTree({ tree, selected, onOpen, onCreate }: { tree: SpaceTreeState;
                     id,
                   )
                 }
-                title={s.description || s.name}
               >
-                <span className="tree-toggle">{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
-                <Globe size={13} className="muted" />
-                <span className="ellipsis grow">{s.name}</span>
+                <button
+                  type="button"
+                  className="wiki-tree-main"
+                  aria-expanded={open}
+                  onClick={() => tree.toggle(id)}
+                  title={s.description || s.name}
+                >
+                  <span className="tree-toggle" aria-hidden>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
+                  <Globe size={13} className="muted" />
+                  <span className="ellipsis grow">{s.name}</span>
+                </button>
                 {s.homepageId && (
                   <button
+                    type="button"
                     className="tree-add"
                     title="打开空间首页"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpen(s.homepageId!);
-                    }}
+                    aria-label={`打开 ${s.name} 空间首页`}
+                    onClick={() => onOpen(s.homepageId!)}
                   >
                     <BookText size={13} />
                   </button>
                 )}
                 <button
+                  type="button"
                   className="tree-add"
                   title="在空间顶层新建页面"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCreate(s.key, null);
-                  }}
+                  aria-label={`在 ${s.name} 空间顶层新建页面`}
+                  onClick={() => onCreate(s.key, null)}
                 >
                   <Plus size={13} />
                 </button>
@@ -484,6 +493,7 @@ function SearchPanel({ initial, spaces, selected, onOpen }: { initial?: string; 
   const [result, setResult] = useState<{ source: string; total: number; hits: WikiPageHit[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
   useEffect(() => {
     if (initial !== undefined) setText(initial);
@@ -497,6 +507,7 @@ function SearchPanel({ initial, spaces, selected, onOpen }: { initial?: string; 
     }
     let alive = true;
     setLoading(true);
+    setError(null);
     const timer = setTimeout(() => {
       api.wikiSearch({ text: q, space, days, mine }, server).then(
         (r) => {
@@ -516,7 +527,7 @@ function SearchPanel({ initial, spaces, selected, onOpen }: { initial?: string; 
       alive = false;
       clearTimeout(timer);
     };
-  }, [text, space, days, mine, server]);
+  }, [text, space, days, mine, server, reloadSeq]);
 
   const terms = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
@@ -560,7 +571,7 @@ function SearchPanel({ initial, spaces, selected, onOpen }: { initial?: string; 
           </div>
         )}
       </div>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />}
       <ul className="doc-list">
         {result?.hits.map((h) => (
           <li key={h.id}>

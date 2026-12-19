@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNav, type NavTarget } from "../state/nav";
 import {
+  AlertCircle,
   BookOpen,
   CheckSquare,
   CircleDot,
@@ -18,6 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Highlight, useUnifiedSearch } from "../lib/search";
+import { useOverlayFocus } from "../lib/useOverlayFocus";
 import { TaskStatusPillGate } from "./DelegateTaskGate";
 import { backlinkTarget } from "../pages/workspace/Backlinks";
 import { StatusPill } from "./common";
@@ -60,12 +62,24 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const { results, pending: searching, error } = useUnifiedSearch(query, 8);
   const [active, setActive] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const listId = useId();
   const searchable = query.trim().length >= 2 && !/^https?:\/\//.test(query.trim());
   const openSearchPage = () => {
     navigate({ page: "search", searchQuery: query.trim() });
     onClose();
   };
+
+  const { onKeyDown: onOverlayKeyDown } = useOverlayFocus({
+    containerRef: dialogRef,
+    initialFocusRef: inputRef,
+    trapFocus: true,
+    isModal: true,
+    restoreFocus: true,
+    onEscape: onClose,
+  });
 
   const navCommands = useMemo<NavCommand[]>(() => {
     const jiraReady = isReady("jira");
@@ -258,33 +272,51 @@ export function CommandPalette({
     listRef.current?.querySelector(".palette-item.active")?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
+  const activeItem = items[active];
+  const activeOptionId = activeItem ? `${listId}-opt-${active}` : undefined;
+
+  const onInputKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(a + 1, items.length - 1));
+      if (items.length > 0) setActive((a) => Math.min(a + 1, items.length - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => Math.max(a - 1, 0));
+      if (items.length > 0) setActive((a) => Math.max(a - 1, 0));
     } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       if (searchable) openSearchPage();
     } else if (e.key === "Enter") {
       e.preventDefault();
       items[active]?.run();
-    } else if (e.key === "Escape") {
-      onClose();
     }
   };
+
+  const footerError = error ?? (results?.errors.length ? results.errors.join("；") : null);
 
   let lastGroup = "";
   return (
     <div className="modal-backdrop palette-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-label="全局搜索">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局搜索"
+        onKeyDown={onOverlayKeyDown}
+      >
         <div className="palette-search">
           {searching ? <Loader2 size={18} className="spin" /> : <Search size={18} />}
           <input
-            autoFocus
+            ref={inputRef}
             className="palette-input"
+            role="combobox"
+            aria-label="全局搜索"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={activeOptionId}
+            aria-autocomplete="list"
             value={query}
             placeholder={
               __SEEVON_INTELLIGENCE__
@@ -292,33 +324,48 @@ export function CommandPalette({
                 : "搜索待办、笔记、知识库、Jira、Confluence、GitLab，或粘贴链接…"
             }
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={onKeyDown}
+            onKeyDown={onInputKeyDown}
           />
         </div>
-        <ul className="palette-list" ref={listRef}>
-          {items.map((item, index) => {
-            const header = item.group !== lastGroup ? item.group : null;
-            lastGroup = item.group;
-            return (
-              <li key={item.id}>
-                {header && <div className="palette-group">{header}</div>}
-                <button className={`palette-item${index === active ? " active" : ""}`} onMouseEnter={() => setActive(index)} onClick={item.run}>
-                  <item.icon size={15} />
-                  <span className="ellipsis grow">
-                    <Highlight text={item.title} query={searchable && item.group !== "搜索" ? query : ""} />
-                    {item.subtitle && <span className="muted small"> · {item.subtitle}</span>}
-                  </span>
-                  {item.extra}
-                </button>
-              </li>
-            );
-          })}
+        <ul id={listId} className="palette-list" role="listbox" aria-label="搜索结果" ref={listRef}>
+          {items.length === 0 ? (
+            <li className="empty small" role="presentation">
+              <span>{query.trim().length === 1 ? "至少输入 2 个字符以搜索工作空间与企业系统" : "没有找到匹配项"}</span>
+            </li>
+          ) : (
+            items.map((item, index) => {
+              const header = item.group !== lastGroup ? item.group : null;
+              lastGroup = item.group;
+              return (
+                <li key={item.id} role="presentation">
+                  {header && <div className="palette-group">{header}</div>}
+                  <button
+                    type="button"
+                    id={`${listId}-opt-${index}`}
+                    role="option"
+                    aria-selected={index === active}
+                    className={`palette-item${index === active ? " active" : ""}`}
+                    onMouseEnter={() => setActive(index)}
+                    onClick={item.run}
+                  >
+                    <item.icon size={15} />
+                    <span className="ellipsis grow">
+                      <Highlight text={item.title} query={searchable && item.group !== "搜索" ? query : ""} />
+                      {item.subtitle && <span className="muted small"> · {item.subtitle}</span>}
+                    </span>
+                    {item.extra}
+                  </button>
+                </li>
+              );
+            })
+          )}
         </ul>
         <div className="palette-footer muted small">
-          {error ? (
-            error
-          ) : results?.errors.length ? (
-            results.errors.join("；")
+          {footerError ? (
+            <div className="notice error small grow" role="alert">
+              <AlertCircle size={14} />
+              <span className="grow">{footerError}</span>
+            </div>
           ) : (
             <>
               <span><kbd>↑</kbd> <kbd>↓</kbd> 选择</span>

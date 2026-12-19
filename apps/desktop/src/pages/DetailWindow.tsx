@@ -50,7 +50,7 @@ async function navigateFromDetail(nav: NavTarget) {
 
 export function DetailWindow({ initial }: { initial: DetailWindowTarget }) {
   const [target, setTarget] = useState(initial);
-  useReminderIssueChanges(initial.kind === "jira", initial.kind === "jira" ? initial.key : undefined);
+  useReminderIssueChanges(target.kind === "jira", target.kind === "jira" ? target.key : undefined);
   useEffect(() => {
     let active = true;
     const subscription = getCurrentWindow().listen<DetailWindowTarget>(DETAIL_LOCATION_EVENT, ({ payload }) => {
@@ -69,7 +69,7 @@ export function DetailWindow({ initial }: { initial: DetailWindowTarget }) {
         <DetailWindowContext.Provider value={target}>
           <MenuHost>
             <main className="detail-pane standalone-detail">
-              <ErrorBoundary resetKey={target.kind}>
+              <ErrorBoundary resetKey={navKey}>
                 <Suspense fallback={<div className="detail-body"><Spinner /></div>}>
                   <Detail target={target} />
                 </Suspense>

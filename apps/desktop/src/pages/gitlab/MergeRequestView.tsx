@@ -7,7 +7,7 @@ import {
   GitPullRequestClosed, LoaderCircle, MessageSquare, MoreHorizontal, NotepadText, Pencil, RefreshCw, Reply, Sparkles, ThumbsUp, Trash2, Undo2,
 } from "lucide-react";
 import { api, errorMessage, type Approvals, type Branch, type Commit, type Discussion, type FileDiff, type GlProjectRef, type GlUser, type MergeRequest, type MrNote } from "../../api";
-import { Avatar, ErrorBox, Modal, Skeleton, Spinner } from "../../components/common";
+import { Avatar, ErrorBox, ExternalWriteError, Modal, Skeleton } from "../../components/common";
 import { CommentBox } from "../../components/CommentBox";
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { contributeMenu } from "../../components/MenuHost";
@@ -16,6 +16,7 @@ import { guarded, toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
 import { formatTime } from "../../lib/format";
 import { gitlabMarkdown } from "../../lib/gitlabMarkdown";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
@@ -111,6 +112,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
   const [commits, setCommits] = useState<Commit[] | null>(null);
   const [changes, setChanges] = useState<{ diffs: FileDiff[]; overflow: boolean } | null>(null);
   const [subError, setSubError] = useState<string | null>(null);
+  const [subReloadSeq, setSubReloadSeq] = useState(0);
   const [merging, setMerging] = useState(false);
   const [editing, setEditing] = useState(false);
   const [delegating, setDelegating] = useState(false);
@@ -146,7 +148,7 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
     setSubError(null);
     if (tab === "commits" && !commits) api.glMrCommits(mr.projectId, iid).then(setCommits, (e) => setSubError(errorMessage(e)));
     if (tab === "changes" && !changes) api.glMrChanges(mr.projectId, iid).then(setChanges, (e) => setSubError(errorMessage(e)));
-  }, [tab, mr, iid, commits, changes]);
+  }, [tab, mr, iid, commits, changes, subReloadSeq]);
 
   const updated = (next: MergeRequest) => {
     setMr(next);
@@ -291,15 +293,15 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
       <header className="issue-header">
         <div className="issue-header-top">
           {onBack && <BackButton onBack={onBack} />}
-          <button className="link" onClick={() => navigate({ page: "gitlab", projectId: mr.projectId })} title="打开项目">
+          <button type="button" className="link" onClick={() => navigate({ page: "gitlab", projectId: mr.projectId })} title="打开项目">
             {projectPath}
           </button>
           <span>!{mr.iid}</span>
           <span className="spacer" />
-          <button className="btn subtle icon" title="刷新" onClick={refresh}>
+          <button type="button" className="btn subtle icon" title="刷新" aria-label="刷新合并请求" onClick={refresh}>
             <RefreshCw size={14} />
           </button>
-          <button className="btn subtle icon" title="在浏览器中打开" onClick={() => openUrl(mr.webUrl)}>
+          <button type="button" className="btn subtle icon" title="在浏览器中打开" aria-label="在浏览器中打开合并请求" onClick={() => openUrl(mr.webUrl)}>
             <ExternalLink size={14} />
           </button>
         </div>
@@ -317,13 +319,13 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
             <code title="源分支">{mr.sourceBranch}</code>
             <span>→</span>
             <code title="目标分支">{mr.targetBranch}</code>
-            <button className="btn subtle icon small-icon" title="复制源分支名" onClick={copy(mr.sourceBranch, "已复制分支名")}>
+            <button type="button" className="btn subtle icon small-icon" title="复制源分支名" aria-label="复制源分支名" onClick={copy(mr.sourceBranch, "已复制分支名")}>
               <Copy size={12} />
             </button>
           </span>
         </div>
         <div className="issue-actions">
-          <div className="segmented">
+          <div className="segmented" role="tablist" aria-label="合并请求视图">
             {(
               [
                 ["overview", `概览${discussions && discussions.some((d) => !d.notes[0]?.system) ? ` ${discussions.filter((d) => !d.notes[0]?.system).length}` : ""}`, MessageSquare],
@@ -331,63 +333,43 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
                 ["changes", `改动${mr.changesCount ? ` ${mr.changesCount}` : ""}`, FileDiffIcon],
               ] as const
             ).map(([id, label, Icon]) => (
-              <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
+              <button type="button" role="tab" aria-selected={tab === id} key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
                 <Icon size={14} />
                 {label}
               </button>
             ))}
           </div>
           <span className="spacer" />
-          <button
-            className="btn"
-            onClick={guarded(async () => {
-              await addMrTodo(mr);
-              toast("已添加待办");
-            })}
-          >
-            <CheckSquare size={14} />
-            添加待办
-          </button>
-          <button
-            className="btn"
-            onClick={guarded(async () => {
-              const doc = await createMrNote(mr);
-              navigate({ page: "notes", docId: doc.id });
-            })}
-          >
-            <NotepadText size={14} />
-            写笔记
-          </button>
           {__SEEVON_INTELLIGENCE__ && (
-            <button className="btn" onClick={() => setDelegating(true)}>
+            <button type="button" className="btn" onClick={() => setDelegating(true)}>
               <Sparkles size={14} />
               交给 Seevon 执行
             </button>
           )}
           {mr.state === "opened" && approvals?.userCanApprove && !approvals.userHasApproved && (
-            <button className="btn" disabled={busy} onClick={() => approve(true)}>
+            <button type="button" className="btn" disabled={busy} onClick={() => approve(true)}>
               <ThumbsUp size={14} />
               批准
             </button>
           )}
           {mr.state === "opened" && approvals?.userHasApproved && (
-            <button className="btn" disabled={busy} onClick={() => approve(false)}>
+            <button type="button" className="btn" disabled={busy} onClick={() => approve(false)}>
               <Undo2 size={14} />
               取消批准
             </button>
           )}
           {mr.state === "opened" && mr.canMerge && (
-            <button className="btn primary" disabled={busy || !mergeable(mr)} title={mergeable(mr) ? "" : mergeBlocker(mr)} onClick={() => setMerging(true)}>
+            <button type="button" className="btn primary" disabled={busy || !mergeable(mr)} title={mergeable(mr) ? "" : mergeBlocker(mr)} onClick={() => setMerging(true)}>
               <GitMerge size={14} />
               合并
             </button>
           )}
           {mr.state === "closed" && (
-            <button className="btn" disabled={busy} onClick={() => setState("reopen")}>
+            <button type="button" className="btn" disabled={busy} onClick={() => setState("reopen")}>
               重新打开
             </button>
           )}
-          <button className={`btn subtle icon${moreMenu.target === "more" ? " active" : ""}`} title="更多" onClick={(e) => moreMenu.open(e, moreEntries, "more")}>
+          <button type="button" className={`btn subtle icon${moreMenu.target === "more" ? " active" : ""}`} title="更多操作" aria-label="更多操作" onClick={(e) => moreMenu.open(e, moreEntries, "more")}>
             <MoreHorizontal size={16} />
           </button>
         </div>
@@ -448,19 +430,49 @@ export function MergeRequestView({ mrRef, onBack, onChanged }: { mrRef: MrRef; o
         </>
       )}
 
-      {tab === "commits" && <CommitsPane projectId={mr.projectId} projectPath={projectPath} commits={commits} error={subError} />}
+      {tab === "commits" && <CommitsPane projectId={mr.projectId} projectPath={projectPath} commits={commits} error={subError} onRetry={() => setSubReloadSeq((n) => n + 1)} />}
 
       {tab === "changes" && (
         <section className="block">
-          {subError && <ErrorBox message={subError} />}
-          {!changes && !subError && <Spinner />}
+          {subError && <ErrorBox message={subError} onRetry={() => setSubReloadSeq((n) => n + 1)} />}
+          {!changes && !subError && <Skeleton lines={8} height={20} />}
           {changes?.overflow && <p className="muted small">改动过多，只显示了部分文件。</p>}
           {changes && (changes.diffs.length === 0 ? <p className="muted">没有改动。</p> : <DiffList diffs={changes.diffs} annotations={annotations} />)}
-          {annotations?.onComment && changes && changes.diffs.length > 0 && <p className="muted small">鼠标移到行号上，点击出现的按钮即可评论这一行。</p>}
+          {annotations?.onComment && changes && changes.diffs.length > 0 && <p className="muted small">鼠标移到行号上或使用键盘 Tab 聚焦行号按钮，即可评论这一行。</p>}
         </section>
       )}
 
-      <Backlinks system="gitlab" itemKey={mrRefKey} title="关联工作对象" hideEmpty />
+      <Backlinks
+        system="gitlab"
+        itemKey={mrRefKey}
+        title="工作空间"
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn small-btn"
+              onClick={guarded(async () => {
+                await addMrTodo(mr);
+                toast("已添加待办");
+              })}
+            >
+              <CheckSquare size={13} />
+              添加待办
+            </button>
+            <button
+              type="button"
+              className="btn small-btn"
+              onClick={guarded(async () => {
+                const doc = await createMrNote(mr);
+                navigate({ page: "notes", docId: doc.id });
+              })}
+            >
+              <NotepadText size={13} />
+              写笔记
+            </button>
+          </>
+        }
+      />
 
       {merging && (
         <MergeDialog
@@ -553,44 +565,36 @@ function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approval
         </li>
       ))}
       {headPipeline && (
-        <li
-          className={pipeOk === true ? "ok" : pipeOk === false ? "bad" : ""}
-          style={{ cursor: "pointer" }}
-          role="button"
-          tabIndex={0}
-          onClick={() => setPipelineExpanded((v) => !v)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setPipelineExpanded((v) => !v);
-            }
-          }}
-          title={pipelineExpanded ? "点击收起流水线 Job 明细" : "点击展开流水线 Job 明细"}
-        >
-          {pipeOk === true ? (
-            <CheckCircle2 size={15} />
-          ) : pipeOk === false ? (
-            <CircleAlert size={15} />
-          ) : (
-            <LoaderCircle size={15} className={headPipeline.status === "running" ? "spin" : undefined} />
-          )}
-          <span>
-            {PIPELINE_LABELS[headPipeline.status] ?? `流水线：${headPipeline.status}`}（#{headPipeline.id}）
-          </span>
-          <span className="muted small" style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-            {pipelineExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            {pipelineExpanded ? "收起 Job 明细" : "查看 Job 明细"}
-          </span>
-          <span className="spacer" />
+        <li className={`${pipeOk === true ? "ok" : pipeOk === false ? "bad" : ""} mr-status-pipeline`}>
+          <button
+            type="button"
+            className="mr-status-toggle"
+            aria-expanded={pipelineExpanded}
+            onClick={() => setPipelineExpanded((v) => !v)}
+            title={pipelineExpanded ? "点击收起流水线 Job 明细" : "点击展开流水线 Job 明细"}
+          >
+            {pipeOk === true ? (
+              <CheckCircle2 size={15} />
+            ) : pipeOk === false ? (
+              <CircleAlert size={15} />
+            ) : (
+              <LoaderCircle size={15} className={headPipeline.status === "running" ? "spin" : undefined} />
+            )}
+            <span>
+              {PIPELINE_LABELS[headPipeline.status] ?? `流水线：${headPipeline.status}`}（#{headPipeline.id}）
+            </span>
+            <span className="muted small mr-status-toggle-hint">
+              {pipelineExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              {pipelineExpanded ? "收起 Job 明细" : "查看 Job 明细"}
+            </span>
+          </button>
           {headPipeline.webUrl && (
             <button
               type="button"
               className="btn subtle icon small-icon"
               title="在浏览器中打开流水线"
-              onClick={(e) => {
-                e.stopPropagation();
-                void openUrl(headPipeline.webUrl!);
-              }}
+              aria-label={`在浏览器中打开流水线 #${headPipeline.id}`}
+              onClick={() => void openUrl(headPipeline.webUrl!)}
             >
               <ExternalLink size={13} />
             </button>
@@ -598,7 +602,7 @@ function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approval
         </li>
       )}
       {headPipeline && pipelineExpanded && (
-        <li style={{ display: "block", paddingTop: 2 }}>
+        <li className="mr-status-jobs">
           <PipelineJobsPanel projectId={mr.projectId} pipelineId={headPipeline.id} />
         </li>
       )}
@@ -606,13 +610,13 @@ function StatusPanel({ mr, approvals, unresolved }: { mr: MergeRequest; approval
   );
 }
 
-function CommitsPane({ projectId, projectPath, commits, error }: { projectId: number; projectPath: string; commits: Commit[] | null; error: string | null }) {
+function CommitsPane({ projectId, projectPath, commits, error, onRetry }: { projectId: number; projectPath: string; commits: Commit[] | null; error: string | null; onRetry: () => void }) {
   const [selected, setSelected] = useState<string | null>(null);
   if (selected) return <CommitDetailView projectId={projectId} projectPath={projectPath} sha={selected} onBack={() => setSelected(null)} />;
   return (
     <section className="block">
-      {error && <ErrorBox message={error} />}
-      {!commits && !error && <Spinner />}
+      {error && <ErrorBox message={error} onRetry={onRetry} />}
+      {!commits && !error && <Skeleton lines={6} height={26} />}
       {commits && <CommitList projectId={projectId} commits={commits} onOpen={setSelected} />}
     </section>
   );
@@ -716,10 +720,10 @@ function Thread({ discussion: d, actions, compact, outdated, onShowDiff }: { dis
               <span className="spacer" />
               {actions.me?.id === n.author.id && editing !== n.id && (
                 <>
-                  <button className="btn subtle icon small-icon" title="编辑" onClick={() => setEditing(n.id)}>
+                  <button type="button" className="btn subtle icon small-icon" title="编辑评论" aria-label="编辑评论" onClick={() => setEditing(n.id)}>
                     <Pencil size={13} />
                   </button>
-                  <button className="btn subtle icon small-icon" title="删除" onClick={() => actions.remove(d, n).catch((e) => toast(errorMessage(e), true))}>
+                  <button type="button" className="btn subtle icon small-icon" title="删除评论" aria-label="删除评论" onClick={() => actions.remove(d, n).catch((e) => toast(errorMessage(e), true))}>
                     <Trash2 size={13} />
                   </button>
                 </>
@@ -768,32 +772,41 @@ function Thread({ discussion: d, actions, compact, outdated, onShowDiff }: { dis
 function MergeDialog({ mr, approvals, unresolved, onClose, onMerged }: { mr: MergeRequest; approvals: Approvals | null; unresolved: number; onClose: () => void; onMerged: (mr: MergeRequest) => void }) {
   const [squash, setSquash] = useState(mr.squash);
   const [removeSource, setRemoveSource] = useState(mr.forceRemoveSourceBranch ?? false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
   const submit = async () => {
-    setSubmitting(true);
-    setError(null);
+    const merged = await mutation.run(() => api.glMrMerge(mr.projectId, mr.iid, { squash, removeSourceBranch: removeSource, sha: mr.sha }));
+    if (merged) onMerged(merged);
+  };
+
+  const verifyMerge = async () => {
     try {
-      onMerged(await api.glMrMerge(mr.projectId, mr.iid, { squash, removeSourceBranch: removeSource, sha: mr.sha }));
+      const fresh = await api.glMergeRequest(mr.projectId, mr.iid);
+      if (fresh.state === "merged") {
+        toast(`已核对：!${mr.iid} 已合并到 ${fresh.targetBranch}`);
+        onMerged(fresh);
+      } else {
+        toast(`已核对：!${mr.iid} 当前状态为「${STATE_LABELS[fresh.state] ?? fresh.state}」`);
+        mutation.clearError();
+      }
     } catch (e) {
-      setError(errorMessage(e));
-      setSubmitting(false);
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
 
   return (
     <Modal
       title={`合并 !${mr.iid}`}
+      busy={mutation.busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={mutation.busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={submitting} onClick={submit}>
+          <button type="button" className="btn primary" disabled={mutation.busy} onClick={() => void submit()}>
             <GitMerge size={14} />
-            {submitting ? "合并中…" : "合并"}
+            {mutation.busy ? "合并中…" : "合并"}
           </button>
         </>
       }
@@ -814,7 +827,7 @@ function MergeDialog({ mr, approvals, unresolved, onClose, onMerged }: { mr: Mer
       </label>
       <p className="muted small">只在合并请求仍是当前看到的版本时合并；如果期间有人推送了新提交，会提示失败，刷新后再看。</p>
       {mr.mergeStatus !== "can_be_merged" && <p className="muted small">GitLab 还没检查是否有冲突，合并时会检查；有冲突会提示失败。</p>}
-      {error && <ErrorBox message={error} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyMerge()} verifyLabel="核对合并状态" />}
     </Modal>
   );
 }
@@ -824,8 +837,7 @@ function EditDialog({ mr, onClose, onSaved }: { mr: MergeRequest; onClose: () =>
   const [description, setDescription] = useState(mr.description);
   const [target, setTarget] = useState(mr.targetBranch);
   const [branches, setBranches] = useState<Branch[] | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
   useEffect(() => {
     api.glBranches(mr.projectId).then(setBranches, () => setBranches([]));
@@ -833,19 +845,23 @@ function EditDialog({ mr, onClose, onSaved }: { mr: MergeRequest; onClose: () =>
 
   const dirty = title !== mr.title || description !== mr.description || target !== mr.targetBranch;
   const submit = async () => {
-    setSubmitting(true);
-    setError(null);
+    const saved = await mutation.run(() =>
+      api.glMrUpdate(mr.projectId, mr.iid, {
+        title: title !== mr.title ? title : undefined,
+        description: description !== mr.description ? description : undefined,
+        targetBranch: target !== mr.targetBranch ? target : undefined,
+      }),
+    );
+    if (saved) onSaved(saved);
+  };
+
+  const verifyUpdate = async () => {
     try {
-      onSaved(
-        await api.glMrUpdate(mr.projectId, mr.iid, {
-          title: title !== mr.title ? title : undefined,
-          description: description !== mr.description ? description : undefined,
-          targetBranch: target !== mr.targetBranch ? target : undefined,
-        }),
-      );
+      const fresh = await api.glMergeRequest(mr.projectId, mr.iid);
+      toast(`已核对 !${mr.iid} 远端状态`);
+      onSaved(fresh);
     } catch (e) {
-      setError(errorMessage(e));
-      setSubmitting(false);
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
 
@@ -854,14 +870,15 @@ function EditDialog({ mr, onClose, onSaved }: { mr: MergeRequest; onClose: () =>
       title={`编辑 !${mr.iid}`}
       wide
       dirty={dirty}
+      busy={mutation.busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={mutation.busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!dirty || !title.trim() || submitting} onClick={submit}>
-            {submitting ? "保存中…" : "保存"}
+          <button type="button" className="btn primary" disabled={!dirty || !title.trim() || mutation.busy} onClick={() => void submit()}>
+            {mutation.busy ? "保存中…" : "保存"}
           </button>
         </>
       }
@@ -885,7 +902,7 @@ function EditDialog({ mr, onClose, onSaved }: { mr: MergeRequest; onClose: () =>
         <span>描述（Markdown）</span>
         <textarea rows={10} value={description} onChange={(e) => setDescription(e.target.value)} />
       </label>
-      {error && <ErrorBox message={error} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyUpdate()} verifyLabel="核对远端状态" />}
     </Modal>
   );
 }

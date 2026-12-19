@@ -15,7 +15,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api, errorMessage, type AttentionItem, type Todo } from "../../api";
-import { ErrorBox, Skeleton } from "../../components/common";
+import { Badge, ErrorBox, Skeleton, type SemanticTone } from "../../components/common";
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import {
   attentionTarget,
@@ -112,11 +112,11 @@ export function AttentionCard() {
         <h2>
           需要关注 {items.length > 0 && <span className="count">{items.length}</span>}
         </h2>
-        <button className="btn subtle icon" title="刷新" onClick={refresh} disabled={loading}>
+        <button type="button" className="btn subtle icon" title="刷新" aria-label="刷新需要关注列表" onClick={() => void refresh()} disabled={loading}>
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
       </div>
-      {error && <ErrorBox message={error} compact />}
+      {error && <ErrorBox message={error} onRetry={() => void refresh()} compact />}
       {view?.notes.map((n) => (
         <p key={n} className="notice warn small">
           {n}
@@ -125,43 +125,63 @@ export function AttentionCard() {
       {!view && !error && <Skeleton lines={3} />}
       {items.length > 0 && (
         <ul className="attention-list">
-          {items.map((item) => (
-            <li
-              key={item.id}
-              className={`attention-row${contextMenu.target === item.id ? " menu-target" : ""}`}
-              onContextMenu={(e) => contextMenu.open(e, moreMenu(item), item.id)}
-            >
-              <ItemIcon item={item} />
-              <div className="attention-text">
-                <button className="link-plain ellipsis attention-title" onClick={() => open(item)}>
-                  {item.title || "无标题"}
-                </button>
-                {item.reason && <span className="muted small ellipsis">{item.reason}</span>}
-              </div>
-              {item.at > 0 && <span className="muted small nowrap"><Time value={item.at} /></span>}
-              <span className="row-actions">
-                {item.source === "task" || item.source === "todo" ? (
-                  <button className="btn small-btn" onClick={() => open(item)}>
-                    去处理
-                  </button>
-                ) : (
-                  <>
-                    <button className="btn small-btn" title="转为今天的待办" onClick={() => toTodo(item, day)}>
-                      今天
+          {items.map((item) => {
+            const sourceMeta = sourceBadge(item);
+            return (
+              <li
+                key={item.id}
+                className={`attention-row${contextMenu.target === item.id ? " menu-target" : ""}`}
+                onContextMenu={(e) => contextMenu.open(e, moreMenu(item), item.id)}
+              >
+                <ItemIcon item={item} />
+                <div className="attention-text">
+                  <div className="attention-title-row">
+                    <Badge tone={sourceMeta.tone} size="sm" className="attention-source">
+                      {sourceMeta.label}
+                    </Badge>
+                    <button type="button" className="link-plain ellipsis attention-title" onClick={() => open(item)}>
+                      {item.title || "无标题"}
                     </button>
-                    {item.activityIds.length > 0 && (
-                      <button className="btn subtle icon" title="标记源动态已读" onClick={() => run(() => markAttentionActivityRead(item))}>
-                        <Check size={15} />
+                  </div>
+                  {item.reason && <span className="muted small ellipsis">{item.reason}</span>}
+                </div>
+                {item.at > 0 && <span className="muted small nowrap"><Time value={item.at} /></span>}
+                <span className="row-actions">
+                  {item.source === "task" || item.source === "todo" ? (
+                    <button type="button" className="btn small-btn" onClick={() => open(item)}>
+                      去处理
+                    </button>
+                  ) : (
+                    <>
+                      <button type="button" className="btn small-btn" title="转为今天的待办" onClick={() => toTodo(item, day)}>
+                        今天
                       </button>
-                    )}
-                    <button className="btn subtle icon" title="更多" onClick={(e) => contextMenu.open(e, moreMenu(item), item.id)}>
-                      <ChevronDown size={14} />
-                    </button>
-                  </>
-                )}
-              </span>
-            </li>
-          ))}
+                      {item.activityIds.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn subtle icon"
+                          title="标记源动态已读"
+                          aria-label={`标记「${item.title || "无标题"}」源动态已读`}
+                          onClick={() => run(() => markAttentionActivityRead(item))}
+                        >
+                          <Check size={15} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn subtle icon"
+                        title="更多操作"
+                        aria-label={`「${item.title || "无标题"}」更多操作`}
+                        onClick={(e) => contextMenu.open(e, moreMenu(item), item.id)}
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                    </>
+                  )}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
       {contextMenu.menu}
@@ -201,6 +221,15 @@ export function AttentionCalm() {
       没有需要关注的事项
     </button>
   );
+}
+
+function sourceBadge(item: AttentionItem): { label: string; tone: SemanticTone } {
+  if (__SEEVON_INTELLIGENCE__ && item.source === "task") return { label: "任务", tone: "accent" };
+  if (item.source === "todo") return { label: "待办", tone: "warn" };
+  if (item.source === "due") return { label: "到期", tone: "error" };
+  if (item.source === "mr") return { label: "待审 MR", tone: "warn" };
+  if (item.system === "wiki") return { label: "Wiki", tone: "info" };
+  return { label: "动态", tone: "info" };
 }
 
 function ItemIcon({ item }: { item: AttentionItem }) {

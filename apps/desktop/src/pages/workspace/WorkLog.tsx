@@ -154,13 +154,15 @@ export function ReportDialog({ day, text, onClose }: { day: string; text: string
     <Modal
       title={`日报 · ${day}`}
       onClose={onClose}
+      dirty={value !== text}
       footer={
         <>
           <span className="muted small grow">可以先修改再复制</span>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose}>
             关闭
           </button>
           <button
+            type="button"
             className="btn primary"
             onClick={() =>
               void copyText(value).then(() => {
@@ -175,7 +177,7 @@ export function ReportDialog({ day, text, onClose }: { day: string; text: string
         </>
       }
     >
-      <textarea className="report-text" rows={16} value={value} onChange={(e) => setValue(e.target.value)} />
+      <textarea className="report-text" rows={16} value={value} aria-label={`日报正文 ${day}`} onChange={(e) => setValue(e.target.value)} />
     </Modal>
   );
 }

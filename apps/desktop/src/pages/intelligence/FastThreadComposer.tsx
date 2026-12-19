@@ -4,8 +4,10 @@ import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
+  AlertTriangle,
   AtSign,
   Bot,
+  ChevronDown,
   FolderGit2,
   GitBranch,
   Loader2,
@@ -29,6 +31,7 @@ import {
   type Todo,
   type WorkspacePreview,
 } from "../../api";
+import { ErrorBox } from "../../components/common";
 import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { toast } from "../../components/Toast";
 import { CreateTaskGroupDialog } from "./TaskGroupsPanel";
@@ -54,13 +57,16 @@ interface Props {
 }
 
 /**
- * 极速会话快轨发起框（PRD §4.2 / §5.1 / §5.2）：
+ * 极速会话快轨发起框：
  * 单框输入目标、`⌘Enter` 秒级拉起隔离会话、支持 `@` 引用待办/笔记/知识库/Jira 上下文。
+ * compact 模式下采用渐进披露，默认仅保留核心入口与折叠策略摘要。
  */
 export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props) {
   const { isReady } = useSettings();
   const jiraReady = isReady("jira");
+  const rootRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const mentionTriggerPos = useRef<number | null>(null);
 
   const [objective, setObjective] = useState("");
   const [track, setTrack] = useState<ExecutionTrack>("fast_thread");
@@ -87,10 +93,12 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
   const [profileId, setProfileId] = useState("");
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [contextRefs, setContextRefs] = useState<ContextPickItem[]>([]);
+  const [showStrategy, setShowStrategy] = useState(false);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerItems, setPickerItems] = useState<ContextPickItem[]>([]);
+  const [pickerActiveIdx, setPickerActiveIdx] = useState(0);
   const [pickerLoading, setPickerLoading] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -120,6 +128,18 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        mentionTriggerPos.current = null;
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [pickerOpen]);
 
   useEffect(() => {
     if (!pickerOpen) return;
@@ -157,6 +177,7 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           results.push({ ref: `jira:${iss.key}`, label: `${iss.key} · ${iss.summary}`, badge: "Jira" });
         }
         setPickerItems(results.slice(0, 24));
+        setPickerActiveIdx(0);
       })
       .finally(() => {
         if (active) setPickerLoading(false);
@@ -166,11 +187,24 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
     };
   }, [pickerOpen, pickerQuery, jiraReady]);
 
-  const addContextRef = (item: ContextPickItem) => {
-    setContextRefs((prev) => (prev.some((x) => x.ref === item.ref) ? prev : [...prev, item]));
+  const closePicker = (restoreFocus = true) => {
+    mentionTriggerPos.current = null;
     setPickerOpen(false);
     setPickerQuery("");
-    textareaRef.current?.focus();
+    if (restoreFocus) {
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  };
+
+  const addContextRef = (item: ContextPickItem) => {
+    const triggerPos = mentionTriggerPos.current;
+    if (triggerPos !== null) {
+      setObjective((prev) =>
+        prev[triggerPos] === "@" ? prev.slice(0, triggerPos) + prev.slice(triggerPos + 1) : prev,
+      );
+    }
+    setContextRefs((prev) => (prev.some((x) => x.ref === item.ref) ? prev : [...prev, item]));
+    closePicker(true);
   };
 
   const removeContextRef = (ref: string) => {
@@ -262,8 +296,125 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
     ? workspacePath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || workspacePath
     : "临时沙箱";
 
+  const strategySummary = `${research ? "只读调研" : TRACK_LABELS[track]} · ${PERMISSION_MODE_LABELS[permissionMode]}`;
+  const openAdvancedDialog = () =>
+    onOpenAdvanced({
+      objective,
+      track,
+      interactionMode,
+      permissionMode,
+      checkoutMode: effectiveCheckout,
+      workspacePath,
+      defaultProfileId: profileId || null,
+      contextRefs: contextRefs.map((c) => c.ref),
+    });
+
+  const strategyControls = (
+    <>
+      <button
+        type="button"
+        className={`composer-pill${track === "governed_workflow" ? " active" : ""}`}
+        aria-pressed={track === "governed_workflow"}
+        title="切换极速会话快轨或多角色治理 DAG 工作流"
+        onClick={() => {
+          setTrack((t) => (t === "fast_thread" ? "governed_workflow" : "fast_thread"));
+          setIntent("auto");
+        }}
+      >
+        {track === "fast_thread" ? <Sparkles size={12} /> : <GitBranch size={12} />}
+        {TRACK_LABELS[track]}
+      </button>
+
+      <select
+        className="composer-select"
+        aria-label="任务意图"
+        value={intent}
+        onChange={(e) => setIntent(e.target.value as typeof intent)}
+      >
+        <option value="auto">自动 · {research ? "只读调研" : "构建"}</option>
+        {track === "fast_thread" && <option value="research">只读调研</option>}
+        <option value="build">{INTERACTION_MODE_LABELS.build}</option>
+        <option value="plan">{INTERACTION_MODE_LABELS.plan}</option>
+      </select>
+
+      <select
+        className="composer-select"
+        aria-label="权限模式"
+        title={
+          effectiveCheckout === "in_place_local"
+            ? "原目录仅支持逐步审批"
+            : autoArchive
+              ? "验收通过后自动归档，不会自动应用补丁或发布"
+              : "交付前需确认"
+        }
+        disabled={effectiveCheckout === "in_place_local"}
+        value={permissionMode}
+        onChange={(e) => setSelectedMode(e.target.value as PermissionMode)}
+      >
+        {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((mode) => (
+          <option key={mode} value={mode}>
+            {research && mode !== "supervised" ? (mode === "auto" ? "只读自动" : "自动读取") : PERMISSION_MODE_LABELS[mode]}
+          </option>
+        ))}
+      </select>
+
+      {!research && selectedMode && permissionMode !== configuredMode && effectiveCheckout !== "in_place_local" && (
+        <button
+          type="button"
+          className="btn subtle small-btn"
+          disabled={savingMode}
+          title={`新建自主任务默认使用「${PERMISSION_MODE_LABELS[permissionMode]}」`}
+          onClick={() => void saveDefaultMode()}
+        >
+          {savingMode ? "保存中…" : "设为默认权限"}
+        </button>
+      )}
+
+      {workspacePath.trim() && (
+        <select
+          className="composer-select"
+          aria-label="工作区隔离策略"
+          value={research && checkoutMode === "in_place_local" ? "isolated_worktree" : checkoutMode}
+          onChange={(e) => setCheckoutMode(e.target.value as CheckoutMode)}
+        >
+          {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[])
+            .filter((mode) => !research || mode !== "in_place_local")
+            .map((mode) => (
+              <option key={mode} value={mode}>
+                {CHECKOUT_MODE_LABELS[mode]}
+              </option>
+            ))}
+        </select>
+      )}
+
+      {profiles.length > 0 && (
+        <label className="composer-profile-select" title="选择执行 Agent Profile">
+          <Bot size={12} className="muted" />
+          <select value={profileId} aria-label="选择 Agent" onChange={(e) => setProfileId(e.target.value)}>
+            <option value="">自动选择可用 Agent</option>
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      <button
+        type="button"
+        className="btn subtle small-btn"
+        title={research ? "打开构建配置，调研请直接启动" : "打开完整委托配置弹窗"}
+        onClick={openAdvancedDialog}
+      >
+        <SlidersHorizontal size={13} />
+        {research ? "高级构建" : "高级配置"}
+      </button>
+    </>
+  );
+
   return (
-    <div className={`fast-composer${compact ? " compact" : ""}`}>
+    <div ref={rootRef} className={`fast-composer${compact ? " compact" : ""}`}>
       {contextRefs.length > 0 && (
         <div className="composer-chips">
           {contextRefs.map((item) => (
@@ -288,13 +439,16 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         rows={compact ? 2 : 3}
         className="fast-composer-input"
         value={objective}
-        placeholder="输入开发、审查或调研目标，按 ⌘Enter 立即在隔离工作区启动执行（输入 @ 引用待办、文档或 Jira）…"
+        placeholder="输入目标，⌘Enter 立即在隔离工作区启动（行首或空格后输入 @ 引用上下文）…"
         onChange={(e) => {
           const val = e.target.value;
+          const caret = e.target.selectionStart ?? val.length;
           setObjective(val);
-          if (val.endsWith("@") && !pickerOpen) {
+          // 仅在行首或空白字符后键入 "@" 时呼出引用选择器，保留邮箱或注解中的 "@"
+          if (!pickerOpen && caret > 0 && val[caret - 1] === "@" && (caret === 1 || /\s/.test(val[caret - 2]))) {
+            mentionTriggerPos.current = caret - 1;
             setPickerOpen(true);
-            setObjective(val.slice(0, -1));
+            setPickerQuery("");
           }
           if (error) setError(null);
         }}
@@ -307,34 +461,60 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
       />
 
       {pickerOpen && (
-        <div className="composer-picker" role="listbox" aria-label="选择上下文引用">
+        <div className="composer-picker" aria-label="选择上下文引用">
           <div className="composer-picker-head">
             <AtSign size={13} className="muted" />
             <input
               autoFocus
+              role="combobox"
+              aria-expanded={true}
+              aria-controls="fast-composer-picker-list"
+              aria-activedescendant={pickerItems[pickerActiveIdx] ? `fast-picker-opt-${pickerActiveIdx}` : undefined}
               value={pickerQuery}
               placeholder={jiraReady ? "搜索待办、笔记、知识库或 Jira 问题…" : "搜索待办、笔记或知识库文档…"}
               onChange={(e) => setPickerQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
-                  e.stopPropagation();
-                  setPickerOpen(false);
-                } else if (e.key === "Enter" && pickerItems[0]) {
                   e.preventDefault();
-                  addContextRef(pickerItems[0]);
+                  e.stopPropagation();
+                  closePicker(true);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setPickerActiveIdx((idx) => (pickerItems.length ? (idx + 1) % pickerItems.length : 0));
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setPickerActiveIdx((idx) => (pickerItems.length ? (idx - 1 + pickerItems.length) % pickerItems.length : 0));
+                } else if (e.key === "Enter" && pickerItems[pickerActiveIdx]) {
+                  e.preventDefault();
+                  addContextRef(pickerItems[pickerActiveIdx]);
                 }
               }}
             />
-            <button type="button" className="btn subtle icon" onClick={() => setPickerOpen(false)} aria-label="关闭引用选择">
+            <button
+              type="button"
+              className="btn subtle icon"
+              onClick={() => closePicker(true)}
+              aria-label="关闭引用选择"
+            >
               <X size={13} />
             </button>
           </div>
-          <ul className="composer-picker-list">
-            {pickerLoading && <li className="muted small composer-picker-empty">加载中…</li>}
-            {!pickerLoading && pickerItems.length === 0 && <li className="muted small composer-picker-empty">未找到匹配的工作对象</li>}
-            {pickerItems.map((item) => (
-              <li key={item.ref}>
-                <button type="button" className="composer-picker-row" onClick={() => addContextRef(item)}>
+          <ul id="fast-composer-picker-list" className="composer-picker-list" role="listbox" aria-label="上下文引用列表">
+            {pickerLoading && <li className="muted small composer-picker-empty" role="presentation">加载中…</li>}
+            {!pickerLoading && pickerItems.length === 0 && (
+              <li className="muted small composer-picker-empty" role="presentation">未找到匹配的工作对象</li>
+            )}
+            {pickerItems.map((item, idx) => (
+              <li key={item.ref} role="presentation">
+                <button
+                  id={`fast-picker-opt-${idx}`}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === pickerActiveIdx}
+                  className={`composer-picker-row${idx === pickerActiveIdx ? " active" : ""}`}
+                  onMouseEnter={() => setPickerActiveIdx(idx)}
+                  onClick={() => addContextRef(item)}
+                >
                   <span className="pill small">{item.badge}</span>
                   <span className="ellipsis grow">{item.label}</span>
                   <code className="muted small">{item.ref}</code>
@@ -348,86 +528,12 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
       <div className="fast-composer-bar">
         <button
           type="button"
-          className={`composer-pill${track === "governed_workflow" ? " active" : ""}`}
-          title="切换极速会话快轨或多角色治理 DAG 工作流"
-          onClick={() => {setTrack((t) => (t === "fast_thread" ? "governed_workflow" : "fast_thread"));setIntent("auto")}}
-        >
-          {track === "fast_thread" ? <Sparkles size={12} /> : <GitBranch size={12} />}
-          {TRACK_LABELS[track]}
-        </button>
-
-        <select className="composer-select" aria-label="任务意图" value={intent}
-          onChange={e=>setIntent(e.target.value as typeof intent)}>
-          <option value="auto">自动 · {research?"只读调研":"构建"}</option>
-          {track==="fast_thread" && <option value="research">只读调研</option>}
-          <option value="build">{INTERACTION_MODE_LABELS.build}</option>
-          <option value="plan">{INTERACTION_MODE_LABELS.plan}</option>
-        </select>
-
-        <select
-          className="composer-select"
-          aria-label="权限模式"
-          title={effectiveCheckout === "in_place_local" ? "原目录仅支持逐步审批" : autoArchive ? "验收通过后自动归档，不会自动应用补丁或发布" : "交付前需确认"}
-          disabled={effectiveCheckout === "in_place_local"}
-          value={permissionMode}
-          onChange={(e) => setSelectedMode(e.target.value as PermissionMode)}
-        >
-          {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((mode) => (
-            <option key={mode} value={mode}>
-              {research && mode !== "supervised" ? (mode === "auto" ? "只读自动" : "自动读取") : PERMISSION_MODE_LABELS[mode]}
-            </option>
-          ))}
-        </select>
-
-        {!research && selectedMode && permissionMode !== configuredMode && effectiveCheckout !== "in_place_local" && (
-          <button
-            type="button"
-            className="btn subtle small-btn"
-            disabled={savingMode}
-            title={`新建自主任务默认使用「${PERMISSION_MODE_LABELS[permissionMode]}」`}
-            onClick={() => void saveDefaultMode()}
-          >
-            {savingMode ? "保存中…" : "设为默认权限"}
-          </button>
-        )}
-
-        {workspacePath.trim() && (
-          <select
-            className="composer-select"
-            aria-label="工作区隔离策略"
-            value={research && checkoutMode==="in_place_local"?"isolated_worktree":checkoutMode}
-            onChange={(e) => setCheckoutMode(e.target.value as CheckoutMode)}
-          >
-            {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[]).filter(mode=>!research || mode!=="in_place_local").map((mode) => (
-              <option key={mode} value={mode}>
-                {CHECKOUT_MODE_LABELS[mode]}
-              </option>
-            ))}
-          </select>
-        )}
-
-        {profiles.length > 0 && (
-          <label className="composer-profile-select" title="选择执行 Agent Profile">
-            <Bot size={12} className="muted" />
-            <select value={profileId} aria-label="选择 Agent" onChange={(e) => setProfileId(e.target.value)}>
-              <option value="">自动选择可用 Agent</option>
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-
-        <button
-          type="button"
           className="composer-pill"
           title={workspacePath || "选择项目目录、Git 仓库或仓库子目录（未选则使用临时沙箱）"}
           onClick={() => void pickDirectory()}
         >
           <FolderGit2 size={12} />
-          <span className="ellipsis" style={{ maxWidth: 110 }}>{folderBasename}</span>
+          <span className="ellipsis fast-composer-folder">{folderBasename}</span>
         </button>
 
         {workspacePath && (
@@ -446,34 +552,36 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
           type="button"
           className="composer-pill"
           title="引用待办、笔记、知识库文档或 Jira 问题"
-          onClick={() => setPickerOpen((v) => !v)}
+          onClick={() => {
+            if (pickerOpen) {
+              closePicker(true);
+            } else {
+              mentionTriggerPos.current = null;
+              setPickerOpen(true);
+            }
+          }}
         >
           <AtSign size={12} />
           引用
         </button>
 
-        <span className="spacer" />
+        {compact ? (
+          <button
+            type="button"
+            className={`composer-pill${showStrategy ? " active" : ""}`}
+            aria-expanded={showStrategy}
+            title="展开或收起执行轨道、意图、权限与 Agent 策略"
+            onClick={() => setShowStrategy((v) => !v)}
+          >
+            <SlidersHorizontal size={11} />
+            <span className="ellipsis">{strategySummary}</span>
+            <ChevronDown size={11} />
+          </button>
+        ) : (
+          strategyControls
+        )}
 
-        <button
-          type="button"
-          className="btn subtle small-btn"
-          title={research ? "打开构建配置，调研请直接启动" : "打开完整委托配置弹窗"}
-          onClick={() =>
-            onOpenAdvanced({
-              objective,
-              track,
-              interactionMode,
-              permissionMode,
-              checkoutMode: effectiveCheckout,
-              workspacePath,
-              defaultProfileId: profileId || null,
-              contextRefs: contextRefs.map((c) => c.ref),
-            })
-          }
-        >
-          <SlidersHorizontal size={13} />
-          {research ? "高级构建" : "高级"}
-        </button>
+        <span className="spacer" />
 
         <button
           type="button"
@@ -486,23 +594,57 @@ export function FastThreadComposer({ onCreated, onOpenAdvanced, compact }: Props
         </button>
       </div>
 
-      {!research && autoArchive && <small className="muted">可自动运行已批准的常用构建和测试。验收通过后自动归档，写回原目录和发布需确认。</small>}
-      {effectiveCheckout === "in_place_local" && <small className="muted">将直接修改原目录，使用逐步审批并保留交付确认。</small>}
-      {research && <small className="muted">只读调研 · {workspacePath && checkoutMode!=="scratch_workspace"?"读取已提交版本，归档后尝试回收干净副本":"空沙箱，不读取项目文件"}。自动保存回答，不生成补丁。</small>}
-      <WorkspaceHint state={workspace} mode={research && checkoutMode==="in_place_local"?"isolated_worktree":checkoutMode}
-        onSelect={repo => { setWorkspacePath(repo.root); setCheckoutMode("isolated_worktree"); setError(null); }}
-        onGroup={setGroup} />
-      {group && createPortal(<CreateTaskGroupDialog profiles={profiles} preview={group}
-        seed={{ objective, track, interactionMode, permissionMode, defaultProfileId: profileId, contextRefs: contextRefs.map(c => c.ref) }}
-        onClose={() => setGroup(undefined)}
-        onCreated={first => {
-          setGroup(undefined);
-          setObjective("");
-          setContextRefs([]);
+      {compact && showStrategy && <div className="fast-composer-extra">{strategyControls}</div>}
+
+      {effectiveCheckout === "in_place_local" && (
+        <div className="notice warn small" role="status">
+          <AlertTriangle size={13} />
+          <span>将直接修改原目录，强制使用逐步审批并保留交付确认。</span>
+        </div>
+      )}
+      {!research && autoArchive && effectiveCheckout !== "in_place_local" && (
+        <small className="muted">可自动运行已批准的常用构建和测试。验收通过后自动归档，写回原目录和发布需确认。</small>
+      )}
+      {research && (
+        <small className="muted">
+          只读调研 · {workspacePath && checkoutMode !== "scratch_workspace" ? "读取已提交版本，归档后尝试回收干净副本" : "空沙箱，不读取项目文件"}。自动保存回答，不生成补丁。
+        </small>
+      )}
+      <WorkspaceHint
+        state={workspace}
+        mode={research && checkoutMode === "in_place_local" ? "isolated_worktree" : checkoutMode}
+        onSelect={(repo) => {
+          setWorkspacePath(repo.root);
+          setCheckoutMode("isolated_worktree");
           setError(null);
-          onCreated(first);
-        }} />, document.body)}
-      {error && <div className="error-text small">{error}</div>}
+        }}
+        onGroup={setGroup}
+      />
+      {group &&
+        createPortal(
+          <CreateTaskGroupDialog
+            profiles={profiles}
+            preview={group}
+            seed={{
+              objective,
+              track,
+              interactionMode,
+              permissionMode,
+              defaultProfileId: profileId,
+              contextRefs: contextRefs.map((c) => c.ref),
+            }}
+            onClose={() => setGroup(undefined)}
+            onCreated={(first) => {
+              setGroup(undefined);
+              setObjective("");
+              setContextRefs([]);
+              setError(null);
+              onCreated(first);
+            }}
+          />,
+          document.body,
+        )}
+      {error && <ErrorBox message={error} compact />}
     </div>
   );
 }

@@ -39,17 +39,18 @@ export function RelatedIssues({ target }: { target: CodeTarget }) {
         {issues.map((i) => (
           <li
             key={i.key}
-            className={`clickable${menus.target === i.key ? " menu-target" : ""}`}
-            onClick={() => navigate({ page: "jira", issueKey: i.key })}
+            className={`backlink-row${menus.target === i.key ? " menu-target" : ""}`}
             onContextMenu={(e) => menus.open(e, menus.issue(i), i.key)}
           >
-            <SysImg service="jira" src={i.issueType.iconUrl} className="icon16" />
-            <span className="issue-key nowrap">{i.key}</span>
-            <span className="ellipsis grow" title={i.snippet?.text ?? i.summary}>
-              {i.summary}
-            </span>
-            <span className="muted small nowrap">{i.via === "key" ? "提到问题键" : i.snippet?.author ? `${i.snippet.author} 的评论中链接了它` : "问题中链接了它"}</span>
-            <StatusPill status={i.status} />
+            <button type="button" className="link-plain" onClick={() => navigate({ page: "jira", issueKey: i.key })}>
+              <SysImg service="jira" src={i.issueType.iconUrl} className="icon16" />
+              <span className="issue-key nowrap">{i.key}</span>
+              <span className="ellipsis grow" title={i.snippet?.text ?? i.summary}>
+                {i.summary}
+              </span>
+              <span className="muted small nowrap">{i.via === "key" ? "提到问题键" : i.snippet?.author ? `${i.snippet.author} 的评论中链接了它` : "问题中链接了它"}</span>
+              <StatusPill status={i.status} />
+            </button>
           </li>
         ))}
       </ul>

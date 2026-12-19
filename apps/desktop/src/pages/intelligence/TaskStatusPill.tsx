@@ -1,3 +1,4 @@
+import "./intelligence.css";
 import type { TaskStatus } from "../../api";
 import { STATUS_LABEL, STATUS_TONE } from "./taskPresentation";
 

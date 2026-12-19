@@ -14,6 +14,7 @@ import {
   Clock3,
   CornerDownLeft,
   ExternalLink,
+  Eye,
   FileCode2,
   FolderGit2,
   GitBranch,
@@ -79,12 +80,14 @@ import {
   INTERACTION_MODE_LABELS,
   isValidationFresh,
   isValidationPassed,
+  NODE_ATTEMPT_STATUS_LABELS,
   PERMISSION_MODE_LABELS,
   ROLE_LABELS,
   STATUS_LABEL,
   TRACK_LABELS,
 } from "./taskPresentation";
 import { turnSource, unresolved } from "./workflowView";
+import { ArtifactPreviewModal } from "./ArtifactsPage";
 import { CoordinationPanel, NodeQuestions, PlanSummary } from "./CoordinationPanel";
 import { TaskStatusPill } from "./TaskStatusPill";
 
@@ -444,8 +447,9 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
 
-  // GitLab MR 交付弹窗
+  // GitLab MR 交付弹窗与交付物回执预览弹窗
   const [mrModalOpen, setMrModalOpen] = useState(false);
+  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
 
   const mutated = useRef(onTaskMutated);
   mutated.current = onTaskMutated;
@@ -742,10 +746,93 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const tools=process.filter(i=>i.kind==="tool");
   const failures=tools.filter(i=>!i.ok).length;
   const continueAnswer=delivered && !!lastCheckpoint?.summary && compact;
+  const hasBlockingCard = pendingApprovals.length > 0 || aggregate.pendingQuestions.length > 0;
+  const hasTopbarPrimary =
+    task.status === "DRAFT" ||
+    task.status === "PAUSED" ||
+    task.status === "FAILED" ||
+    task.status === "CANCELLED";
+  const hasDeliverPrimary =
+    showDeliverableStrip &&
+    task.status !== "DELIVERED" &&
+    !pendingApprovals.some((a) => a.subjectType === "delivery") &&
+    verifiedFresh &&
+    !hasBlockingCard;
+
+  const execStageTone =
+    task.status === "FAILED"
+      ? "error"
+      : task.status === "NEEDS_INPUT" || task.status === "AWAITING_APPROVAL"
+        ? "warn"
+        : task.status === "RUNNING" || task.status === "PLANNING" || task.status === "CONTEXTUALIZING"
+          ? "active"
+          : task.status === "DELIVERED" || task.status === "VERIFYING" || task.status === "DELIVERING" || Boolean(candidateHash)
+            ? "done"
+            : "";
+  const execStageText =
+    task.status === "DELIVERED" || task.status === "VERIFYING" || task.status === "DELIVERING"
+      ? "执行已完成"
+      : `执行：${STATUS_LABEL[task.status]}`;
+
+  const verifyStageTone = latestValidation
+    ? verifiedFresh
+      ? safetyOnly
+        ? "info"
+        : "done"
+      : validationFailed
+        ? "error"
+        : "warn"
+    : task.status === "VERIFYING"
+      ? "active"
+      : candidateHash
+        ? "info"
+        : "";
+  const verifyStageText = latestValidation
+    ? verifiedFresh
+      ? safetyOnly
+        ? `仅安全检查（未测） · ${shortHash(candidateHash)}`
+        : `验收通过 · ${shortHash(candidateHash)}`
+      : validationFailed
+        ? "验收未通过"
+        : waitingForReview
+          ? "审查待复核"
+          : "候选待重验"
+    : task.status === "VERIFYING"
+      ? "验收中…"
+      : candidateHash
+        ? `待验收 · ${shortHash(candidateHash)}`
+        : "未验收";
+
+  const deliverStageTone =
+    task.status === "DELIVERED"
+      ? "done"
+      : task.status === "DELIVERING"
+        ? "active"
+        : pendingApprovals.some((a) => a.subjectType === "delivery")
+          ? "warn"
+          : "";
+  const deliverStageText =
+    task.status === "DELIVERED"
+      ? `已交付 · ${artifacts.length} 项`
+      : task.status === "DELIVERING"
+        ? "交付中…"
+        : pendingApprovals.some((a) => a.subjectType === "delivery")
+          ? "待确认交付"
+          : "未交付";
+
+  const applyPatchToLocal = async () => {
+    const targetDir = task.spec.execution.workspacePath || "原本地仓库";
+    const confirmed = await confirmDialog(
+      `确定将当前已验真补丁应用到「${targetDir}」吗？\n改动会写入原工作区文件（可通过 git 还原）；请确认原仓库无冲突的未提交修改。`,
+      { title: "应用补丁到本机仓库", kind: "warning", okLabel: "确认应用", cancelLabel: "取消" },
+    );
+    if (!confirmed) return;
+    await runAction(() => api.taskApplyPatch(task.id), "已将验真补丁应用到本地仓库");
+  };
 
   return (
     <section className="workbench-shell">
-      {/* 顶部任务状态与一键交付动作栏 */}
+      {/* 顶部任务状态与三阶段进度条（执行 → 独立验收 → 交付归档） */}
       <header className="workbench-topbar">
         <div className="workbench-topbar-main">
           <div className="workbench-title-group">
@@ -756,67 +843,23 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 ● 会话在线
               </span>
             )}
-            {!research && !delivered && <button className="btn small-btn" onClick={openFlow}><GitBranch size={13} />{track==="governed_workflow"?"节点与分工":"升级分工"}</button>}
-            <span className="pill small">{research?"只读调研":TRACK_LABELS[track]}</span>
-            <span className="pill small">{released?"副本已回收":CHECKOUT_MODE_LABELS[checkoutMode]}</span>
-            {latestValidation ? (
-              verifiedFresh ? (
-                <button
-                  type="button"
-                  className="tone-chip ok clickable-chip"
-                  title={`D-10 独立验收通过，候选哈希 ${candidateHash}`}
-                  onClick={() => {
-                    setInspectorOpen(true);
-                    setInspectorTab("validation");
-                  }}
-                >
-                  <ShieldCheck size={12} /> {safetyOnly?"安全检查通过":"必检项通过"} · {shortHash(candidateHash)}
-                </button>
-              ) : validationFailed ? (
-                <button
-                  type="button"
-                  className="tone-chip error clickable-chip"
-                  onClick={() => {
-                    setInspectorOpen(true);
-                    setInspectorTab("validation");
-                  }}
-                >
-                  <ShieldAlert size={12} /> D-10 验收未通过
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="tone-chip warn clickable-chip"
-                  title={waitingForReview?"需确认审查结论与未解决意见":"候选版本已变化，需重新验收"}
-                  onClick={() => {
-                    setInspectorOpen(true);
-                    setInspectorTab("validation");
-                  }}
-                >
-                  <Clock3 size={12} /> {waitingForReview?"审查待复核":"候选版本待重验"}
-                </button>
-              )
-            ) : candidateHash ? (
-              <button
-                type="button"
-                className="tone-chip info clickable-chip"
-                onClick={() => {
-                  setInspectorOpen(true);
-                  setInspectorTab("validation");
-                }}
-              >
-                候选 {shortHash(candidateHash)} · 待独立验收
+            <span className="pill small">{research ? "只读调研" : TRACK_LABELS[track]}</span>
+            <span className="pill small">{released ? "副本已回收" : CHECKOUT_MODE_LABELS[checkoutMode]}</span>
+            {!research && !delivered && (
+              <button type="button" className="btn small-btn" onClick={openFlow}>
+                <GitBranch size={13} />{track === "governed_workflow" ? "节点与分工" : "升级分工"}
               </button>
-            ) : null}
+            )}
           </div>
 
           <div className="row-actions">
             {task.status === "DRAFT" && (
               <>
-                <button className="btn small-btn" disabled={acting} onClick={() => onEditDraft(task)}>
+                <button type="button" className="btn small-btn" disabled={acting} onClick={() => onEditDraft(task)}>
                   <Pencil size={13} /> 编辑草稿
                 </button>
                 <button
+                  type="button"
                   className="btn primary small-btn"
                   disabled={acting}
                   onClick={async () => {
@@ -830,8 +873,9 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               </>
             )}
 
-            {track==="fast_thread" && (task.status === "RUNNING" || task.status === "PLANNING") && (sessionLive || aggregate.activeTurnId) && (
+            {track === "fast_thread" && (task.status === "RUNNING" || task.status === "PLANNING") && (sessionLive || aggregate.activeTurnId) && (
               <button
+                type="button"
                 className="btn small-btn"
                 disabled={acting}
                 title="中断当前轮次但保留隔离工作区与会话状态"
@@ -843,6 +887,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
             {["RUNNING", "PLANNING", "CONTEXTUALIZING", "VERIFYING", "AWAITING_APPROVAL", "NEEDS_INPUT"].includes(task.status) && !pendingApprovals.length && sessionLive && (
               <button
+                type="button"
                 className="btn small-btn"
                 disabled={acting}
                 onClick={() => void runAction(() => api.taskPause(task.id, task.revision), "已暂停任务")}
@@ -853,7 +898,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
             {task.status === "PAUSED" && (
               <button
-                className="btn primary small-btn"
+                type="button"
+                className={`btn${hasBlockingCard ? "" : " primary"} small-btn`}
                 disabled={acting || sessionLive}
                 onClick={() => void runAction(() => api.taskResume(task.id, task.revision), "已恢复执行")}
               >
@@ -863,7 +909,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
             {(task.status === "FAILED" || task.status === "CANCELLED") && (
               <button
-                className="btn primary small-btn"
+                type="button"
+                className={`btn${hasBlockingCard ? "" : " primary"} small-btn`}
                 disabled={acting}
                 onClick={async () => {
                   if (await confirmTaskStart(checkoutMode)) {
@@ -877,6 +924,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
             {!FINISHED.has(task.status) && task.status !== "CANCELLING" && task.status !== "DRAFT" && (
               <button
+                type="button"
                 className="btn subtle small-btn"
                 disabled={acting}
                 onClick={() => void runAction(() => api.taskCancel(task.id, task.revision), "正在取消任务")}
@@ -921,11 +969,54 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
           </div>
         </div>
 
-        {/* 一键交付动作条（严格受 D-10 VAL-01 独立验收门禁保护） */}
+        {/* 三阶段状态条：清晰区分执行结束、平台独立验收通过与交付归档 */}
+        <div className="workbench-stage-bar" aria-label="任务阶段进度">
+          <span className={`workbench-stage-step ${execStageTone}`}>1. {execStageText}</span>
+          <span className="workbench-stage-sep" aria-hidden>→</span>
+          <button
+            type="button"
+            className={`workbench-stage-step ${verifyStageTone}`}
+            title={latestValidation ? `查看平台独立验收报告（候选 ${candidateHash ?? "—"}）` : "打开独立验收面板"}
+            onClick={() => {
+              setInspectorOpen(true);
+              setInspectorTab("validation");
+            }}
+          >
+            {verifyStageTone === "done" ? <ShieldCheck size={12} /> : verifyStageTone === "error" ? <ShieldAlert size={12} /> : <Clock3 size={12} />}
+            2. {verifyStageText}
+          </button>
+          <span className="workbench-stage-sep" aria-hidden>→</span>
+          <button
+            type="button"
+            className={`workbench-stage-step ${deliverStageTone}`}
+            title="查看交付物与回执证据"
+            onClick={() => {
+              setInspectorOpen(true);
+              setInspectorTab("context");
+            }}
+          >
+            <PackageCheck size={12} />
+            3. {deliverStageText}
+          </button>
+        </div>
+
+        {/* 一键交付动作条（严格受平台独立验收门禁保护） */}
         {showDeliverableStrip && (
           <div className="workbench-deliver-bar">
             <span className="muted small">
-              {openIssues? <button className="btn small-btn" onClick={openFlow}>{openIssues} 项意见待复核</button> : waitingForReview?"独立验收已通过，审查尚未放行" : verifiedFresh ? (noChanges?"无代码变更，可归档回答与验收报告":safetyOnly?"仅完成工作区安全检查，未运行测试":"必检项通过，请核对变更与验收报告") : "须先通过针对当前候选版本的 D-10 独立验收（VAL-01）"}
+              {openIssues ? (
+                <button type="button" className="btn small-btn" onClick={openFlow}>{openIssues} 项意见待复核</button>
+              ) : waitingForReview ? (
+                "独立验收已通过，审查尚未放行"
+              ) : verifiedFresh ? (
+                noChanges
+                  ? "无代码变更，可归档回答与验收报告"
+                  : safetyOnly
+                    ? "仅完成工作区安全检查，未运行构建或测试"
+                    : "必检项通过，请核对变更与验收报告"
+              ) : (
+                "交付前须先通过针对当前候选版本的平台独立验收"
+              )}
             </span>
             <span className="spacer" />
             <button
@@ -943,22 +1034,22 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             >
               <ShieldCheck size={13} /> 运行独立验收
             </button>
-            {!noChanges && checkoutMode !== "scratch_workspace" && task.spec.execution.workspacePath && <button
-              type="button"
-              className="btn small-btn"
-              disabled={acting || !verifiedFresh}
-              title={!verifiedFresh ? "需先通过 D-10 独立验收" : "将已验真补丁安全应用回原仓库"}
-              onClick={() =>
-                void runAction(() => api.taskApplyPatch(task.id), "已将验真补丁应用到本地仓库")
-              }
-            >
-              <FileCode2 size={13} /> 应用补丁到本机
-            </button>}
+            {!noChanges && checkoutMode !== "scratch_workspace" && task.spec.execution.workspacePath && (
+              <button
+                type="button"
+                className="btn small-btn"
+                disabled={acting || !verifiedFresh}
+                title={!verifiedFresh ? "需先通过平台独立验收" : "将已验真补丁安全应用回原仓库"}
+                onClick={() => void applyPatchToLocal()}
+              >
+                <FileCode2 size={13} /> 应用补丁到本机
+              </button>
+            )}
             <button
               type="button"
               className="btn small-btn"
               disabled={acting || !verifiedFresh}
-              title={!verifiedFresh ? "需先通过 D-10 独立验收" : "将执行成果沉淀为本地知识库页面"}
+              title={!verifiedFresh ? "需先通过平台独立验收" : "将执行成果沉淀为本地知识库页面"}
               onClick={() =>
                 void runAction(
                   () => api.taskLandDeliverables(task.id, { deliverables: ["document", "summary"], completeTask: false }),
@@ -973,21 +1064,21 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 type="button"
                 className="btn small-btn"
                 disabled={acting || !verifiedFresh}
-                title={!verifiedFresh ? "需先通过 D-10 独立验收" : "推送候选分支并幂等创建 GitLab Merge Request（禁止自动合并）"}
+                title={!verifiedFresh ? "需先通过平台独立验收" : "推送候选分支并幂等创建 GitLab Merge Request（禁止自动合并）"}
                 onClick={() => setMrModalOpen(true)}
               >
                 <GitPullRequest size={13} /> 创建 MR…
               </button>
             )}
-            {task.status !== "DELIVERED" && !pendingApprovals.some(a=>a.subjectType==="delivery") && (
+            {task.status !== "DELIVERED" && !pendingApprovals.some((a) => a.subjectType === "delivery") && (
               <button
                 type="button"
-                className="btn primary small-btn"
+                className={`btn${hasDeliverPrimary ? " primary" : ""} small-btn`}
                 disabled={acting || !verifiedFresh}
-                title={!verifiedFresh ? "违反 VAL-01 门禁：未通过当前候选哈希的 D-10 独立验收前不可标记交付" : "生成全部约定交付物并完成任务"}
+                title={!verifiedFresh ? "未通过当前候选版本的平台独立验收前不可标记交付" : "生成全部约定交付物并完成任务"}
                 onClick={() =>
                   void runAction(
-                    () => api.taskLandDeliverables(task.id, { completeTask: true, syncJiraComment:false }),
+                    () => api.taskLandDeliverables(task.id, { completeTask: true, syncJiraComment: false }),
                     "已完成全部交付物归档",
                   )
                 }
@@ -1080,7 +1171,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                       </div>
                       <div className="pre-wrap">{item.message}</div>
                       {item.annotations.length > 0 && (
-                        <div className="composer-chips" style={{ marginTop: 6 }}>
+                        <div className="composer-chips">
                           {item.annotations.map((ann, idx) => (
                             <span key={idx} className="composer-chip">
                               <code>{ann.file}:{ann.newLine ?? ann.oldLine ?? 1}</code>
@@ -1342,6 +1433,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                           type="button"
                           className="btn subtle icon small-icon"
                           title="编辑此条排队追问"
+                          aria-label="编辑此条排队追问"
                           onClick={() => {
                             setEditingFollowupId(f.id);
                             setEditingFollowupText(f.message);
@@ -1353,6 +1445,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                           type="button"
                           className="btn subtle icon small-icon"
                           title="移除此条排队追问"
+                          aria-label="移除此条排队追问"
                           onClick={() => void runAction(() => api.taskQueueRemove(task.id, f.id), "已移除排队追问")}
                         >
                           <X size={12} />
@@ -1485,12 +1578,12 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
               <button
                 type="button"
-                className="btn primary small-btn"
+                className={`btn${!hasBlockingCard && !hasTopbarPrimary && !hasDeliverPrimary ? " primary" : ""} small-btn`}
                 disabled={acting || (!composerText.trim() && pendingAnnotations.length === 0)}
-                title={continueAnswer?"新建关联任务继续追问":"立即引导当前会话或启动新一轮修改（⌘Enter）"}
+                title={continueAnswer ? "新建关联任务继续追问" : "立即引导当前会话或启动新一轮修改（⌘Enter）"}
                 onClick={() => void handleSteer()}
               >
-                <Send size={13} /> {continueAnswer?"继续追问":"实时引导"} ⌘↵
+                <Send size={13} /> {continueAnswer ? "继续追问" : "实时引导"} ⌘↵
               </button>
             </div>
           </footer>}
@@ -1540,7 +1633,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               </button>
             </div>
 
-            <div className="inspector-body">
+            <div className="inspector-body" role="tabpanel">
               {inspectorTab==="sources" && (lastCheckpoint ? <Sources id={task.id} version={lastCheckpoint.treeHash} focus={sourceFocus}/> : <p className="empty">回答完成后显示源码引用</p>)}
               {inspectorTab==="flow" && <CoordinationPanel key={task.id} view={workbench}
                 run={op=>runAction(()=>api.taskCoordinate(task.id,op))} busy={acting} draft={flowDraft} setDraft={setFlowDraft}
@@ -1597,6 +1690,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                       type="button"
                       className="btn subtle icon small-icon"
                       title="刷新 Diff"
+                      aria-label="刷新 Diff"
                       disabled={diffLoading}
                       onClick={() => void loadDiff(diffScope, diffTurnSeq)}
                     >
@@ -1648,6 +1742,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                                             role="button"
                                             tabIndex={0}
                                             title="点击为此行添加评审批注"
+                                            aria-label={`为 ${file.path} 第 ${line.newLine ?? line.oldLine ?? 1} 行添加评审批注`}
                                             onClick={() => {
                                               setAnnotatingLine({
                                                 file: file.path,
@@ -1765,11 +1860,11 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               {inspectorTab === "validation" && (
                 <div className="inspector-section">
                   <div className="inspector-toolbar">
-                    <strong>D-10 平台独立验收</strong>
+                    <strong>平台独立验收</strong>
                     <span className="spacer" />
                     <button
                       type="button"
-                      className="btn primary small-btn"
+                      className="btn small-btn"
                       disabled={acting || !hasWorkspace || validateBlocked || (research && (sessionLive || delivered))}
                       onClick={() => void runAction(() => api.taskValidate(task.id), "已完成独立验收检查")}
                     >
@@ -1883,7 +1978,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                                 <span className="pill small">{ROLE_LABELS[node.role] ?? node.role}</span>
                                 <span className="spacer" />
                                 <span className={`tone-chip ${attempt?.status === "succeeded" ? "ok" : attempt?.status === "failed" ? "error" : attempt ? "info" : ""}`}>
-                                  {attempt?.status ?? "待调度"}
+                                  {attempt ? (NODE_ATTEMPT_STATUS_LABELS[attempt.status] ?? attempt.status) : "待调度"}
                                 </span>
                               </div>
                               {node.dependsOn.length > 0 && (
@@ -1952,11 +2047,21 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                               </div>
                               {a.summary && <div className="muted small ellipsis">{a.summary}</div>}
                             </div>
+                            <button
+                              type="button"
+                              className="btn subtle icon small-icon"
+                              title="预览交付物与回执"
+                              aria-label={`预览 ${a.title} 与回执`}
+                              onClick={() => setPreviewArtifact(a)}
+                            >
+                              <Eye size={13} />
+                            </button>
                             {a.externalUrl && (
                               <button
                                 type="button"
                                 className="btn subtle icon small-icon"
                                 title="打开交付链接"
+                                aria-label={`打开 ${a.title} 交付链接`}
                                 onClick={() => {
                                   if (a.externalUrl!.startsWith("ws://doc/")) {
                                     navigate({ page: "kb", docId: a.externalUrl!.slice("ws://doc/".length) });
@@ -1999,11 +2104,11 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                     )}
                   </div>
 
-                  {/* 冻结上下文快照（SEC-02 不可信外部数据边界） */}
+                  {/* 冻结上下文快照（不可信外部数据隔离边界） */}
                   {aggregate.contextSnapshot && (
                     <div className="inspector-subblock">
                       <h4><FolderGit2 size={13} /> 冻结上下文快照</h4>
-                      <div className="muted small" style={{ marginBottom: 6 }}>
+                      <div className="muted small">
                         快照哈希：<code>{shortHash(aggregate.contextSnapshot.contentHash)}</code>
                       </div>
                       <ul className="checkpoint-list">
@@ -2011,13 +2116,13 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                           <li key={`${item.kind}:${item.id}`} className="checkpoint-item">
                             <div className="grow ellipsis">
                               <div>
-                                <span className="pill small">{item.kind}</span>{" "}
+                                <span className="pill small">{LINK_LABEL[item.kind] ?? item.kind}</span>{" "}
                                 <span className="small">{item.title}</span>
                               </div>
                               <div className="muted small">版本/SHA: <code>{shortHash(item.versionOrSha)}</code></div>
                             </div>
                             {item.untrustedExternal && (
-                              <span className="tone-chip warn" title="来自外部评论或网页内容，已作为只读不可信数据隔离封装（SEC-02）">
+                              <span className="tone-chip warn" title="来自外部评论或网页内容，已作为只读不可信数据隔离封装">
                                 外部数据隔离
                               </span>
                             )}
@@ -2043,6 +2148,10 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
             onTaskMutated();
           }}
         />
+      )}
+
+      {previewArtifact && (
+        <ArtifactPreviewModal artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
       )}
     </section>
   );
@@ -2164,12 +2273,12 @@ function InlineQuestionsCard({
       </div>
       {effectiveQuestions.map((q) => (
         <div key={q.id} className="question-block">
-          <div className="small">
-            {q.header && <span className="pill small" style={{ marginRight: 6 }}>{q.header}</span>}
+          <div className="small flow-row">
+            {q.header && <span className="pill small">{q.header}</span>}
             <strong>{q.question}</strong>
           </div>
           {q.options.length > 0 && (
-            <div className="composer-chips" style={{ marginTop: 6 }}>
+            <div className="composer-chips">
               {q.options.map((opt) => {
                 const current = answers[q.id] ?? "";
                 const selected = q.multiSelect
@@ -2200,14 +2309,14 @@ function InlineQuestionsCard({
             </div>
           )}
           <input
-            style={{ marginTop: 6 }}
             value={answers[q.id] ?? ""}
             placeholder="点击上方选项，或直接输入补充回答…"
             onChange={(e) => onAnswerChange(q.id, e.target.value)}
           />
         </div>
       ))}
-      <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+      <div className="actions">
+        <span className="spacer" />
         <button type="button" className="btn primary small-btn" disabled={acting} onClick={onSubmit}>
           <Send size={13} /> 提交回答并继续
         </button>
@@ -2225,14 +2334,23 @@ function CreateTaskMrModal({
   onClose: () => void;
   onDelivered: () => Promise<void>;
 }) {
-  const [gitlabProject, setGitlabProject] = useState(task.spec.execution.repositoryRef ?? "");
-  const [targetBranch, setTargetBranch] = useState(task.spec.execution.targetBranch ?? "");
+  const initialProject = task.spec.execution.repositoryRef ?? "";
+  const initialBranch = task.spec.execution.targetBranch ?? "";
+  const [gitlabProject, setGitlabProject] = useState(initialProject);
+  const [targetBranch, setTargetBranch] = useState(initialBranch);
   const [mrTitle, setMrTitle] = useState(task.title);
   const [mrDescription, setMrDescription] = useState(task.objective);
   const [syncJira, setSyncJira] = useState(true);
   const [completeTask, setCompleteTask] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const dirty =
+    gitlabProject !== initialProject ||
+    targetBranch !== initialBranch ||
+    mrTitle !== task.title ||
+    mrDescription !== task.objective ||
+    !syncJira ||
+    !completeTask;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2262,11 +2380,12 @@ function CreateTaskMrModal({
       title="创建 GitLab Merge Request"
       icon={<GitPullRequest size={18} />}
       onClose={onClose}
+      dirty={dirty}
       busy={busy}
       notice={error && <ErrorBox message={error} />}
       footer={
         <>
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+          <button type="button" className="btn subtle" disabled={busy} onClick={onClose}>取消</button>
           <button type="submit" form="create-task-mr-form" className="btn primary" disabled={busy || !gitlabProject.trim() || !targetBranch.trim()}>
             {busy ? <Loader2 size={14} className="spin" /> : <GitPullRequest size={14} />}
             {busy ? "正在推送与创建…" : "推送候选分支并创建 MR"}
@@ -2276,7 +2395,7 @@ function CreateTaskMrModal({
     >
       <form id="create-task-mr-form" className="delegate-form" onSubmit={submit}>
         <p className="muted small">
-          平台使用一次性临时凭据推送独立任务分支并幂等创建 MR，<strong>绝不修改你的 .git/config，也绝不自动调用合并接口（L3 禁用）</strong>。
+          平台使用一次性临时凭据推送独立任务分支并幂等创建 MR，<strong>绝不修改你的 .git/config，也绝不自动调用合并接口</strong>。
         </p>
         <div className="delegate-field-grid">
           <label className="form-field">

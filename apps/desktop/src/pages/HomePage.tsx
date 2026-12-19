@@ -2,7 +2,7 @@ import { useToday } from "../lib/clock";
 import { PageHeader } from "../components/PageHeader";
 import { Time } from "../components/Time";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowRight, CheckCircle2, Clock3, ExternalLink, Plug, Plus, Sparkles } from "lucide-react";
+import { ArrowRight, CheckCircle2, CheckSquare, Clock3, ExternalLink, NotepadText, Plug, Plus, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type Artifact, type Project, type Task, type WeeklyView, type WikiRecent } from "../api";
 import { ErrorBox, Skeleton, StatusPill, SysImg } from "../components/common";
 import { matchesMyUnresolvedIssue, removeIssueFromResult, updateIssueInResult, useJiraIssueChange } from "../lib/jiraChanges";
@@ -16,8 +16,9 @@ import { useMenus } from "../components/MenuHost";
 import { useIssueMenu } from "./jira/issueMenu";
 import { MY_UNRESOLVED_JQL } from "./jira/jql";
 import { AttentionCalm, AttentionCard } from "./workspace/AttentionCard";
+import { QuickTodo } from "./workspace/QuickTodo";
 import { TodayTodos } from "./workspace/TodayTodos";
-import { useWorkspaceRefresh } from "../lib/workspace";
+import { useWorkspaceRefresh, workspaceChanged } from "../lib/workspace";
 import { clock, eventTarget, reportText, ReportDialog, timeline, WORK_ICONS } from "./workspace/WorkLog";
 import { DelegateTaskGate, TaskStatusPillGate } from "../components/DelegateTaskGate";
 
@@ -35,12 +36,15 @@ const ARTIFACT_KIND_LABELS: Record<Artifact["kind"], string> | null = __SEEVON_I
 
 function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Promise<T | null>, revision?: object) {
   const [state, setState] = useState<Loadable<T>>(enabled ? { status: "loading" } : { status: "off" });
+  const [retryRev, setRetryRev] = useState(0);
+  const reload = useCallback(() => setRetryRev((n) => n + 1), []);
   useEffect(() => {
     if (!enabled) {
       setState({ status: "off" });
       return;
     }
     let cancelled = false;
+    setState((s) => (s.status === "error" ? { status: "loading" } : s));
     cached?.().then((data) => !cancelled && data && setState((s) => (s.status === "ok" ? s : { status: "ok", data })), () => {});
     load().then(
       (data) => !cancelled && setState({ status: "ok", data }),
@@ -50,8 +54,8 @@ function useLoad<T>(enabled: boolean, load: () => Promise<T>, cached?: () => Pro
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, revision]);
-  return [state, setState] as const;
+  }, [enabled, revision, retryRev]);
+  return [state, setState, reload] as const;
 }
 
 export function HomePage() {
@@ -62,8 +66,13 @@ export function HomePage() {
   const contextMenu = useContextMenu();
   const [issueChange, setIssueChange] = useState<{ excludedKey?: string }>();
   const [creatingTask, setCreatingTask] = useState(false);
+  const [creatingTodo, setCreatingTodo] = useState(false);
+  const [creatingNote, setCreatingNote] = useState(false);
+  const [starterError, setStarterError] = useState<string | null>(null);
   const [taskList, setTasks] = useState<Task[] | null>(null);
+  const [taskError, setTaskError] = useState<string | null>(null);
   const [artifactList, setArtifacts] = useState<Artifact[] | null>(null);
+  const [artifactError, setArtifactError] = useState<string | null>(null);
   const tasks = taskList ?? [];
   const artifacts = artifactList ?? [];
   // 子模块（今天的待办、工作记录）没有内容时不占位置，汇总成底部一行提示
@@ -80,7 +89,7 @@ export function HomePage() {
   const gitlabReady = isReady("gitlab");
   const anyEnterpriseReady = jiraReady || wikiReady || gitlabReady;
 
-  const [issueResult, setIssues] = useLoad(
+  const [issueResult, setIssues, reloadIssues] = useLoad(
     jiraReady,
     () => api.jiraSearch(MY_UNRESOLVED_JQL),
     issueChange ? undefined : () => api.jiraCachedSearch(MY_UNRESOLVED_JQL),
@@ -89,9 +98,9 @@ export function HomePage() {
   const issues = issueResult.status === "ok"
     ? { ...issueResult, data: removeIssueFromResult(issueResult.data, issueChange?.excludedKey) }
     : issueResult;
-  const [weekly] = useLoad(wikiReady && Boolean(settings?.weeklyPageId), () => api.weeklyLoad());
-  const [projects] = useLoad(gitlabReady, () => api.glProjects(), () => api.glCachedProjects());
-  const [wikiRecent] = useLoad(wikiReady, () => api.wikiRecent(8));
+  const [weekly, , reloadWeekly] = useLoad(wikiReady && Boolean(settings?.weeklyPageId), () => api.weeklyLoad());
+  const [projects, , reloadProjects] = useLoad(gitlabReady, () => api.glProjects(), () => api.glCachedProjects());
+  const [wikiRecent, , reloadWikiRecent] = useLoad(wikiReady, () => api.wikiRecent(8));
 
   useJiraIssueChange((updated) => {
     if (!jiraReady) return;
@@ -103,22 +112,52 @@ export function HomePage() {
     setIssueChange({ excludedKey: matchesMyUnresolvedIssue(updated, previous) ? undefined : updated.key });
   });
 
+  const loadIntelligence = useCallback(() => {
+    if (!__SEEVON_INTELLIGENCE__) return;
+    api.taskList().then(
+      (list) => {
+        setTasks(list);
+        setTaskError(null);
+      },
+      (e) => setTaskError(errorMessage(e)),
+    );
+    api.artifactList().then(
+      (list) => {
+        setArtifacts(list);
+        setArtifactError(null);
+      },
+      (e) => setArtifactError(errorMessage(e)),
+    );
+  }, []);
+
   useEffect(() => {
     if (!__SEEVON_INTELLIGENCE__) return;
-    const loadIntelligence = () => {
-      api.taskList().then(setTasks, () => {});
-      api.artifactList().then(setArtifacts, () => {});
-    };
     loadIntelligence();
     return api.subscribe(TASKS_EVENT, loadIntelligence);
-  }, []);
+  }, [loadIntelligence]);
+
+  const createStarterNote = async () => {
+    if (creatingNote) return;
+    setCreatingNote(true);
+    setStarterError(null);
+    try {
+      const doc = await api.wsSaveDoc({ kind: "note", title: "", content: "" });
+      workspaceChanged();
+      navigate({ page: "notes", docId: doc.id });
+    } catch (e) {
+      setStarterError(errorMessage(e));
+    } finally {
+      setCreatingNote(false);
+    }
+  };
 
   // 顶栏中的日期跨天更新
   useToday();
   const now = new Date();
+  const showLocalStarter = !anyEnterpriseReady && empty.todos && empty.worklog;
   const emptyHints: { label: string; onClick?: () => void }[] = [
-    ...(empty.todos ? [{ label: "今天没有到期的待办", onClick: () => navigate({ page: "todos" }) }] : []),
-    ...(empty.worklog ? [{ label: "今天还没有工作记录" }] : []),
+    ...(empty.todos && !showLocalStarter ? [{ label: "今天没有到期的待办", onClick: () => navigate({ page: "todos" }) }] : []),
+    ...(empty.worklog && !showLocalStarter ? [{ label: "今天还没有工作记录" }] : []),
     ...(__SEEVON_INTELLIGENCE__ && taskList?.length === 0 ? [{ label: "没有自主任务", onClick: () => setCreatingTask(true) }] : []),
     ...(__SEEVON_INTELLIGENCE__ && artifactList?.length === 0 ? [{ label: "暂无交付物", onClick: () => navigate({ page: "artifacts" }) }] : []),
   ];
@@ -158,7 +197,7 @@ export function HomePage() {
                 全部 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={issues} offLabel="Jira" onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={issues} offLabel="Jira" onRetry={reloadIssues} onSettings={() => navigate({ page: "settings" })}>
               {(data) =>
                 data.issues.length === 0 ? (
                   <p className="muted">没有未解决的问题</p>
@@ -199,26 +238,28 @@ export function HomePage() {
 
         {__SEEVON_INTELLIGENCE__ && (
           <>
-            {tasks.length > 0 && (
+            {(tasks.length > 0 || taskError) && (
             <div className="card home-card">
               <div className="card-title">
                 <h2>
                   自主任务 {tasks.length > 0 && <span className="count">{tasks.length}</span>}
                 </h2>
                 <span className="row-actions">
-                  <button className="btn subtle" onClick={() => setCreatingTask(true)}>
+                  <button type="button" className="btn subtle" onClick={() => setCreatingTask(true)}>
                     <Plus size={14} /> 新建
                   </button>
-                  <button className="btn subtle" onClick={() => navigate({ page: "tasks" })}>
+                  <button type="button" className="btn subtle" onClick={() => navigate({ page: "tasks" })}>
                     全部 <ArrowRight size={14} />
                   </button>
                 </span>
               </div>
-              {(
+              {taskError ? (
+                <ErrorBox message={taskError} onRetry={loadIntelligence} compact />
+              ) : (
                 <ul className="home-list">
                   {tasks.slice(0, 6).map((t) => (
                     <li key={t.id}>
-                      <button className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
+                      <button type="button" className="home-row" onClick={() => navigate({ page: "tasks", taskId: t.id })}>
                         <Sparkles size={13} className="muted" />
                         <span className="ellipsis grow">{t.title}</span>
                         <TaskStatusPillGate status={t.status} small />
@@ -231,23 +272,25 @@ export function HomePage() {
             </div>
             )}
 
-            {artifacts.length > 0 && (
+            {(artifacts.length > 0 || artifactError) && (
             <div className="card home-card">
               <div className="card-title">
                 <h2>
                   最近交付 {artifacts.length > 0 && <span className="count">{artifacts.length}</span>}
                 </h2>
-                <button className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
+                <button type="button" className="btn subtle" onClick={() => navigate({ page: "artifacts" })}>
                   全部 <ArrowRight size={14} />
                 </button>
               </div>
-              {(
+              {artifactError ? (
+                <ErrorBox message={artifactError} onRetry={loadIntelligence} compact />
+              ) : (
                 <ul className="home-list">
                   {artifacts.slice(0, 6).map((a) => (
                     <li key={a.id}>
                       <div className="home-row">
                         {a.verified ? <CheckCircle2 size={13} className="ok-text" /> : <Clock3 size={13} className="muted" />}
-                        <button className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
+                        <button type="button" className="link-plain ellipsis grow" onClick={() => navigate({ page: "tasks", taskId: a.taskId })}>
                           {a.title}
                         </button>
                         <span className="pill small">{ARTIFACT_KIND_LABELS?.[a.kind] ?? a.kind}</span>
@@ -277,11 +320,11 @@ export function HomePage() {
           <div className="card home-card">
             <div className="card-title">
               <h2>本周周报</h2>
-              <button className="btn subtle" onClick={() => navigate({ page: "wiki", wikiTab: "weekly" })}>
+              <button type="button" className="btn subtle" onClick={() => navigate({ page: "wiki", wikiTab: "weekly" })}>
                 去填写 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={weekly} offLabel="Confluence 周报页面" onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={weekly} offLabel="Confluence 周报页面" onRetry={reloadWeekly} onSettings={() => navigate({ page: "settings" })}>
               {(data: WeeklyView) => <WeeklyStatus view={data} />}
             </CardBody>
           </div>
@@ -291,11 +334,11 @@ export function HomePage() {
           <div className="card home-card quiet-card">
             <div className="card-title">
               <h2>最近查看的 Confluence</h2>
-              <button className="btn subtle" onClick={() => navigate({ page: "wiki" })}>
+              <button type="button" className="btn subtle" onClick={() => navigate({ page: "wiki" })}>
                 全部 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={wikiRecent} offLabel="Confluence" onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={wikiRecent} offLabel="Confluence" onRetry={reloadWikiRecent} onSettings={() => navigate({ page: "settings" })}>
               {(data: WikiRecent[]) =>
                 data.length === 0 ? (
                   <p className="muted">还没有查看过页面</p>
@@ -326,7 +369,7 @@ export function HomePage() {
                 全部 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={projects} offLabel="GitLab" onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={projects} offLabel="GitLab" onRetry={reloadProjects} onSettings={() => navigate({ page: "settings" })}>
               {(data) => (
                 <ul className="home-list">
                   {data.slice(0, 6).map((p: Project) => (
@@ -345,13 +388,33 @@ export function HomePage() {
           </div>
         )}
 
+        {showLocalStarter && (
+          <div className="home-starter wide-card">
+            <div className="home-starter-head">
+              <div>
+                <h2>开始今天的工作</h2>
+                <p className="muted small">今天还没有待办或记录，可以直接记下今天的事项或开始写笔记，全部保存在本机工作空间。</p>
+              </div>
+              <div className="home-starter-actions">
+                <button type="button" className="btn primary" onClick={() => setCreatingTodo(true)}>
+                  <CheckSquare size={14} /> 新建待办
+                </button>
+                <button type="button" className="btn" disabled={creatingNote} onClick={() => void createStarterNote()}>
+                  <NotepadText size={14} /> {creatingNote ? "创建中…" : "新建笔记"}
+                </button>
+              </div>
+            </div>
+            {starterError && <ErrorBox message={starterError} compact />}
+          </div>
+        )}
+
         {emptyHints.length > 0 && (
           <p className="home-empty-line wide-card">
             {emptyHints.map((hint, i) => (
               <Fragment key={hint.label}>
                 {i > 0 && <span className="faint"> · </span>}
                 {hint.onClick ? (
-                  <button className="link-plain muted" onClick={hint.onClick}>
+                  <button type="button" className="link-plain muted" onClick={hint.onClick}>
                     {hint.label}
                   </button>
                 ) : (
@@ -370,13 +433,14 @@ export function HomePage() {
                 ? "个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。"
                 : "个人工作空间可独立运行；如需接入 Jira、Confluence 或 GitLab，可随时在设置中连接。"}
             </span>
-            <button className="btn" onClick={() => navigate({ page: "settings" })}>
+            <button type="button" className="btn" onClick={() => navigate({ page: "settings" })}>
               连接企业系统
             </button>
           </div>
         )}
       </div>
 
+      {creatingTodo && <QuickTodo onClose={() => setCreatingTodo(false)} />}
       {__SEEVON_INTELLIGENCE__ && creatingTask && <DelegateTaskGate onClose={() => setCreatingTask(false)} />}
       {contextMenu.menu}
       {issueMenu.dialogs}
@@ -391,7 +455,7 @@ function WorkLogCard({ onEmptyChange }: { onEmptyChange: (empty: boolean) => voi
   useWorkspaceRefresh(() => setWsRev({}));
   // 跨天后改为加载新一天的日志
   const revision = useMemo(() => ({ wsRev, day }), [wsRev, day]);
-  const [log] = useLoad(true, () => api.wsWorklog(day), undefined, revision);
+  const [log, , reloadLog] = useLoad(true, () => api.wsWorklog(day), undefined, revision);
   const [report, setReport] = useState<string | null>(null);
   const empty = log.status === "ok" && log.data.events.length === 0;
   useEffect(() => onEmptyChange(empty), [empty, onEmptyChange]);
@@ -403,13 +467,13 @@ function WorkLogCard({ onEmptyChange }: { onEmptyChange: (empty: boolean) => voi
           今天的工作记录 {log.status === "ok" && log.data.events.length > 0 && <span className="count">{log.data.events.length}</span>}
         </h2>
         <span className="row-actions">
-          <button className="btn subtle" disabled={log.status !== "ok"} onClick={() => log.status === "ok" && setReport(reportText(log.data))}>
+          <button type="button" className="btn subtle" disabled={log.status !== "ok"} onClick={() => log.status === "ok" && setReport(reportText(log.data))}>
             生成日报
           </button>
         </span>
       </div>
       {log.status === "loading" && <Skeleton lines={3} />}
-      {log.status === "error" && <ErrorBox message={log.message} />}
+      {log.status === "error" && <ErrorBox message={log.message} onRetry={reloadLog} compact />}
       {log.status === "ok" &&
         (log.data.events.length === 0 ? (
           <p className="muted small">今天还没有记录。完成的待办，以及已连接系统的 Jira 流转、代码推送与 Confluence 编辑会自动汇总在这里。</p>
@@ -456,17 +520,17 @@ function WeeklyStatus({ view }: { view: WeeklyView }) {
   );
 }
 
-function CardBody<T>({ state, offLabel, onSettings, children }: { state: Loadable<T>; offLabel: string; onSettings: () => void; children: (data: T) => React.ReactNode }) {
+function CardBody<T>({ state, offLabel, onRetry, onSettings, children }: { state: Loadable<T>; offLabel: string; onRetry?: () => void; onSettings: () => void; children: (data: T) => React.ReactNode }) {
   switch (state.status) {
     case "loading":
       return <Skeleton lines={3} />;
     case "error":
-      return <ErrorBox message={state.message} />;
+      return <ErrorBox message={state.message} onRetry={onRetry} compact />;
     case "off":
       return (
         <p className="muted">
           尚未配置 {offLabel}。
-          <button className="link" onClick={onSettings}>
+          <button type="button" className="link" onClick={onSettings}>
             去设置
           </button>
         </p>

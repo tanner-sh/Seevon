@@ -2,7 +2,7 @@ import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { NotepadText, Pin, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { api, errorMessage, type DocSummary } from "../../api";
-import { ErrorBox } from "../../components/common";
+import { ErrorBox, Skeleton } from "../../components/common";
 import { useContextMenu } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { createSummaryRefresh } from "../../lib/summaryRefresh";
@@ -49,6 +49,7 @@ export function NotesPage() {
 
   useEffect(() => {
     if (current.page === "notes" && current.docId) {
+      setShowTrash(false);
       setSelected(current.docId);
     }
   }, [current]);
@@ -87,48 +88,80 @@ export function NotesPage() {
     <ResizableSplit paneKey="notes" label="笔记列表" list={<>
         <div className="list-toolbar">
           <div className="list-meta">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
-              <NotepadText size={14} /> 笔记 {notes && notes.length > 0 && <span className="count">{notes.length}</span>}
-            </span>
-            <span className="spacer" />
-            {deletedNotes.length > 0 && (
-              <button className={`btn subtle small-btn${showTrash ? " active" : ""}`} onClick={() => setShowTrash((v) => !v)} title="最近 30 天删除的笔记">
-                <Trash2 size={13} /> {deletedNotes.length}
-              </button>
-            )}
-            <button className="btn primary icon" title="新建笔记" onClick={createNote}>
+            <div className="input-icon">
+              <Search size={14} />
+              <input
+                value={filter}
+                placeholder="筛选笔记或 #标签"
+                disabled={showTrash}
+                aria-label="筛选笔记或标签"
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </div>
+            <button type="button" className="btn primary icon" title="新建笔记" aria-label="新建笔记" onClick={() => void createNote()}>
               <Plus size={16} />
             </button>
           </div>
-          {!showTrash && (
-            <div className="input-icon">
-              <Search size={14} />
-              <input value={filter} placeholder="筛选笔记或 #标签" onChange={(e) => setFilter(e.target.value)} />
-            </div>
-          )}
+          <div className="list-meta">
+            {showTrash ? (
+              <div className="list-meta todo-trash-bar grow">
+                <span className="todo-trash-title">
+                  <Trash2 size={14} />
+                  <span>最近删除</span>
+                  <span className="muted small">保留 30 天{deletedNotes.length > 0 ? ` · ${deletedNotes.length} 篇` : ""}</span>
+                </span>
+                <button type="button" className="btn small-btn" onClick={() => setShowTrash(false)}>
+                  返回笔记
+                </button>
+              </div>
+            ) : (
+              <>
+                <span className="muted small">{notes ? `共 ${notes.length} 篇笔记` : "加载笔记…"}</span>
+                <span className="spacer" />
+                {deletedNotes.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn subtle small-btn"
+                    onClick={() => setShowTrash(true)}
+                    title="最近 30 天删除的笔记"
+                    aria-label={`查看最近删除的 ${deletedNotes.length} 篇笔记`}
+                  >
+                    <Trash2 size={13} /> 最近删除 ({deletedNotes.length})
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
         {error && <ErrorBox message={error} onRetry={load} />}
+        {!notes && !error && (
+          <div className="list-skeleton">
+            <Skeleton lines={6} height={18} />
+          </div>
+        )}
 
         {showTrash ? (
           <ul className="doc-list">
             {deletedNotes.map((n) => (
-              <li key={n.id} className="doc-item" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <div className="grow ellipsis">
-                  <div className="doc-item-title">{n.title || "无标题"}</div>
+              <li key={n.id} className="trash-item">
+                <div className="trash-item-main">
+                  <div className="trash-item-title">{n.title || "无标题"}</div>
                   <div className="muted small">删除于 <Time value={n.updatedAt} /></div>
                 </div>
-                <button className="btn small-btn" onClick={() => void restore(n.id)}>
+                <button type="button" className="btn small-btn" onClick={() => void restore(n.id)}>
                   <RotateCcw size={12} /> 恢复
                 </button>
               </li>
             ))}
+            {deletedNotes.length === 0 && <li className="muted list-empty">最近 30 天内没有已删除的笔记</li>}
           </ul>
         ) : (
           <ul className="doc-list">
             {visibleNotes.map((n) => (
               <li key={n.id}>
                 <button
+                  type="button"
                   className={`doc-item${selected === n.id ? " selected" : ""}${contextMenu.target === n.id ? " menu-target" : ""}`}
                   onClick={() => setSelected(n.id)}
                   onContextMenu={(e) =>
@@ -167,7 +200,7 @@ export function NotesPage() {
       </>}>
 
       <section className="detail-pane">
-        {selected ? (
+        {!showTrash && selected ? (
           <DocPane
             key={selected}
             docId={selected}
@@ -177,12 +210,14 @@ export function NotesPage() {
             }}
           />
         ) : (
-          <div className="detail-body" style={{ padding: 40, textAlign: "center" }}>
+          <div className="empty-center">
             <NotepadText size={28} className="muted" />
-            <p className="muted small" style={{ margin: "10px 0 14px" }}>选择一篇笔记开始阅读，或新建一篇笔记。</p>
-            <button className="btn primary" onClick={createNote}>
-              <Plus size={15} /> 新建笔记
-            </button>
+            <div className="muted">{showTrash ? "可从左侧列表一键恢复最近 30 天删除的笔记" : "选择一篇笔记开始阅读，或新建一篇笔记"}</div>
+            {!showTrash && (
+              <button type="button" className="btn" onClick={() => void createNote()}>
+                <Plus size={15} /> 新建笔记
+              </button>
+            )}
           </div>
         )}
       </section>

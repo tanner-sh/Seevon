@@ -1,0 +1,68 @@
+/* ============ 基础排版、滚动条、表单基线与焦点 ============ */
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; border: 1.5px solid transparent; background-clip: content-box; }
+*:hover::-webkit-scrollbar-thumb { background-color: var(--border-strong); }
+::-webkit-scrollbar-thumb:hover { background-color: var(--faint); }
+
+/* macOS 上窗口透明以显示侧边栏的系统材质，其他平台使用不透明背景 */
+body { background: var(--sidebar); }
+html.mac body { background: transparent; }
+html.detail-window body { background: var(--bg); }
+html.viewer-window body { background: var(--bg); }
+html.capture-window, html.capture-window body { background: transparent; }
+
+h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
+h1 { font-size: 22px; letter-spacing: -0.02em; }
+h2 { font-size: 14.5px; }
+h3 { font-size: 13.5px; }
+p { margin: 0; }
+code, pre, kbd { font-family: var(--font-mono); }
+button { font: inherit; color: inherit; }
+::selection { background: var(--accent-ring); }
+svg { flex-shrink: 0; }
+
+/* 低优先级基础表单控件样式：允许特化输入（无边框标题、标签输入、大纲）直接覆盖而无需 !important */
+:where(input, select, textarea) {
+  width: 100%;
+  height: var(--input-h);
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  transition: border-color 120ms, box-shadow 120ms;
+}
+:where(textarea) { height: auto; padding: 8px 10px; resize: vertical; line-height: 1.55; }
+:where(select[multiple]) { height: auto; min-height: 96px; padding: 4px; }
+:where(input, textarea)::placeholder { color: color-mix(in srgb, var(--muted) 76%, var(--faint)); opacity: 1; }
+:where(input, select, textarea):focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+
+kbd { font-size: 11px; padding: 1px 6px; border: none; border-radius: 5px; background: var(--fill); color: var(--muted); line-height: 1.4; font-family: inherit; }
+
+/* 键盘焦点：系统风格的焦点环（鼠标点击不显示） */
+:where(button, a, [role="button"], [role="menuitem"], [tabindex]):focus-visible { outline: 3px solid var(--accent-ring); outline-offset: 1px; }
+.segmented button:focus-visible, .btn:focus-visible { outline-offset: 2px; }
+
+@property --scroll-edge { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes scroll-edge { to { --scroll-edge: 18px; } }
+/* 只用在列表上：遮罩会把元素内的所有内容裁到它的范围内，对话框、图片查看器等全屏浮层也在内 */
+@supports (animation-timeline: scroll()) {
+  .issue-list, .todo-list, .doc-list, .list-pane .tree.root {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-edge));
+    mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-edge));
+    animation: scroll-edge linear both;
+    animation-timeline: scroll(self);
+    animation-range: 0 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop, .modal, .palette, .toast { animation: none; }
+  input.switch, input.switch::after { transition: none; }
+}

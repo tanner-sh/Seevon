@@ -125,18 +125,30 @@ function CodeRefItem({ item: r, issueKey }: { item: CodeRef; issueKey: string })
   const commits = expanded ? r.commits : r.commits.slice(0, COMMITS_SHOWN);
   const menuKey = `code:${r.url}`;
 
+  const mainContent = (
+    <>
+      <Icon size={15} className="muted" />
+      <span className="code-ref-name ellipsis">
+        <RefName item={r} />
+      </span>
+      <RefState item={r} />
+      <span className="muted small nowrap code-ref-project" title={r.projectPath}>
+        {r.kind === "external" ? "其他 GitLab" : r.projectName}
+      </span>
+    </>
+  );
+
   return (
     <li className={`code-ref${r.unavailable || r.kind === "external" ? " unavailable" : ""}`}>
-      <div className={`code-ref-main clickable${menus.target === menuKey ? " menu-target" : ""}`} onClick={open ?? undefined} onContextMenu={(e) => menus.open(e, refMenu(r, target ? () => navigate(target) : null), menuKey)}>
-        <Icon size={15} className="muted" />
-        <span className="code-ref-name ellipsis">
-          <RefName item={r} />
-        </span>
-        <RefState item={r} />
-        <span className="muted small nowrap code-ref-project" title={r.projectPath}>
-          {r.kind === "external" ? "其他 GitLab" : r.projectName}
-        </span>
-      </div>
+      {open ? (
+        <button type="button" className={`code-ref-main clickable${menus.target === menuKey ? " menu-target" : ""}`} onClick={open} onContextMenu={(e) => menus.open(e, refMenu(r, target ? () => navigate(target) : null), menuKey)}>
+          {mainContent}
+        </button>
+      ) : (
+        <div className={`code-ref-main${menus.target === menuKey ? " menu-target" : ""}`} onContextMenu={(e) => menus.open(e, refMenu(r, target ? () => navigate(target) : null), menuKey)}>
+          {mainContent}
+        </div>
+      )}
       <div className="code-ref-detail muted small">
         <Sources sources={r.sources} issueKey={issueKey} />
         {r.unavailable && <span>· {r.unavailable}</span>}
@@ -193,9 +205,15 @@ function RefName({ item: r }: { item: CodeRef }) {
 function RefState({ item: r }: { item: CodeRef }) {
   if (r.kind === "mr" && r.state) {
     const cls = r.state === "merged" ? "status-done" : r.state === "opened" ? "status-indeterminate" : "status-new";
+    const pipeLabel = r.pipeline ? (PIPELINE_LABELS[r.pipeline] ?? r.pipeline) : null;
     return (
       <>
-        {r.pipeline && <span className={`pipeline-dot ${r.pipeline}`} title={PIPELINE_LABELS[r.pipeline] ?? r.pipeline} />}
+        {r.pipeline && (
+          <span className="pipeline-inline" title={pipeLabel ?? undefined}>
+            <span className={`pipeline-dot ${r.pipeline}`} aria-hidden />
+            <span>{pipeLabel}</span>
+          </span>
+        )}
         <span className={`status ${cls}`}>{STATE_LABELS[r.state] ?? r.state}</span>
       </>
     );

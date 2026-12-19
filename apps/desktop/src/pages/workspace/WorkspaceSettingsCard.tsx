@@ -1,35 +1,38 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { confirm as confirmDialog, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { ArchiveRestore, DatabaseBackup, FolderSync, RefreshCw } from "lucide-react";
 import { api, errorMessage, SETTINGS_CHANGED_EVENT, TASKS_EVENT, type WorkspaceSettings } from "../../api";
 import { refreshAttention } from "../../lib/attention";
 import { formatSize, formatTime } from "../../lib/format";
 import { workspaceChanged } from "../../lib/workspace";
-import { ErrorBox, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
 import { toast } from "../../components/Toast";
 
 /** 设置页中的工作空间设置：同步文件夹、Jira 问题自动加入待办、本地数据库备份与恢复。修改后立即生效。 */
 export function WorkspaceSettingsCard() {
   const [settings, setSettings] = useState<WorkspaceSettings | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    setLoadError(null);
+    void api.wsSettings().then(setSettings, (e) => setLoadError(errorMessage(e)));
+  }, []);
 
   useEffect(() => {
-    const load = () => {
-      void api.wsSettings().then(setSettings, (e) => setError(errorMessage(e)));
-    };
     load();
     return api.subscribe(SETTINGS_CHANGED_EVENT, load);
-  }, []);
+  }, [load]);
 
   const update = async (syncDir: string, jiraTodos: boolean) => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       setSettings(await api.wsSaveSettings(syncDir, jiraTodos));
       workspaceChanged();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -42,13 +45,13 @@ export function WorkspaceSettingsCard() {
 
   const syncNow = async () => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       await api.wsSync();
       setSettings(await api.wsSettings());
       workspaceChanged();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
       setSettings(await api.wsSettings().catch(() => settings));
     } finally {
       setBusy(false);
@@ -64,11 +67,14 @@ export function WorkspaceSettingsCard() {
       });
       if (!dest) return;
       setBusy(true);
-      setError(null);
+      setActionError(null);
       const info = await api.wsBackup(dest);
-      toast(`已导出备份（${formatSize(info.sizeBytes)} · 待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}）`);
+      const summary = __SEEVON_INTELLIGENCE__
+        ? `待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}`
+        : `待办 ${info.todoCount}、文档 ${info.docCount}`;
+      toast(`已导出备份（${formatSize(info.sizeBytes)} · ${summary}）`);
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -89,43 +95,55 @@ export function WorkspaceSettingsCard() {
       );
       if (!confirmed) return;
       setBusy(true);
-      setError(null);
+      setActionError(null);
       const info = await api.wsRestore(src);
       setSettings(await api.wsSettings());
       workspaceChanged();
       void refreshAttention().catch(() => {});
-      void api.emit(TASKS_EVENT, null).catch(() => {});
-      toast(`已从备份恢复（${formatSize(info.sizeBytes)} · 待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}）`);
+      if (__SEEVON_INTELLIGENCE__) {
+        void api.emit(TASKS_EVENT, null).catch(() => {});
+      }
+      const summary = __SEEVON_INTELLIGENCE__
+        ? `待办 ${info.todoCount}、文档 ${info.docCount}、任务 ${info.taskCount}`
+        : `待办 ${info.todoCount}、文档 ${info.docCount}`;
+      toast(`已从备份恢复（${formatSize(info.sizeBytes)} · ${summary}）`);
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
-  if (!settings) return error ? <ErrorBox message={error} /> : null;
+  if (!settings) {
+    return (
+      <div className="card">
+        <SettingsSectionHeader
+          icon={<FolderSync size={16} />}
+          title="工作空间"
+          description="待办、笔记、知识库保存在本机。设置一个同步文件夹（iCloud Drive、坚果云、NAS 等）后，多台电脑会通过它自动同步。"
+        />
+        {loadError ? <ErrorBox message={loadError} onRetry={load} /> : <SettingsCardSkeleton rows={3} />}
+      </div>
+    );
+  }
   const last = settings.lastSync;
 
   return (
     <div className="card">
-      <div className="service-head">
-        <span className="service-icon">
-          <FolderSync size={16} />
-        </span>
-        <div>
-          <h2>工作空间</h2>
-          <p className="muted small">待办、笔记、知识库保存在本机。设置一个同步文件夹（iCloud Drive、坚果云、NAS 等）后，多台电脑会通过它自动同步。</p>
-        </div>
-      </div>
+      <SettingsSectionHeader
+        icon={<FolderSync size={16} />}
+        title="工作空间"
+        description="待办、笔记、知识库保存在本机。设置一个同步文件夹（iCloud Drive、坚果云、NAS 等）后，多台电脑会通过它自动同步。"
+      />
       <div className="field">
         <span>同步文件夹</span>
-        <div className="row-actions grow">
-          <input readOnly value={settings.syncDir} placeholder="未设置，仅保存在本机" />
-          <button className="btn" disabled={busy} onClick={chooseFolder}>
+        <div className="settings-path-row">
+          <input className="grow" readOnly value={settings.syncDir} placeholder="未设置，仅保存在本机" />
+          <button type="button" className="btn" disabled={busy} onClick={() => void chooseFolder()}>
             选择…
           </button>
           {settings.syncDir && (
-            <button className="btn subtle" disabled={busy} onClick={() => update("", settings.jiraTodos)}>
+            <button type="button" className="btn subtle" disabled={busy} onClick={() => void update("", settings.jiraTodos)}>
               停止同步
             </button>
           )}
@@ -134,7 +152,7 @@ export function WorkspaceSettingsCard() {
       {settings.syncDir && (
         <div className="field">
           <span>同步状态</span>
-          <div className="row-actions grow">
+          <div className="settings-path-row">
             <span className={`small grow ${settings.lastError ? "error-text" : "muted"}`}>
               {settings.lastError
                 ? `同步失败：${settings.lastError}`
@@ -142,25 +160,25 @@ export function WorkspaceSettingsCard() {
                   ? `${formatTime(new Date(last.finishedAt).toISOString())} 同步完成 · 其他设备 ${last.devices} 台${last.conflicts ? ` · ${last.conflicts} 个冲突副本` : ""}`
                   : "尚未同步"}
             </span>
-            <button className="btn" disabled={busy} onClick={syncNow}>
+            <button type="button" className="btn" disabled={busy} onClick={() => void syncNow()}>
               <RefreshCw size={14} className={busy ? "spin" : ""} />
               立即同步
             </button>
           </div>
         </div>
       )}
-      <div className="field">
+      <div className="field settings-field-top">
         <span>快速记录</span>
         <div className="grow">
           <ShortcutField
             value={settings.captureShortcut}
             disabled={busy}
             onChange={async (shortcut) => {
-              setError(null);
+              setActionError(null);
               try {
                 setSettings(await api.wsSaveCaptureShortcut(shortcut));
               } catch (e) {
-                setError(errorMessage(e));
+                setActionError(errorMessage(e));
               }
             }}
           />
@@ -168,19 +186,25 @@ export function WorkspaceSettingsCard() {
           {settings.captureError && <ErrorBox message={settings.captureError} compact />}
         </div>
       </div>
-      <SwitchRow
-        title="自动加入 Jira 问题"
-        description="把分配给我的未解决 Jira 问题加入待办，问题解决后自动完成"
-        checked={settings.jiraTodos}
-        disabled={busy}
-        onChange={(checked) => void update(settings.syncDir, checked)}
-      />
+      <div className="card-section">
+        <SwitchRow
+          title="自动加入 Jira 问题"
+          description="把分配给我的未解决 Jira 问题加入待办，问题解决后自动完成"
+          checked={settings.jiraTodos}
+          disabled={busy}
+          onChange={(checked) => void update(settings.syncDir, checked)}
+        />
+      </div>
 
       <div className="card-section">
         <div className="session-row">
           <div>
             <h3>本地数据备份与恢复</h3>
-            <p className="muted small">将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库、任务与附件资产）导出归档；从备份恢复前会自动生成快照。</p>
+            <p className="muted small">
+              {__SEEVON_INTELLIGENCE__
+                ? "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库、任务与附件资产）导出归档；从备份恢复前会自动生成快照。"
+                : "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库与附件资产）导出归档；从备份恢复前会自动生成快照。"}
+            </p>
           </div>
           <div className="row-actions">
             <button type="button" className="btn" disabled={busy} onClick={() => void exportBackup()}>
@@ -193,7 +217,7 @@ export function WorkspaceSettingsCard() {
         </div>
       </div>
 
-      {error && <ErrorBox message={error} />}
+      {actionError && <ErrorBox message={actionError} />}
     </div>
   );
 }
@@ -227,10 +251,11 @@ function shortcutOf(e: React.KeyboardEvent): string | null {
 export function ShortcutField({ value, disabled, onChange, defaultValue = DEFAULT_SHORTCUT }: { value: string; disabled: boolean; onChange: (shortcut: string) => void; defaultValue?: string }) {
   const [recording, setRecording] = useState(false);
   return (
-    <div className="row-actions">
+    <div className="settings-shortcut-row">
       <input
         readOnly
         className="shortcut-input"
+        aria-label="快速记录快捷键"
         value={recording ? "按下新的快捷键…（Esc 取消）" : displayShortcut(value)}
         disabled={disabled}
         onFocus={() => setRecording(true)}
@@ -249,12 +274,12 @@ export function ShortcutField({ value, disabled, onChange, defaultValue = DEFAUL
         }}
       />
       {value !== defaultValue && (
-        <button className="btn subtle" disabled={disabled} onClick={() => onChange(defaultValue)}>
+        <button type="button" className="btn subtle" disabled={disabled} onClick={() => onChange(defaultValue)}>
           恢复默认
         </button>
       )}
       {value && (
-        <button className="btn subtle" disabled={disabled} onClick={() => onChange("")}>
+        <button type="button" className="btn subtle" disabled={disabled} onClick={() => onChange("")}>
           不使用
         </button>
       )}

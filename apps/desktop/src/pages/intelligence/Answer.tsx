@@ -6,7 +6,7 @@ import { api, errorMessage, type TaskSourceReference } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { toast } from "../../components/Toast";
 import { ErrorBox, Skeleton } from "../../components/common";
-import "./answer.css";
+import "./intelligence.css";
 
 const markdown = new Marked({
   gfm: true,
@@ -113,21 +113,27 @@ export function Answer({
       {complete && (
         <div className="answer-tools">
           <button
+            type="button"
             className="btn subtle small-btn"
-            onClick={() => void copyText(text).then(() => toast("已复制回答"))}
+            onClick={() =>
+              void copyText(text).then(
+                () => toast("已复制回答"),
+                (e) => toast(`复制失败：${errorMessage(e)}`, true),
+              )
+            }
           >
             <Copy size={13} />
             复制
           </button>
-          <button className="btn subtle small-btn" onClick={download}>
+          <button type="button" className="btn subtle small-btn" onClick={download}>
             <Download size={13} />
             导出 Markdown
           </button>
-          <button className="btn subtle small-btn" disabled={busy} onClick={() => void save("note")}>
+          <button type="button" className="btn subtle small-btn" disabled={busy} onClick={() => void save("note")}>
             <NotebookPen size={13} />
             存笔记
           </button>
-          <button className="btn subtle small-btn" disabled={busy} onClick={() => void save("page")}>
+          <button type="button" className="btn subtle small-btn" disabled={busy} onClick={() => void save("page")}>
             <BookOpen size={13} />
             存知识库
           </button>
@@ -169,6 +175,7 @@ export function Sources({ id, version, focus }: { id: string; version: string; f
       {refs.map((r) => (
         <details
           key={r.label}
+          className={focus && focus === r.label ? "focused" : undefined}
           open={!!focus && focus === r.label}
           ref={(el) => {
             if (el && focus === r.label) el.scrollIntoView({ block: "nearest" });

@@ -14,7 +14,8 @@ import { guarded, toast } from "../../components/Toast";
 import { AssignDialog, buildIssueDelegateSeed } from "./issueMenu";
 import { DelegateTaskGate } from "../../components/DelegateTaskGate";
 import { DownloadButton, attachmentMenu as attachmentItems, copyAttachmentFile, openAttachmentPreview } from "../../components/AttachmentViewer";
-import { Avatar, ErrorBox, Modal, Skeleton, StatusPill, SysImg, WebLoginHint } from "../../components/common";
+import { Avatar, ErrorBox, ExternalWriteError, Modal, Skeleton, StatusPill, SysImg, WebLoginHint } from "../../components/common";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { assetUrl } from "../../lib/asset";
 import { formatSize, formatTime, parseTime } from "../../lib/format";
 import { useJiraIssueChange } from "../../lib/jiraChanges";
@@ -295,9 +296,11 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
           )}
           {votes && (
             <button
+              type="button"
               className={`btn${votes.hasVoted ? " on" : ""}`}
               disabled={voteBusy}
               onClick={() => void toggleVote()}
+              aria-label={votes.hasVoted ? `取消投票（${votes.count}）` : `为此问题投票（${votes.count}）`}
               title={`${votes.hasVoted ? "取消投票" : "为此问题投票"}${votes.voters.length > 0 ? `\n投票人：${votes.voters.map((v) => v.displayName).join("、")}` : ""}`}
             >
               <ThumbsUp size={14} />
@@ -306,9 +309,11 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
           )}
           {watchers && (
             <button
+              type="button"
               className={`btn${watchers.watching ? " on" : ""}`}
               disabled={watchBusy}
               onClick={() => void toggleWatch()}
+              aria-label={watchers.watching ? `取消关注（${watchers.count}）` : `关注此问题（${watchers.count}）`}
               title={`${watchers.watching ? "取消关注" : "关注此问题"}${watchers.users.length > 0 ? `\n关注者：${watchers.users.map((u) => u.displayName).join("、")}` : watchers.count > 0 ? `\n${watchers.count} 人关注` : ""}`}
             >
               <Eye size={14} />
@@ -316,8 +321,10 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
             </button>
           )}
           <button
+            type="button"
             className="btn icon"
             title="更多操作"
+            aria-label="更多操作"
             onClick={(e) => menus.openAt(e.currentTarget, issueActions)}
           >
             <MoreHorizontal size={15} />
@@ -667,16 +674,17 @@ function WikiPages({ issueKey, onCount }: { issueKey: string; onCount?: (n: numb
         {pages.map((p) => (
           <li
             key={p.id}
-            className={`clickable${menus.target === p.id ? " menu-target" : ""}`}
-            onClick={() => navigate({ page: "wiki", wikiPage: p.id })}
+            className={`backlink-row${menus.target === p.id ? " menu-target" : ""}`}
             onContextMenu={(e) => menus.open(e, menus.wikiPage({ id: p.id, title: p.title, space: p.spaceName }), p.id)}
           >
-            <BookText size={13} className="muted" />
-            <span className="ellipsis grow">{p.title}</span>
-            <span className="muted small nowrap">
-              {p.spaceName}
-              {p.modified && <> · <Time value={p.modified} /></>}
-            </span>
+            <button type="button" className="link-plain" onClick={() => navigate({ page: "wiki", wikiPage: p.id })}>
+              <BookText size={13} className="muted" />
+              <span className="ellipsis grow">{p.title}</span>
+              <span className="muted small nowrap">
+                {p.spaceName}
+                {p.modified && <> · <Time value={p.modified} /></>}
+              </span>
+            </button>
           </li>
         ))}
       </ul>
@@ -722,8 +730,7 @@ function WatchersDialog({
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<UserRef[]>([]);
   const [searching, setSearching] = useState(false);
-  const [busyUser, setBusyUser] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
   useEffect(() => {
     const q = query.trim();
@@ -750,30 +757,36 @@ function WatchersDialog({
   }, [query, issueKey, watchers.users]);
 
   const setWatcher = async (username: string, watching: boolean) => {
-    setBusyUser(username);
-    setError(null);
-    try {
-      const next = await api.jiraSetWatcher(issueKey, username, watching);
+    const next = await mutation.run(() => api.jiraSetWatcher(issueKey, username, watching));
+    if (next) {
       onChanged(next);
       if (watching) setQuery("");
+    }
+  };
+
+  const verifyWatchers = async () => {
+    try {
+      const fresh = await api.jiraWatchers(issueKey);
+      onChanged(fresh);
+      toast(`已刷新关注者（共 ${fresh.count} 人）`);
+      mutation.clearError();
     } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusyUser(null);
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
 
   return (
-    <Modal title={`关注者（${watchers.count}）`} onClose={onClose}>
+    <Modal title={`关注者（${watchers.count}）`} busy={mutation.busy} onClose={onClose}>
       <div className="form-field">
         <input
           autoFocus
           value={query}
+          aria-label="搜索关注者"
           placeholder="搜索用户名或姓名以添加关注者…"
           onChange={(e) => setQuery(e.target.value)}
         />
       </div>
-      {error && <ErrorBox message={error} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyWatchers()} verifyLabel="刷新关注者核对" />}
       {query.trim() && (
         <div className="watchers-search-list">
           {searching ? (
@@ -783,11 +796,11 @@ function WatchersDialog({
           ) : (
             <ul className="links">
               {candidates.slice(0, 8).map((u) => (
-                <li key={u.name} className="clickable" onClick={() => busyUser === null && void setWatcher(u.name, true)}>
+                <li key={u.name}>
                   <Avatar name={u.displayName} size={20} />
                   <span className="grow ellipsis">{u.displayName}</span>
                   <span className="muted small">{u.name}</span>
-                  <button className="btn subtle small-btn" disabled={busyUser !== null}>
+                  <button type="button" className="btn subtle small-btn" disabled={mutation.busy} onClick={() => void setWatcher(u.name, true)}>
                     <Plus size={12} /> 添加
                   </button>
                 </li>
@@ -797,7 +810,7 @@ function WatchersDialog({
         </div>
       )}
       <div className="watchers-current">
-        <div className="muted small" style={{ marginBottom: 6 }}>当前关注者</div>
+        <div className="muted small watchers-section-title">当前关注者</div>
         {watchers.users.length === 0 ? (
           <p className="muted small">暂无关注者</p>
         ) : (
@@ -808,9 +821,11 @@ function WatchersDialog({
                 <span className="grow ellipsis">{u.displayName}</span>
                 <span className="muted small">{u.name}</span>
                 <button
+                  type="button"
                   className="btn subtle icon"
                   title="移除关注者"
-                  disabled={busyUser !== null}
+                  aria-label={`移除关注者 ${u.displayName}`}
+                  disabled={mutation.busy}
                   onClick={() => void setWatcher(u.name, false)}
                 >
                   <X size={13} />
@@ -837,7 +852,7 @@ function ChangesSince({ since, history, loading, issue, onDismiss }: { since: nu
         <span className="grow">
           上次查看（<Time value={since} />）之后{loading ? "，正在查找变化…" : "的变化"}
         </span>
-        <button className="btn subtle icon" title="知道了" onClick={onDismiss}>
+        <button type="button" className="btn subtle icon" title="知道了" aria-label="关闭变更提示" onClick={onDismiss}>
           <X size={14} />
         </button>
       </div>
@@ -879,6 +894,7 @@ function SimilarList({ issue }: { issue: IssueDetail }) {
   const [resolvedOnly, setResolvedOnly] = useState(true);
   const [result, setResult] = useState<SimilarIssues | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   useEffect(() => {
     let alive = true;
     setResult(null);
@@ -890,7 +906,7 @@ function SimilarList({ issue }: { issue: IssueDetail }) {
     return () => {
       alive = false;
     };
-  }, [issue.key, issue.summary, resolvedOnly]);
+  }, [issue.key, issue.summary, resolvedOnly, reloadSeq]);
   if (result && !result.jql) return null;
   return (
     <section className="block">
@@ -904,12 +920,12 @@ function SimilarList({ issue }: { issue: IssueDetail }) {
           只看已解决
         </label>
         {result?.jql && result.issues.length > 0 && (
-          <button className="btn subtle small-btn" onClick={() => navigate({ page: "jira", jql: result.jql! })}>
+          <button type="button" className="btn subtle small-btn" onClick={() => navigate({ page: "jira", jql: result.jql! })}>
             在列表中查看更多
           </button>
         )}
       </h2>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />}
       {!result && !error && <Skeleton lines={3} />}
       {result && result.issues.length === 0 && <p className="muted small">没有找到相似的问题</p>}
       {result && result.issues.length > 0 && (
@@ -1145,6 +1161,7 @@ function Attachments({
                   type="button"
                   className="attachment-action-btn"
                   title="复制文件到剪贴板"
+                  aria-label={`复制附件 ${a.filename}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     void guarded(() => copyAttachmentFile(a, "jira"))();
@@ -1156,6 +1173,7 @@ function Attachments({
                   type="button"
                   className="attachment-action-btn danger"
                   title="删除附件"
+                  aria-label={`删除附件 ${a.filename}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     void deleteAttachment(a, true);

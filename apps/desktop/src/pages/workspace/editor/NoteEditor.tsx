@@ -30,8 +30,10 @@ import {
   Strikethrough,
   Table,
   Undo2,
+  X,
 } from "lucide-react";
 import { api, errorMessage } from "../../../api";
+import { ErrorBox } from "../../../components/common";
 import { FILE_DROP_EVENT } from "../../../components/FileDropLayer";
 import { DELEGATE_SELECTION_EVENT } from "../../../components/menuTargets";
 import { assetUrl, systemPath, wsAssetUrl } from "../../../lib/asset";
@@ -60,6 +62,8 @@ interface Props {
   /** ⌘+点击内部链接、问题键时打开 */
   onOpenDoc: (id: string) => void;
   onOpenIssue: (key: string) => void;
+  /** 紧凑模式（用于待办备注等嵌入场景，降低默认最小高度） */
+  compact?: boolean;
   footer?: ReactNode;
 }
 
@@ -309,12 +313,21 @@ export function NoteEditor(props: Props) {
   ];
 
   return (
-    <div ref={containerRef} className="note-editor" data-file-drop="插入图片到正文">
-      <div className="note-toolbar" onMouseDown={(e) => (e.target as HTMLElement).closest(".tool") && e.preventDefault()}>
+    <div ref={containerRef} className={props.compact ? "note-editor compact" : "note-editor"} data-file-drop="插入图片到正文">
+      <div className="note-toolbar" role="toolbar" aria-label="文档格式工具栏" onMouseDown={(e) => (e.target as HTMLElement).closest(".tool") && e.preventDefault()}>
         {tools.map((group, i) => (
           <span className="tool-group" key={i}>
             {group.map((t) => (
-              <button key={t.title} type="button" className={`tool${t.active ? " active" : ""}`} title={t.title} disabled={t.disabled} onClick={t.run}>
+              <button
+                key={t.title}
+                type="button"
+                className={`tool${t.active ? " active" : ""}`}
+                title={t.title}
+                aria-label={t.title}
+                aria-pressed={t.active !== undefined ? t.active : undefined}
+                disabled={t.disabled}
+                onClick={t.run}
+              >
                 {t.icon}
               </button>
             ))}
@@ -322,19 +335,19 @@ export function NoteEditor(props: Props) {
         ))}
         {editor.isActive("table") && (
           <span className="tool-group">
-            <button type="button" className="tool text" onClick={() => editor.chain().focus().addRowAfter().run()}>
+            <button type="button" className="tool text" aria-label="在下方插入行" onClick={() => editor.chain().focus().addRowAfter().run()}>
               +行
             </button>
-            <button type="button" className="tool text" onClick={() => editor.chain().focus().addColumnAfter().run()}>
+            <button type="button" className="tool text" aria-label="在右侧插入列" onClick={() => editor.chain().focus().addColumnAfter().run()}>
               +列
             </button>
-            <button type="button" className="tool text" onClick={() => editor.chain().focus().deleteRow().run()}>
+            <button type="button" className="tool text" aria-label="删除当前行" onClick={() => editor.chain().focus().deleteRow().run()}>
               −行
             </button>
-            <button type="button" className="tool text" onClick={() => editor.chain().focus().deleteColumn().run()}>
+            <button type="button" className="tool text" aria-label="删除当前列" onClick={() => editor.chain().focus().deleteColumn().run()}>
               −列
             </button>
-            <button type="button" className="tool text" onClick={() => editor.chain().focus().deleteTable().run()}>
+            <button type="button" className="tool text" aria-label="删除表格" onClick={() => editor.chain().focus().deleteTable().run()}>
               删表
             </button>
           </span>
@@ -344,6 +357,7 @@ export function NoteEditor(props: Props) {
             <input
               autoFocus
               value={linkDraft}
+              aria-label="链接地址"
               placeholder="链接地址，留空则移除链接"
               onChange={(e) => setLinkDraft(e.target.value)}
               onKeyDown={(e) => {
@@ -353,6 +367,7 @@ export function NoteEditor(props: Props) {
                 } else if (e.key === "Escape") {
                   e.preventDefault();
                   setLinkDraft(null);
+                  editor.commands.focus();
                 }
               }}
             />
@@ -395,7 +410,14 @@ export function NoteEditor(props: Props) {
         )}
       </div>
       <EditorContent editor={editor} className="note-content rich" />
-      {error && <div className="wiki-note error">{error}</div>}
+      {error && (
+        <div className="note-editor-error">
+          <ErrorBox message={error} compact />
+          <button type="button" className="btn subtle icon" onClick={() => setError(null)} aria-label="关闭错误提示" title="关闭">
+            <X size={13} />
+          </button>
+        </div>
+      )}
       <div className="note-footer muted small">
         <span className="grow">⌘+点击打开链接和问题 · 输入 [[ 链接文档 · 可粘贴或拖入截图</span>
         {props.footer}

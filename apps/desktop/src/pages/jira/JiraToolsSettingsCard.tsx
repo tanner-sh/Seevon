@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { BellRing, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, type FieldInfo, type JiraToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
-import { ErrorBox, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
 import { checkReminders, useReminders } from "../../lib/reminders";
 import { useIndexStatus } from "./IndexStatus";
 import { ManageTemplatesDialog } from "./templates";
@@ -20,59 +21,83 @@ export function JiraToolsSettingsCard() {
   const [settings, setSettings] = useState<JiraToolsSettings | null>(null);
   const [jqlDraft, setJqlDraft] = useState("");
   const [dateFields, setDateFields] = useState<FieldInfo[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [managing, setManaging] = useState(false);
   const status = useIndexStatus();
   const reminders = useReminders();
 
-  useEffect(() => {
-    api.jiraToolsSettings().then((s) => {
-      setSettings(s);
-      setJqlDraft(s.indexJql);
-    }, (e) => setError(errorMessage(e)));
-    api.jiraFields().then((list) => setDateFields(list.filter((f) => f.kind === "date" || f.kind === "datetime")), () => {});
+  const load = useCallback(() => {
+    setLoadError(null);
+    void api.jiraToolsSettings().then(
+      (s) => {
+        setSettings(s);
+        setJqlDraft(s.indexJql);
+      },
+      (e) => setLoadError(errorMessage(e)),
+    );
+    void api.jiraFields().then((list) => setDateFields(list.filter((f) => f.kind === "date" || f.kind === "datetime")), () => {});
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const update = async (patch: Partial<JiraToolsSettings>) => {
     if (!settings) return;
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       const saved = await api.jiraSaveToolsSettings({ ...settings, ...patch });
       setSettings(saved);
       setJqlDraft(saved.indexJql);
       if ("dueField" in patch || "dueSoonDays" in patch || "staleDays" in patch) void checkReminders(false).catch(() => {});
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
-  const rebuild = async () => {
-    setError(null);
+  const syncNow = async () => {
+    setActionError(null);
     try {
-      await api.jiraIndexRebuild();
+      await api.jiraIndexSync();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     }
   };
 
-  if (!settings) return error ? <ErrorBox message={error} /> : null;
+  const rebuild = async () => {
+    const confirmed = await confirmDialog(
+      "重建会清空本机 Jira 缓存索引并从服务器全量重新同步（不会修改 Jira 远端数据），确定继续吗？",
+      { title: "重建 Jira 本机问题库", kind: "warning", okLabel: "确认重建", cancelLabel: "取消" },
+    );
+    if (!confirmed) return;
+    setActionError(null);
+    try {
+      await api.jiraIndexRebuild();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    }
+  };
+
+  const description = "把问题的概要、描述和评论同步到本机，搜索即时出结果、可以离线使用，相似问题也会显示别人的处理过程。只读取 Jira，不做任何修改。";
+
+  if (!settings) {
+    return (
+      <div className="card">
+        <SettingsSectionHeader icon={<Database size={16} />} title="Jira 本机问题库" description={description} />
+        {loadError ? <ErrorBox message={loadError} onRetry={load} /> : <SettingsCardSkeleton rows={3} />}
+      </div>
+    );
+  }
   const custom = settings.indexJql !== "" || jqlDraft !== "";
 
   return (
     <div className="card">
-      <div className="service-head">
-        <span className="service-icon">
-          <Database size={16} />
-        </span>
-        <div>
-          <h2>Jira 本机问题库</h2>
-          <p className="muted small">把问题的概要、描述和评论同步到本机，搜索即时出结果、可以离线使用，相似问题也会显示别人的处理过程。只读取 Jira，不做任何修改。</p>
-        </div>
-      </div>
+      <SettingsSectionHeader icon={<Database size={16} />} title="Jira 本机问题库" description={description} />
       <SwitchRow
         title="启用本机问题库"
         description="每 10 分钟同步一次有变化的问题"
@@ -84,7 +109,7 @@ export function JiraToolsSettingsCard() {
         <>
           <div className="field">
             <span>状态</span>
-            <div className="row-actions grow">
+            <div className="settings-path-row">
               <span className={`small grow ${status?.error ? "error-text" : "muted"}`}>
                 {!status
                   ? "读取中…"
@@ -96,11 +121,11 @@ export function JiraToolsSettingsCard() {
                         ? `${status.count} 个问题 · ${status.projects.length} 个项目${status.lastSync ? ` · ${formatTime(status.lastSync)} 同步` : ""}`
                         : "尚未同步"}
               </span>
-              <button className="btn" disabled={status?.running} onClick={() => api.jiraIndexSync()}>
+              <button type="button" className="btn" disabled={status?.running} onClick={() => void syncNow()}>
                 <RefreshCw size={14} className={status?.running ? "spin" : ""} />
                 立即同步
               </button>
-              <button className="btn subtle" disabled={status?.running} onClick={rebuild} title="清空本机数据后重新同步">
+              <button type="button" className="btn subtle" disabled={status?.running} onClick={() => void rebuild()} title="清空本机数据后重新同步">
                 重建
               </button>
             </div>
@@ -111,26 +136,26 @@ export function JiraToolsSettingsCard() {
               <span className="muted small grow">{status.projects.map((p) => `${p.name}（${p.count}）`).join("、")}</span>
             </div>
           )}
-          <div className="field">
+          <div className="field settings-field-top">
             <span>范围</span>
             <div className="grow index-scope">
               <label className="checkbox">
-                <input type="radio" checked={!custom} disabled={busy} onChange={() => update({ indexJql: "" })} />
+                <input type="radio" name="jira-index-scope" checked={!custom} disabled={busy} onChange={() => void update({ indexJql: "" })} />
                 自动：我经办过或报告过问题的项目
               </label>
               <label className="checkbox">
-                <input type="radio" checked={custom} disabled={busy} onChange={() => setJqlDraft(jqlDraft || "project in ()")} />
+                <input type="radio" name="jira-index-scope" checked={custom} disabled={busy} onChange={() => setJqlDraft(jqlDraft || "project in ()")} />
                 自定义 JQL
               </label>
               {custom && (
-                <div className="row-actions">
+                <div className="settings-path-row">
                   <input className="grow" value={jqlDraft} placeholder="例如 project in (ABC, DEF)" onChange={(e) => setJqlDraft(e.target.value)} />
-                  <button className="btn" disabled={busy || jqlDraft.trim() === settings.indexJql} onClick={() => update({ indexJql: jqlDraft })}>
+                  <button type="button" className="btn" disabled={busy || jqlDraft.trim() === settings.indexJql} onClick={() => void update({ indexJql: jqlDraft })}>
                     应用
                   </button>
                 </div>
               )}
-              <select value={settings.indexDays} disabled={busy} onChange={(e) => update({ indexDays: Number(e.target.value) })} title="按创建时间">
+              <select value={settings.indexDays} disabled={busy} onChange={(e) => void update({ indexDays: Number(e.target.value) })} title="按创建时间">
                 {DAY_OPTIONS.map((o) => (
                   <option key={o.days} value={o.days}>
                     {o.label}创建的问题
@@ -144,18 +169,14 @@ export function JiraToolsSettingsCard() {
       )}
 
       <div className="card-section">
-        <div className="service-head">
-          <span className="service-icon">
-            <BellRing size={16} />
-          </span>
-          <div>
-            <h3>到期提醒</h3>
-            <p className="muted small">我的未解决问题快到期、已逾期或长时间没有更新时，在列表和首页标出；每天上午第一次检查时发一条系统通知。</p>
-          </div>
+        <div className="settings-subhead">
+          <BellRing size={15} />
+          <h3>到期提醒</h3>
         </div>
+        <p className="settings-subnote">我的未解决问题快到期、已逾期或长时间没有更新时，在列表和首页标出；每天上午第一次检查时发一条系统通知。</p>
         <label className="field">
           <span>到期字段</span>
-          <select value={settings.dueField} disabled={busy} onChange={(e) => update({ dueField: e.target.value })}>
+          <select value={settings.dueField} disabled={busy} onChange={(e) => void update({ dueField: e.target.value })}>
             <option value="">自动识别{!settings.dueField && reminders ? `（当前：${reminders.dueField?.name ?? "未识别到"}）` : ""}</option>
             <option value="duedate">到期日（duedate）</option>
             {dateFields
@@ -169,7 +190,7 @@ export function JiraToolsSettingsCard() {
         </label>
         <label className="field">
           <span>提前提醒</span>
-          <select value={settings.dueSoonDays} disabled={busy} onChange={(e) => update({ dueSoonDays: Number(e.target.value) })}>
+          <select value={settings.dueSoonDays} disabled={busy} onChange={(e) => void update({ dueSoonDays: Number(e.target.value) })}>
             {[0, 1, 2, 3, 5, 7].map((d) => (
               <option key={d} value={d}>
                 {d === 0 ? "只提醒当天和逾期" : `到期前 ${d} 天`}
@@ -179,7 +200,7 @@ export function JiraToolsSettingsCard() {
         </label>
         <label className="field">
           <span>停滞提醒</span>
-          <select value={settings.staleDays} disabled={busy} onChange={(e) => update({ staleDays: Number(e.target.value) })}>
+          <select value={settings.staleDays} disabled={busy} onChange={(e) => void update({ staleDays: Number(e.target.value) })}>
             {[0, 3, 5, 7, 14, 30].map((d) => (
               <option key={d} value={d}>
                 {d === 0 ? "不提醒" : `${d} 天没有更新`}
@@ -187,13 +208,15 @@ export function JiraToolsSettingsCard() {
             ))}
           </select>
         </label>
-        <SwitchRow
-          title="发送系统通知"
-          description="逾期和今天到期的问题每天提醒一次；当天新出现的再单独通知"
-          checked={settings.remind}
-          disabled={busy}
-          onChange={(checked) => void update({ remind: checked })}
-        />
+        <div className="card-section">
+          <SwitchRow
+            title="发送系统通知"
+            description="逾期和今天到期的问题每天提醒一次；当天新出现的再单独通知"
+            checked={settings.remind}
+            disabled={busy}
+            onChange={(checked) => void update({ remind: checked })}
+          />
+        </div>
       </div>
 
       <div className="card-section">
@@ -202,12 +225,12 @@ export function JiraToolsSettingsCard() {
             <h3>评论与流转模板</h3>
             <p className="muted small">常用的回复和流转（连同要填的字段）存为模板，一键填好。模板随工作空间同步。</p>
           </div>
-          <button className="btn" onClick={() => setManaging(true)}>
+          <button type="button" className="btn" onClick={() => setManaging(true)}>
             管理模板
           </button>
         </div>
       </div>
-      {error && <ErrorBox message={error} />}
+      {actionError && <ErrorBox message={actionError} />}
       {managing && <ManageTemplatesDialog onClose={() => setManaging(false)} />}
     </div>
   );

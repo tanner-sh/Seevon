@@ -1,11 +1,12 @@
 import { PageHeader } from "../../components/PageHeader";
 import { Time } from "../../components/Time";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type Draft, type DraftGroup, type OutlineItem, type WeeklyView } from "../../api";
-import { CalendarPlus, ExternalLink, History, RefreshCw, Save, Sparkles } from "lucide-react";
-import { ErrorBox, Modal, NotConfigured, Skeleton } from "../../components/common";
+import { CalendarPlus, ExternalLink, History, PanelRightClose, PanelRightOpen, RefreshCw, Save, Sparkles, X } from "lucide-react";
+import { ErrorBox, ExternalWriteError, Modal, NotConfigured, Skeleton } from "../../components/common";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { OutlineEditor, withIds, withoutIds, type EditorItem } from "./OutlineEditor";
@@ -51,8 +52,10 @@ export function WeeklyPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmSave, setConfirmSave] = useState(false);
   const [confirmCreate, setConfirmCreate] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [draftOpen, setDraftOpen] = useState(() => (typeof window === "undefined" ? true : window.innerWidth > 1080));
+  const saveMut = useExternalMutation();
+  const createMut = useExternalMutation();
+  const busy = saveMut.busy || createMut.busy;
 
   const apply = useCallback((next: WeeklyView) => {
     setView(next);
@@ -111,53 +114,59 @@ export function WeeklyPage() {
   if (error) {
     return (
       <section className="page">
-        <ErrorBox message={error} onRetry={() => load(entry?.sectionTitle ?? null)} />
+        <PageHeader title="周报" />
+        <ErrorBox message={error} onRetry={() => void load(entry?.sectionTitle ?? null)} />
       </section>
     );
   }
   if (!view)
     return (
       <section className="page">
+        <PageHeader title="周报" />
         <Skeleton lines={2} height={22} />
         <Skeleton lines={8} />
       </section>
     );
 
+  const openConfirmSave = () => {
+    saveMut.clearError();
+    setConfirmSave(true);
+  };
+
+  const openConfirmCreate = () => {
+    createMut.clearError();
+    setConfirmCreate(true);
+  };
+
   const save = async () => {
     if (!entry) return;
-    setBusy(true);
-    setActionError(null);
-    try {
-      const result = await api.weeklySave({
+    const result = await saveMut.run(() =>
+      api.weeklySave({
         section: entry.sectionTitle,
         contentRaw: entry.contentRaw,
         riskRaw: entry.riskRaw,
         content: editedContent,
         risk: editedRisk,
-      });
-      writeLocalDraft(draftKey(view.pageId, entry.sectionTitle), null);
-      setConfirmSave(false);
-      setNotice(result.changed ? `已保存到 Wiki（版本 ${result.version}）` : "内容没有变化，无需保存");
-      await load(entry.sectionTitle);
-    } catch (e) {
-      setActionError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+      }),
+    );
+    if (!result) return;
+    writeLocalDraft(draftKey(view.pageId, entry.sectionTitle), null);
+    setConfirmSave(false);
+    setNotice(result.changed ? `已保存到 Wiki（版本 ${result.version}）` : "内容没有变化，无需保存");
+    await load(entry.sectionTitle);
   };
 
   const createWeek = async () => {
-    setBusy(true);
-    setActionError(null);
-    try {
-      apply(await api.weeklyCreateWeek());
-      setConfirmCreate(false);
-      setNotice(`已新建 ${view.currentWeekTitle} 小节`);
-    } catch (e) {
-      setActionError(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
+    const next = await createMut.run(() => api.weeklyCreateWeek());
+    if (!next) return;
+    apply(next);
+    setConfirmCreate(false);
+    setNotice(`已新建 ${view.currentWeekTitle} 小节`);
+  };
+
+  const verifyWiki = () => {
+    void openUrl(view.pageUrl);
+    void load(entry?.sectionTitle ?? null);
   };
 
   const switchSection = async (title: string) => {
@@ -185,25 +194,41 @@ export function WeeklyPage() {
     toast(parts.length > 0 ? `已${parts.join("，")}` : "这些条目已在周报中");
   };
 
+  const MAX_INLINE_SECTIONS = 4;
+  const visibleSections = view.sections.slice(0, MAX_INLINE_SECTIONS);
+  const overflowSections = view.sections.slice(MAX_INLINE_SECTIONS);
+  const selectedInOverflow = Boolean(entry && overflowSections.some((s) => s.title === entry.sectionTitle));
+
   return (
-    <div className="weekly">
+    <div className={`weekly${draftOpen ? "" : " draft-collapsed"}`}>
       <section className="page">
         <PageHeader
           title="周报"
-          meta={
-            <span className="ellipsis">
-              <button className="link" onClick={() => openUrl(view.pageUrl)}>
-                {view.pageTitle} <ExternalLink size={11} />
-              </button>{" "}
-              · 版本 {view.version} · {view.modifiedBy} 于 <Time value={view.modifiedAt} /> 更新
-            </span>
-          }
           actions={
             <>
-              <button className="btn subtle icon" title="刷新" onClick={() => load(entry?.sectionTitle ?? null)} disabled={loading}>
+              {entry?.rowFound && (
+                <button
+                  type="button"
+                  className="btn subtle icon"
+                  title={draftOpen ? "收起草稿栏" : "展开草稿栏"}
+                  aria-label={draftOpen ? "收起草稿栏" : "展开草稿栏"}
+                  aria-expanded={draftOpen}
+                  onClick={() => setDraftOpen((v) => !v)}
+                >
+                  {draftOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn subtle icon"
+                title="刷新周报"
+                aria-label="刷新周报"
+                onClick={() => void load(entry?.sectionTitle ?? null)}
+                disabled={loading}
+              >
                 <RefreshCw size={14} className={loading ? "spin" : ""} />
               </button>
-              <button className="btn primary" disabled={!dirty || busy} onClick={() => setConfirmSave(true)}>
+              <button type="button" className="btn primary" disabled={!dirty || busy} onClick={openConfirmSave}>
                 <Save size={14} />
                 预览并保存
               </button>
@@ -211,29 +236,79 @@ export function WeeklyPage() {
           }
         />
 
+        <div className="weekly-meta-bar">
+          <div className="weekly-meta-info">
+            <button type="button" className="link" onClick={() => void openUrl(view.pageUrl)}>
+              {view.pageTitle} <ExternalLink size={11} />
+            </button>
+            <span>· 版本 {view.version}</span>
+            <span>
+              · {view.modifiedBy} 于 <Time value={view.modifiedAt} /> 更新
+            </span>
+          </div>
+          {entry?.rowFound && !draftOpen && (
+            <button type="button" className="btn subtle small-btn" onClick={() => setDraftOpen(true)}>
+              <Sparkles size={13} /> 打开草稿栏
+            </button>
+          )}
+        </div>
+
         {!view.currentWeekExists && (
           <div className="notice warn">
             <CalendarPlus size={15} />
             <span>本周（{view.currentWeekTitle}）的小节还没有创建。如果团队约定由他人创建，可以稍后刷新。</span>
             <span className="spacer" />
-            <button className="btn" onClick={() => setConfirmCreate(true)}>
+            <button type="button" className="btn" onClick={openConfirmCreate}>
               按上周模板新建
             </button>
           </div>
         )}
-        {notice && <p className="notice ok">{notice}</p>}
-
-        <div className="segmented sections">
-          {view.sections.map((s) => (
-            <button key={s.title} className={entry?.sectionTitle === s.title ? "active" : ""} onClick={() => void switchSection(s.title)}>
-              {s.title}
-              {s.coversToday && <span className="tag">本周</span>}
+        {notice && (
+          <div className="notice ok" role="status">
+            <span className="grow">{notice}</span>
+            <button type="button" className="btn subtle icon" aria-label="关闭提示" onClick={() => setNotice(null)}>
+              <X size={13} />
             </button>
-          ))}
+          </div>
+        )}
+
+        <div className="weekly-sections-bar">
+          <div className="segmented sections" role="tablist" aria-label="周报小节">
+            {visibleSections.map((s) => (
+              <button
+                key={s.title}
+                type="button"
+                role="tab"
+                aria-selected={entry?.sectionTitle === s.title}
+                className={entry?.sectionTitle === s.title ? "active" : ""}
+                onClick={() => void switchSection(s.title)}
+              >
+                {s.title}
+                {s.coversToday && <span className="tag">本周</span>}
+              </button>
+            ))}
+          </div>
+          {overflowSections.length > 0 && (
+            <select
+              className="weekly-section-select"
+              aria-label="选择更早周次"
+              value={selectedInOverflow && entry ? entry.sectionTitle : ""}
+              onChange={(e) => {
+                if (e.target.value) void switchSection(e.target.value);
+              }}
+            >
+              <option value="">更早周次（{overflowSections.length}）…</option>
+              {overflowSections.map((s) => (
+                <option key={s.title} value={s.title}>
+                  {s.title}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {entry && !entry.rowFound && (
-          <div className="notice error">
+          <div className="notice error" role="alert">
             在「{entry.sectionTitle}」中没有找到第一列为「{view.personName}」的行。请确认你已被加入表格，或在设置中修改“我的名字”。
           </div>
         )}
@@ -245,31 +320,34 @@ export function WeeklyPage() {
             <div className="card">
               <div className="card-title">
                 <h2>周报内容</h2>
-                <span className="muted small">回车新增 · Tab 缩进 · Shift+Tab 取消缩进 · 可粘贴多行文本</span>
+                <span className="muted small">回车新增 · Tab 缩进 · ⇧Tab 反缩进 · Esc 退出列表 · 可粘贴多行</span>
               </div>
-              <OutlineEditor items={content} onChange={setContent} placeholder="点击开始填写，例如：客户或产品名称" />
+              <OutlineEditor items={content} onChange={setContent} label="周报内容" placeholder="点击开始填写，例如：客户或产品名称" />
             </div>
             <div className="card">
-              <h2>风险事项</h2>
-              <OutlineEditor items={risk} onChange={setRisk} placeholder="无风险可留空" />
+              <div className="card-title">
+                <h2>风险事项</h2>
+              </div>
+              <OutlineEditor items={risk} onChange={setRisk} label="风险事项" placeholder="无风险可留空" />
             </div>
           </>
         )}
       </section>
 
-      {entry?.rowFound && <DraftPanel section={entry.sectionTitle} content={content} onInsert={insertDraft} />}
+      {entry?.rowFound && <DraftPanel section={entry.sectionTitle} content={content} onInsert={insertDraft} onCollapse={() => setDraftOpen(false)} />}
 
       {confirmSave && entry && (
         <Modal
           title={`保存「${entry.sectionTitle}」的周报`}
+          busy={saveMut.busy}
           onClose={() => setConfirmSave(false)}
           footer={
             <>
-              <button className="btn" onClick={() => setConfirmSave(false)}>
+              <button type="button" className="btn" disabled={saveMut.busy} onClick={() => setConfirmSave(false)}>
                 取消
               </button>
-              <button className="btn primary" disabled={busy} onClick={save}>
-                {busy ? "保存中…" : "确认保存到 Wiki"}
+              <button type="button" className="btn primary" disabled={saveMut.busy} onClick={() => void save()}>
+                {saveMut.busy ? "保存中…" : "确认保存到 Wiki"}
               </button>
             </>
           }
@@ -277,21 +355,30 @@ export function WeeklyPage() {
           <p className="muted small">只会修改你自己那一行；保存时会基于页面最新版本改写，不会覆盖他人的内容。</p>
           <DiffBlock title="周报内容" before={entry.content} after={editedContent} />
           <DiffBlock title="风险事项" before={entry.risk} after={editedRisk} />
-          {actionError && <ErrorBox message={actionError} />}
+          {saveMut.error && (
+            <ExternalWriteError
+              message={saveMut.error}
+              ambiguous={saveMut.ambiguous}
+              onVerify={verifyWiki}
+              verifyLabel="打开 Wiki 核对"
+              compact
+            />
+          )}
         </Modal>
       )}
 
       {confirmCreate && (
         <Modal
           title={`新建 ${view.currentWeekTitle} 小节`}
+          busy={createMut.busy}
           onClose={() => setConfirmCreate(false)}
           footer={
             <>
-              <button className="btn" onClick={() => setConfirmCreate(false)}>
+              <button type="button" className="btn" disabled={createMut.busy} onClick={() => setConfirmCreate(false)}>
                 取消
               </button>
-              <button className="btn primary" disabled={busy} onClick={createWeek}>
-                {busy ? "创建中…" : "确认新建"}
+              <button type="button" className="btn primary" disabled={createMut.busy} onClick={() => void createWeek()}>
+                {createMut.busy ? "创建中…" : "确认新建"}
               </button>
             </>
           }
@@ -302,7 +389,15 @@ export function WeeklyPage() {
             <li>清空所有表格中填写的内容，人员名单保留</li>
             <li>这是对共享页面的修改，如果团队约定由他人创建，请先确认</li>
           </ul>
-          {actionError && <ErrorBox message={actionError} />}
+          {createMut.error && (
+            <ExternalWriteError
+              message={createMut.error}
+              ambiguous={createMut.ambiguous}
+              onVerify={verifyWiki}
+              verifyLabel="打开 Wiki 核对"
+              compact
+            />
+          )}
         </Modal>
       )}
     </div>
@@ -320,7 +415,7 @@ function DiffBlock({ title, before, after }: { title: string; before: OutlineIte
       {changed && (
         <ul className="outline-diff">
           {lines.map((l, i) => (
-            <li key={i} className={l.kind} style={{ paddingLeft: 12 + l.level * 20 }}>
+            <li key={i} className={l.kind} style={{ "--level": l.level } as CSSProperties}>
               <span className="diff-mark">{l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}</span>
               {l.text}
             </li>
@@ -336,12 +431,25 @@ const SOURCE_LABELS: Record<DraftGroup["source"], string> = { jira: "Jira", work
 /** 作为周报条目的分组（问题、代码、工作日志）；其余（Wiki、待办）是参考，单条插入时不加分组标题。 */
 const isWorkGroup = (g: DraftGroup) => g.source === "jira" || g.source === "gitlab" || g.source === "worklog";
 
-function DraftPanel({ section, content, onInsert }: { section: string; content: EditorItem[]; onInsert: (group: string | null, texts: string[]) => void }) {
+function DraftPanel({
+  section,
+  content,
+  onInsert,
+  onCollapse,
+}: {
+  section: string;
+  content: EditorItem[];
+  onInsert: (group: string | null, texts: string[]) => void;
+  onCollapse: () => void;
+}) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => setDraft(null), [section]);
+  useEffect(() => {
+    setDraft(null);
+    setError(null);
+  }, [section]);
 
   const generate = async () => {
     setLoading(true);
@@ -362,7 +470,7 @@ function DraftPanel({ section, content, onInsert }: { section: string; content: 
   const progressed = draft?.carryOver.filter((c) => c.thisWeek) ?? [];
 
   return (
-    <aside className="draft-panel">
+    <aside className="draft-panel" aria-label="周报草稿">
       <div className="card-title">
         <h2>
           <Sparkles size={16} className="muted" />
@@ -370,16 +478,20 @@ function DraftPanel({ section, content, onInsert }: { section: string; content: 
         </h2>
         <span className="spacer" />
         {draft && draft.groups.some(isWorkGroup) && (
-          <button className="btn subtle" onClick={insertAll} title="插入全部问题和代码条目；已在周报中的只更新进度">
+          <button type="button" className="btn subtle" onClick={insertAll} title="插入全部问题和代码条目；已在周报中的只更新进度">
             全部插入
           </button>
         )}
-        <button className="btn" onClick={generate} disabled={loading}>
+        <button type="button" className="btn" onClick={() => void generate()} disabled={loading}>
           {loading ? "生成中…" : draft ? "重新生成" : "生成草稿"}
+        </button>
+        <button type="button" className="btn subtle icon" title="收起草稿栏" aria-label="收起草稿栏" onClick={onCollapse}>
+          <X size={14} />
         </button>
       </div>
       <p className="muted small">按“一件事”整理这一周的工作：每个 Jira 问题一条，提到它的推送、合并请求和完成的待办作为依据；分组和进度写法沿用往周周报，并和上周对比。插入时放到同名分组下，已有的条目只更新进度。</p>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => void generate()} compact />}
+      {loading && !draft && <Skeleton lines={5} />}
       {draft && (
         <>
           <p className="muted small">
@@ -402,7 +514,7 @@ function DraftPanel({ section, content, onInsert }: { section: string; content: 
                   const state = presence(content, text);
                   return (
                     <li key={`p-${c.group}-${c.text}`}>
-                      <button className="draft-item" onClick={() => onInsert(c.group || null, [text])} title="沿用到本周，插入后再修改进度">
+                      <button type="button" className="draft-item" onClick={() => onInsert(c.group || null, [text])} title="沿用到本周，插入后再修改进度">
                         <span className="draft-item-text">{c.text}</span>
                         <span className="draft-item-meta">
                           {c.progress && <span className="draft-chip">上周 {c.progress}</span>}
@@ -431,7 +543,7 @@ function DraftPanel({ section, content, onInsert }: { section: string; content: 
               <div className="draft-group-title">
                 <span className={`source source-${g.source}`}>{SOURCE_LABELS[g.source] ?? g.source}</span>
                 <strong className="ellipsis">{g.title}</strong>
-                <button className="btn subtle" onClick={() => onInsert(g.title, g.items.map((i) => i.text))}>
+                <button type="button" className="btn subtle" onClick={() => onInsert(g.title, g.items.map((i) => i.text))}>
                   插入
                 </button>
               </div>
@@ -441,6 +553,7 @@ function DraftPanel({ section, content, onInsert }: { section: string; content: 
                   return (
                     <li key={item.text}>
                       <button
+                        type="button"
                         className={`draft-item${state === "same" ? " present" : ""}`}
                         onClick={() => onInsert(isWorkGroup(g) ? g.title : null, [item.text])}
                         title={state === "changed" ? "周报中已有这一条，点击更新进度" : "插入这一条"}

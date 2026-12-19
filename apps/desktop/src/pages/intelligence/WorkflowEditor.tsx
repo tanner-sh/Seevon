@@ -12,7 +12,7 @@ import {
   removeEditorNode,
   validateEditorGraph,
 } from "./workflowGraph";
-import "./coordination.css";
+import "./intelligence.css";
 
 interface Props {
   title?: string;
@@ -36,16 +36,26 @@ export function WorkflowEditor({
   onClose,
   onSubmit,
 }: Props) {
-  const [summary, setSummary] = useState(initialSummary || "自定义多节点协作流程");
-  const [nodes, setNodes] = useState<PlanNode[]>(() => {
+  const [initialState] = useState(() => {
     const base = editableNodesFromPlan(initialNodes);
-    return base.length > 0 ? base : addEditorNode([], "developer");
+    const seedNodes = base.length > 0 ? base : addEditorNode([], "developer");
+    return {
+      summary: initialSummary || "自定义多节点协作流程",
+      nodes: seedNodes,
+      snapshot: JSON.stringify({ summary: initialSummary || "自定义多节点协作流程", nodes: seedNodes }),
+    };
   });
-  const [selectedId, setSelectedId] = useState<string>(() => nodes[0]?.id ?? "");
+  const [summary, setSummary] = useState(initialState.summary);
+  const [nodes, setNodes] = useState<PlanNode[]>(initialState.nodes);
+  const [selectedId, setSelectedId] = useState<string>(() => initialState.nodes[0]?.id ?? "");
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const dirty = useMemo(
+    () => JSON.stringify({ summary, nodes }) !== initialState.snapshot,
+    [summary, nodes, initialState.snapshot],
+  );
   const validation = useMemo(() => validateEditorGraph(nodes, allowedPaths), [nodes, allowedPaths]);
   const selected = useMemo(
     () => nodes.find((n) => n.id === selectedId) ?? nodes[0] ?? null,
@@ -69,10 +79,31 @@ export function WorkflowEditor({
   };
 
   return (
-    <Modal title={title} onClose={onClose} wide>
+    <Modal
+      title={title}
+      onClose={onClose}
+      wide
+      dirty={dirty}
+      busy={busy}
+      footer={
+        <>
+          <button type="button" className="btn subtle" disabled={busy} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={busy || !validation.valid || !summary.trim()}
+            onClick={() => void onSubmit(summary.trim(), nodes)}
+          >
+            {busy ? "提交中…" : submitLabel}
+          </button>
+        </>
+      }
+    >
       <div className="wf-editor-shell">
         <div className="wf-editor-canvas">
-          <div className="flow-row" style={{ justifyContent: "space-between" }}>
+          <div className="flow-row flow-between">
             <div className="flow-row">
               <GitBranch size={15} />
               <b>执行阶段画布</b>
@@ -117,7 +148,7 @@ export function WorkflowEditor({
             />
           </label>
 
-          {notice && <p className="flow-error small">{notice}</p>}
+          {notice && <p className="flow-error small" role="alert">{notice}</p>}
 
           <div className="wf-stages">
             {validation.layers.map((stage, stageIdx) => (
@@ -145,9 +176,11 @@ export function WorkflowEditor({
                     <small>阶段 {stageIdx + 1} · 可并行（{stage.length} 个节点）</small>
                   </div>
                   <div className="flow-layer">
-                    {stage.map((n) => (
+                    {stage.map((n, nodeIdx) => (
                       <div
-                        key={n.id}
+                        key={`${stageIdx}-${nodeIdx}-${n.id}`}
+                        role="button"
+                        tabIndex={0}
                         draggable
                         onDragStart={(e) => {
                           setDraggingId(n.id);
@@ -178,10 +211,17 @@ export function WorkflowEditor({
                           }
                         }}
                         onClick={() => setSelectedId(n.id)}
-                        className={`flow-node wf-draggable${selected?.id === n.id ? " selected" : ""}${
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedId(n.id);
+                          }
+                        }}
+                        className={`flow-node wf-draggable${
                           dropTarget === `node:${n.id}` ? " drop-active" : ""
                         }`}
                         aria-pressed={selected?.id === n.id}
+                        aria-label={`选择节点 ${n.title || n.id}（${ROLE_LABELS[n.role]}）`}
                       >
                         <small>
                           {ROLE_LABELS[n.role]} · {n.id}
@@ -191,17 +231,19 @@ export function WorkflowEditor({
                         {n.dependsOn.length > 0 && (
                           <div className="flow-row">
                             {n.dependsOn.map((dep) => (
-                              <span
+                              <button
                                 key={dep}
+                                type="button"
                                 className="pill small wf-dep-chip"
                                 title={`点击断开对 ${dep} 的依赖`}
+                                aria-label={`断开对 ${dep} 的依赖`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setNodes((prev) => disconnectDependency(prev, dep, n.id));
                                 }}
                               >
                                 ← {dep} <Unlink size={10} />
-                              </span>
+                              </button>
                             ))}
                           </div>
                         )}
@@ -251,8 +293,8 @@ export function WorkflowEditor({
         </div>
 
         {selected && (
-          <aside className="wf-editor-inspector flow-card">
-            <div className="flow-row" style={{ justifyContent: "space-between" }}>
+          <aside className="wf-editor-inspector">
+            <div className="flow-row flow-between">
               <b>节点属性</b>
               <button
                 type="button"
@@ -314,7 +356,7 @@ export function WorkflowEditor({
               />
             </label>
             <div className="flow-row">
-              <label className="wf-field" style={{ flex: 1 }}>
+              <label className="wf-field flow-flex-1">
                 <span>超时（秒）</span>
                 <input
                   type="number"
@@ -328,7 +370,7 @@ export function WorkflowEditor({
                   }
                 />
               </label>
-              <label className="wf-field" style={{ flex: 1 }}>
+              <label className="wf-field flow-flex-1">
                 <span>最多尝试</span>
                 <input
                   type="number"
@@ -343,8 +385,8 @@ export function WorkflowEditor({
                 />
               </label>
             </div>
-            <label className="wf-field">
-              <span>前置依赖（勾选或直接拖拽连线）</span>
+            <div className="wf-field">
+              <span>前置依赖（点击切换或直接拖拽连线）</span>
               <div className="flow-row">
                 {nodes
                   .filter((other) => other.id !== selected.id)
@@ -354,7 +396,8 @@ export function WorkflowEditor({
                       <button
                         type="button"
                         key={other.id}
-                        className={`btn small-btn${checked ? " primary" : ""}`}
+                        aria-pressed={checked}
+                        className={`btn small-btn${checked ? " on" : ""}`}
                         onClick={() => {
                           if (checked) {
                             setNodes((prev) => disconnectDependency(prev, other.id, selected.id));
@@ -371,23 +414,9 @@ export function WorkflowEditor({
                     );
                   })}
               </div>
-            </label>
+            </div>
           </aside>
         )}
-      </div>
-
-      <div className="modal-actions">
-        <button type="button" className="btn" onClick={onClose}>
-          取消
-        </button>
-        <button
-          type="button"
-          className="btn primary"
-          disabled={busy || !validation.valid || !summary.trim()}
-          onClick={() => void onSubmit(summary.trim(), nodes)}
-        >
-          {busy ? "提交中…" : submitLabel}
-        </button>
       </div>
     </Modal>
   );

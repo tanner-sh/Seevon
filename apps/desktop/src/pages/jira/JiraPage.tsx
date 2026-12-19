@@ -1,7 +1,7 @@
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, type CreateProject, type FieldInfo, type IndexStatus, type IssueDetail, type IssueHit, type IssueSummary, type JiraFilter, type SearchResult } from "../../api";
-import { Bookmark, ChevronDown, ChevronRight, Plus, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
+import { Bookmark, ChevronDown, ChevronRight, CircleDot, Plus, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import { Avatar, ErrorBox, Modal, NotConfigured, Skeleton, StatusPill, SysImg } from "../../components/common";
 import { useContextMenu, type MenuInput } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
@@ -443,16 +443,16 @@ export function JiraPage() {
   return (
     <ResizableSplit paneKey="jira" label="问题列表" list={<>
         <div className="list-toolbar">
-          <div className="segmented">
+          <div className="segmented" role="tablist" aria-label="问题视图">
             {PRESETS.map((p) => (
-              <button key={p.id} className={mode === p.id ? "active" : ""} onClick={() => chooseMode(p.id)}>
+              <button type="button" role="tab" aria-selected={mode === p.id} key={p.id} className={mode === p.id ? "active" : ""} onClick={() => chooseMode(p.id)}>
                 {p.label}
               </button>
             ))}
-            <button className={mode === "search" ? "active" : ""} onClick={() => chooseMode("search")}>
+            <button type="button" role="tab" aria-selected={mode === "search"} className={mode === "search" ? "active" : ""} onClick={() => chooseMode("search")}>
               搜索
             </button>
-            <button className={mode === "jql" ? "active" : ""} onClick={() => chooseMode("jql")}>
+            <button type="button" role="tab" aria-selected={mode === "jql"} className={mode === "jql" ? "active" : ""} onClick={() => chooseMode("jql")}>
               JQL
             </button>
           </div>
@@ -465,7 +465,7 @@ export function JiraPage() {
                 if (customJql.trim()) setQuery({ jql: customJql.trim() });
               }}
             >
-              <input value={customJql} placeholder="输入 JQL，回车查询" onChange={(e) => setCustomJql(e.target.value)} />
+              <input value={customJql} placeholder="输入 JQL，回车查询" aria-label="JQL 查询语句" onChange={(e) => setCustomJql(e.target.value)} />
             </form>
           )}
           <div className="list-meta">
@@ -474,6 +474,7 @@ export function JiraPage() {
               <input
                 value={filter}
                 placeholder={issues && issues.length > 0 ? `筛选 ${issues.length} 条` : "筛选当前列表"}
+                aria-label="筛选当前列表"
                 title="筛选当前列表，完整问题号按回车查 Jira"
                 onChange={(e) => setFilter(e.target.value)}
                 onKeyDown={(e) => {
@@ -486,16 +487,16 @@ export function JiraPage() {
                 }}
               />
             </div>
-            <button className={`btn subtle icon${toolbarMenu.target === "saved" ? " active" : ""}`} title="常用查询" onClick={(e) => toolbarMenu.open(e, savedMenu(), "saved")}>
+            <button type="button" className={`btn subtle icon${toolbarMenu.target === "saved" ? " active" : ""}`} title="常用查询" aria-label="常用查询" onClick={(e) => toolbarMenu.open(e, savedMenu(), "saved")}>
               <Bookmark size={15} />
             </button>
-            <button className={`btn subtle icon${view.sort !== "default" || view.group !== "none" || view.fields.length ? " on" : ""}`} title="排序、分组与显示字段" onClick={(e) => toolbarMenu.open(e, viewMenu(), "view")}>
+            <button type="button" className={`btn subtle icon${view.sort !== "default" || view.group !== "none" || view.fields.length ? " on" : ""}`} title="排序、分组与显示字段" aria-label="排序、分组与显示字段" onClick={(e) => toolbarMenu.open(e, viewMenu(), "view")}>
               <SlidersHorizontal size={15} />
             </button>
-            <button className="btn subtle icon" onClick={() => load()} disabled={loading} title="刷新">
+            <button type="button" className="btn subtle icon" onClick={() => load()} disabled={loading} title="刷新" aria-label="刷新问题列表">
               <RefreshCw size={15} className={loading ? "spin" : ""} />
             </button>
-            <button className="btn primary icon" onClick={() => setCreating(true)} title="新建问题">
+            <button type="button" className="btn primary icon" onClick={() => setCreating(true)} title="新建问题" aria-label="新建问题">
               <Plus size={16} />
             </button>
           </div>
@@ -508,7 +509,14 @@ export function JiraPage() {
           )}
         </div>
         {error && <ErrorBox message={error} onRetry={() => load()} />}
-        {createWarning && <ErrorBox message={createWarning} />}
+        {createWarning && (
+          <div className="notice warn small" role="status">
+            <span className="grow">{createWarning}</span>
+            <button type="button" className="btn subtle small-btn" onClick={() => setCreateWarning(null)}>
+              知道了
+            </button>
+          </div>
+        )}
         {mode === "search" && !searchJql(form) ? (
           <div className="list-empty muted small">
             输入完整问题号直接查 Jira。也可以输入报错信息或功能名称，按项目、解决状态或经办人筛选。
@@ -577,7 +585,7 @@ export function JiraPage() {
               </li>
             ))}
             {!issues && !error && (
-              <li style={{ padding: "8px 12px" }}>
+              <li className="list-skeleton-pad">
                 <Skeleton lines={8} height={16} />
               </li>
             )}
@@ -586,9 +594,17 @@ export function JiraPage() {
                 {exactKey && issues.length === 0 ? `无法找到 ${exactKey}，请核对问题号和 Jira 访问权限` : "没有匹配的问题"}
               </li>
             )}
+            {issues && total > issues.length && filter.trim() && (
+              <li className="muted small list-empty">
+                仅筛选已加载的 {issues.length}/{total} 条{" "}
+                <button type="button" className="link small" disabled={loading || loadingMore} onClick={loadMore}>
+                  {loadingMore ? "加载中…" : "加载更多"}
+                </button>
+              </li>
+            )}
             {issues && total > issues.length && !filter && (
               <li className="load-more">
-                <button className="btn" disabled={loading || loadingMore} onClick={loadMore}>
+                <button type="button" className="btn" disabled={loading || loadingMore} onClick={loadMore}>
                   {loadingMore ? "加载中…" : `加载更多（还有 ${total - issues.length} 条）`}
                 </button>
               </li>
@@ -597,7 +613,14 @@ export function JiraPage() {
         )}
       </>}>
       <section className="detail-pane">
-        {selected ? <IssueView key={`${selected}:${detailVersion}`} issueKey={selected} preview={issues?.find((item) => item.key === selected)} onChanged={onIssueChanged} /> : <div className="empty-center">选择左侧的问题查看详情</div>}
+        {selected ? (
+          <IssueView key={`${selected}:${detailVersion}`} issueKey={selected} preview={issues?.find((item) => item.key === selected)} onChanged={onIssueChanged} />
+        ) : (
+          <div className="empty-center">
+            <CircleDot size={28} className="muted" />
+            <div className="muted">选择左侧的问题查看详情</div>
+          </div>
+        )}
       </section>
       {contextMenu.menu}
       {toolbarMenu.menu}
@@ -711,7 +734,8 @@ function FieldChooser({ selected, onChange, onClose }: { selected: FieldInfo[]; 
   const [all, setAll] = useState<FieldInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  useEffect(() => {
+  const loadFields = useCallback(() => {
+    setError(null);
     // 先显示缓存，再取最新的字段列表（Jira 中可能新增了字段）
     api
       .jiraFields()
@@ -719,6 +743,9 @@ function FieldChooser({ selected, onChange, onClose }: { selected: FieldInfo[]; 
       .then(() => api.jiraFields(true))
       .then(setAll, (e) => setError(errorMessage(e)));
   }, []);
+  useEffect(() => {
+    loadFields();
+  }, [loadFields]);
   // 列表本身已显示的字段不再提供
   const shown = new Set(["summary", "status", "issuetype", "project", "updated", "assignee", "reporter", "resolution", "issuekey", "thumbnail"]);
   const q = filter.trim().toLowerCase().replace("预期完成", "期望完成");
@@ -752,7 +779,7 @@ function FieldChooser({ selected, onChange, onClose }: { selected: FieldInfo[]; 
         <Search size={14} />
         <input value={filter} placeholder="搜索字段名称" onChange={(e) => setFilter(e.target.value)} />
       </div>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={loadFields} />}
       {!all && !error && <Skeleton lines={5} />}
       <ul className="field-candidates">
         {candidates.slice(0, 200).map((f) => (
@@ -775,13 +802,14 @@ function SaveQueryDialog({ jql, initialName, onClose, onSave }: { jql: string; i
   return (
     <Modal
       title="保存当前查询"
+      dirty={name.trim() !== initialName.trim()}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!name.trim()} onClick={() => onSave(name.trim())}>
+          <button type="button" className="btn primary" disabled={!name.trim()} onClick={() => onSave(name.trim())}>
             保存
           </button>
         </>

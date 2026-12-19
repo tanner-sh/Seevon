@@ -45,12 +45,14 @@ export function CommentTemplateButton({ issue, draft, onInsert }: { issue: Issue
 
 /** 给模板起名并保存。 */
 export function SaveTemplateDialog({ template, onClose }: { template: Omit<JiraTemplate, "id" | "name">; onClose: () => void }) {
-  const [name, setName] = useState(template.transition ?? "");
+  const initialName = template.transition ?? "";
+  const [name, setName] = useState(initialName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fieldCount = Object.keys(template.values ?? {}).length;
+  const dirty = name.trim() !== initialName.trim();
   const save = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -65,14 +67,16 @@ export function SaveTemplateDialog({ template, onClose }: { template: Omit<JiraT
   return (
     <Modal
       title={template.kind === "transition" ? "保存流转模板" : "保存评论模板"}
+      dirty={dirty}
+      busy={busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!name.trim() || busy} onClick={save}>
-            保存
+          <button type="button" className="btn primary" disabled={!name.trim() || busy} onClick={() => void save()}>
+            {busy ? "保存中…" : "保存"}
           </button>
         </>
       }
@@ -152,15 +156,15 @@ function TemplateRow({ template }: { template: JiraTemplate }) {
         )}
         {confirming ? (
           <span className="inline-confirm">
-            <button className="btn danger small-btn" onClick={() => run(() => deleteTemplate(template.id))}>
+            <button type="button" className="btn danger small-btn" onClick={() => run(() => deleteTemplate(template.id))}>
               删除
             </button>
-            <button className="btn small-btn" onClick={() => setConfirming(false)}>
+            <button type="button" className="btn small-btn" onClick={() => setConfirming(false)}>
               取消
             </button>
           </span>
         ) : (
-          <button className="btn subtle icon" title="删除" onClick={() => setConfirming(true)}>
+          <button type="button" className="btn subtle icon" title="删除模板" aria-label="删除模板" onClick={() => setConfirming(true)}>
             <Trash2 size={14} />
           </button>
         )}

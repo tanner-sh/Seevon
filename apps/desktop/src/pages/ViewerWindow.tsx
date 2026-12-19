@@ -28,7 +28,7 @@ export function ViewerWindow() {
         {target ? (
           <Preview target={target} />
         ) : (
-          <main className="viewer-window-loading" aria-label="附件预览">
+          <main className="viewer-window-loading dark-surface" aria-label="附件预览">
             {error ? <ErrorBox message={error} /> : <Spinner />}
           </main>
         )}

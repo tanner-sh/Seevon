@@ -22,7 +22,8 @@ import {
   unresolved,
 } from "./workflowView";
 import { WorkflowEditor } from "./WorkflowEditor";
-import "./coordination.css";
+import { toast } from "../../components/Toast";
+import "./intelligence.css";
 
 type Base = { view: TaskWorkbenchView; busy: boolean; run: (op: NodeAction) => Promise<unknown> };
 const short = (s: string | null | undefined) => s?.slice(0, 8) ?? "—";
@@ -168,12 +169,14 @@ export function PlanSummary({ view, openFlow }: { view: TaskWorkbenchView; openF
           {previous && (
             <>
               <strong>相对 v{previous.version} 的变更</strong>
-              <p>
-                {previous.nodes
-                  .filter((n) => !plan.nodes.some((c) => c.id === n.id))
-                  .map((n) => "移除 " + n.title)
-                  .join("、")}
-              </p>
+              {previous.nodes.some((n) => !plan.nodes.some((c) => c.id === n.id)) && (
+                <p>
+                  {previous.nodes
+                    .filter((n) => !plan.nodes.some((c) => c.id === n.id))
+                    .map((n) => "移除 " + n.title)
+                    .join("、")}
+                </p>
+              )}
               {scopeChanged && (
                 <p>
                   原范围 {request?.previousPaths?.join("、") || "授权工作区"}。原验收条件{" "}
@@ -296,7 +299,8 @@ function Resources({ view, busy, run }: Base) {
               <small>{r.reason}</small>
             ) : (
               <button
-                className="btn small-btn"
+                type="button"
+                className="btn danger small-btn"
                 disabled={busy}
                 onClick={async () => {
                   if (
@@ -359,6 +363,7 @@ export function CoordinationPanel(props: PanelProps) {
   const events = aggregate.workflow ?? [];
   const writers = nodes.filter((n) => ["developer", "qa"].includes(n.role));
   const [selection, select] = useState("");
+  const [nodeMessage, setNodeMessage] = useState("");
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState("");
   const [scopes, setScopes] = useState<string>();
@@ -568,16 +573,17 @@ export function CoordinationPanel(props: PanelProps) {
               {live && last?.status === "running" && (
                 <>
                   <textarea
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
+                    value={nodeMessage}
+                    onChange={(e) => setNodeMessage(e.target.value)}
                     placeholder="向当前节点补充要求"
                   />
                   <button
-                    disabled={busy || !draft.trim()}
+                    type="button"
+                    disabled={busy || !nodeMessage.trim()}
                     className="btn"
                     onClick={async () => {
-                      if (await run({ action: "message", nodeId: node.id, runId, message: draft }))
-                        setDraft("");
+                      if (await run({ action: "message", nodeId: node.id, runId, message: nodeMessage }))
+                        setNodeMessage("");
                     }}
                   >
                     发送给 {node.id}
@@ -646,10 +652,11 @@ export function CoordinationPanel(props: PanelProps) {
                 </button>
                 {view.latestRun?.worktreePath && (
                   <button
+                    type="button"
                     className="btn"
                     disabled={busy || live}
                     onClick={() =>
-                      void api.taskOpenTerminal(task.id).catch((e) => window.alert(errorMessage(e)))
+                      void api.taskOpenTerminal(task.id).catch((e) => toast(errorMessage(e), true))
                     }
                   >
                     我来改 · 打开终端
@@ -688,7 +695,7 @@ export function CoordinationPanel(props: PanelProps) {
               <div className="compare-grid">
                 {candidates.map((c) => (
                   <div key={c.attemptId} className={`compare-item${c.selected ? " selected" : ""}`}>
-                    <div className="flow-row" style={{ justifyContent: "space-between" }}>
+                    <div className="flow-row flow-between">
                       <b>{c.nodeId}</b>
                       <span className={`tone-chip ${c.validationPassed ? "ok" : "error"}`}>
                         {c.validationPassed ? "验收通过" : "验收未通过"}
@@ -705,7 +712,10 @@ export function CoordinationPanel(props: PanelProps) {
                         onClick={() =>
                           void api
                             .taskNodePatch(task.id, c.attemptId)
-                            .then((v) => setComparePatch({ nodeId: c.nodeId, text: v.patch || "无文件变化" }))
+                            .then(
+                              (v) => setComparePatch({ nodeId: c.nodeId, text: v.patch || "无文件变化" }),
+                              (e) => toast(errorMessage(e), true),
+                            )
                         }
                       >
                         查看补丁

@@ -11,7 +11,7 @@ import {
   type IntelligenceConfig,
   type PermissionMode,
 } from "../../api";
-import { ErrorBox, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
 import { toast } from "../../components/Toast";
 import { CHECKOUT_MODE_LABELS, PERMISSION_MODE_LABELS } from "../intelligence/taskPresentation";
 
@@ -28,24 +28,27 @@ function parseCommandLines(text: string): string[][] {
     .filter((parts) => parts.length > 0);
 }
 
-/** 智能工作与本地守护进程（seevon daemon）配置卡片（PRD §4.3 / §9 / §12 / §14.2）。 */
+/** 智能工作与本地守护进程（seevon daemon）配置卡片。 */
 export function IntelligenceSettingsCard() {
   const [config, setConfig] = useState<IntelligenceConfig | null>(null);
   const [daemon, setDaemon] = useState<DaemonStatus | null>(null);
+  const [workspaceDraft, setWorkspaceDraft] = useState("");
   const [commandsText, setCommandsText] = useState("");
   const [commandsDirty, setCommandsDirty] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    setLoadError(null);
     try {
       const view = await api.intelligenceGetSettings();
       setConfig(view.config);
       setDaemon(view.daemon);
+      setWorkspaceDraft(view.config.defaultWorkspacePath);
       setCommandsText((prev) => (commandsDirty ? prev : formatCommandLines(view.config.approvedValidationCommands)));
-      setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setLoadError(errorMessage(e));
     }
   }, [commandsDirty]);
 
@@ -58,14 +61,15 @@ export function IntelligenceSettingsCard() {
 
   const updateConfig = async (next: IntelligenceConfig, successMsg?: string) => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       const view = await api.intelligenceSaveSettings(next);
       setConfig(view.config);
       setDaemon(view.daemon);
+      setWorkspaceDraft(view.config.defaultWorkspacePath);
       if (successMsg) toast(successMsg);
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -73,7 +77,7 @@ export function IntelligenceSettingsCard() {
 
   const controlDaemon = async (action: "start" | "stop" | "refresh") => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       const next =
         action === "start"
@@ -85,34 +89,35 @@ export function IntelligenceSettingsCard() {
       if (action === "start") toast("已启动 seevon 后台守护进程");
       if (action === "stop") toast("已停止后台守护进程");
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const description = (
+    <>
+      管理本机双轨编排守护进程（<code>seevon daemon</code>）、默认隔离工作区策略与独立验收命令白名单。
+    </>
+  );
+
   if (!config || !daemon) {
-    return error ? <ErrorBox message={error} onRetry={() => void loadAll()} /> : null;
+    return (
+      <div className="card">
+        <SettingsSectionHeader icon={<Cpu size={16} />} title="自主执行与守护进程" description={description} />
+        {loadError ? <ErrorBox message={loadError} onRetry={() => void loadAll()} /> : <SettingsCardSkeleton rows={4} />}
+      </div>
+    );
   }
 
   return (
     <div className="card">
-      <div className="service-head">
-        <span className="service-icon">
-          <Cpu size={16} />
-        </span>
-        <div>
-          <h2>自主执行与守护进程</h2>
-          <p className="muted small">
-            管理本机双轨编排守护进程（<code>seevon daemon</code>）、默认隔离工作区策略与 D-10 独立验证白名单。
-          </p>
-        </div>
-      </div>
+      <SettingsSectionHeader icon={<Cpu size={16} />} title="自主执行与守护进程" description={description} />
 
-      <div className="field">
+      <div className="field settings-field-top">
         <span>守护进程状态</span>
         <div className="grow">
-          <div className="row-actions" style={{ flexWrap: "wrap" }}>
+          <div className="settings-row-wrap">
             <span className="session-state">
               <span className={`dot ${daemon.online ? "ok" : ""}`} />
               {daemon.online
@@ -143,7 +148,7 @@ export function IntelligenceSettingsCard() {
             ) : (
               <button
                 type="button"
-                className="btn primary small-btn"
+                className="btn small-btn"
                 disabled={busy}
                 onClick={() => void controlDaemon("start")}
               >
@@ -152,7 +157,7 @@ export function IntelligenceSettingsCard() {
             )}
           </div>
           {daemon.transport && (
-            <code className="path-code" style={{ marginTop: 6 }}>{daemon.transport}</code>
+            <code className="path-code settings-path-block">{daemon.transport}</code>
           )}
         </div>
       </div>
@@ -167,7 +172,7 @@ export function IntelligenceSettingsCard() {
         />
         <SwitchRow
           title="任务交付后自动完成来源待办"
-          description="从个人待办委托的任务在通过 D-10 独立验收并确认交付后，自动将该待办勾选为已完成"
+          description="从个人待办委托的任务在通过独立验收并确认交付后，自动将该待办勾选为已完成"
           checked={config.autoCompleteSourceTodo}
           disabled={busy}
           onChange={(checked) => void updateConfig({ ...config, autoCompleteSourceTodo: checked })}
@@ -182,13 +187,17 @@ export function IntelligenceSettingsCard() {
 
         <div className="field">
           <span>默认工作区</span>
-          <div className="grow row-actions">
+          <div className="settings-path-row">
             <input
               className="grow"
-              value={config.defaultWorkspacePath}
+              value={workspaceDraft}
               placeholder="留空则在每次创建任务时按需选择或使用临时沙箱"
-              onChange={(e) => setConfig({ ...config, defaultWorkspacePath: e.target.value })}
-              onBlur={() => void updateConfig(config)}
+              onChange={(e) => setWorkspaceDraft(e.target.value)}
+              onBlur={() => {
+                if (workspaceDraft.trim() !== config.defaultWorkspacePath.trim()) {
+                  void updateConfig({ ...config, defaultWorkspacePath: workspaceDraft.trim() });
+                }
+              }}
             />
             <button
               type="button"
@@ -201,7 +210,7 @@ export function IntelligenceSettingsCard() {
                     void updateConfig({ ...config, defaultWorkspacePath: dir }, "已更新默认工作区");
                   }
                 } catch (e) {
-                  setError(errorMessage(e));
+                  setActionError(errorMessage(e));
                 }
               }}
             >
@@ -223,31 +232,36 @@ export function IntelligenceSettingsCard() {
           </select>
         </div>
 
-        <div className="field">
+        <div className="field settings-field-top">
           <span>默认权限门禁</span>
-          <select
-            value={config.defaultPermissionMode}
-            disabled={busy}
-            onChange={(e) => void updateConfig({ ...config, defaultPermissionMode: e.target.value as PermissionMode })}
-          >
-            {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((mode) => (
-              <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode]}</option>
-            ))}
-          </select>
-          <small className="muted">受控全自动可在隔离区内读取、编辑，运行白名单中的常用构建和测试命令。原目录使用逐步审批，发布仍需确认。</small>
+          <div className="grow">
+            <select
+              value={config.defaultPermissionMode}
+              disabled={busy}
+              onChange={(e) => void updateConfig({ ...config, defaultPermissionMode: e.target.value as PermissionMode })}
+            >
+              {(Object.keys(PERMISSION_MODE_LABELS) as PermissionMode[]).map((mode) => (
+                <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode]}</option>
+              ))}
+            </select>
+            <p className="muted small settings-clear-check">
+              受控全自动可在隔离区内读取、编辑，运行白名单中的常用构建和测试命令。原目录使用逐步审批，发布仍需确认。
+            </p>
+          </div>
         </div>
       </div>
 
       <div className="card-section">
         <div className="settings-subhead">
           <ShieldCheck size={15} />
-          <h3>全局 D-10 独立验证命令白名单</h3>
+          <h3>全局独立验收命令白名单</h3>
         </div>
-        <p className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>
+        <p className="settings-subnote">
           每行一条可执行命令（无需 Shell 管道拼接）。留空时，平台会根据工作区项目特征自动探测标准编译与单测命令（如 cargo test / npm test / pytest）。
         </p>
         <textarea
           rows={3}
+          className="settings-code-block"
           value={commandsText}
           placeholder={"cargo test --workspace\nnpm run typecheck"}
           onChange={(e) => {
@@ -264,10 +278,10 @@ export function IntelligenceSettingsCard() {
               onClick={() => {
                 const parsed = parseCommandLines(commandsText);
                 setCommandsDirty(false);
-                void updateConfig({ ...config, approvedValidationCommands: parsed }, "已保存独立验证命令配置");
+                void updateConfig({ ...config, approvedValidationCommands: parsed }, "已保存独立验收命令配置");
               }}
             >
-              保存验证命令
+              保存验收命令
             </button>
             <button
               type="button"
@@ -284,7 +298,7 @@ export function IntelligenceSettingsCard() {
         )}
       </div>
 
-      {error && <ErrorBox message={error} />}
+      {actionError && <ErrorBox message={actionError} />}
     </div>
   );
 }

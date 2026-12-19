@@ -2,7 +2,7 @@ import { Time } from "../../components/Time";
 import { useCallback, useEffect, useState } from "react";
 import { Blocks, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { api, errorMessage, SETTINGS_CHANGED_EVENT, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
-import { CodeSnippet, ErrorBox, SwitchRow } from "../../components/common";
+import { CodeSnippet, ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
 
 const WRITE_SERVICES: { service: Service; title: string; description: string }[] = [
   { service: "jira", title: "允许写入 Jira", description: "建单、流转、评论、记工时" },
@@ -41,16 +41,18 @@ export function CliMcpSettingsCard() {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    setLoadError(null);
     try {
       const [st, cfg, audit] = await Promise.all([api.cliMcpStatus(), api.mcpGetSettings(), api.auditLogs(20)]);
       setStatus(st);
       setMcp(cfg);
       setLogs(audit);
     } catch (e) {
-      setError(errorMessage(e));
+      setLoadError(errorMessage(e));
     }
   }, []);
 
@@ -63,11 +65,11 @@ export function CliMcpSettingsCard() {
 
   const updatePolicy = async (next: McpAccessConfig) => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       setMcp(await api.mcpSaveSettings(next));
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -95,35 +97,36 @@ export function CliMcpSettingsCard() {
 
   const installCli = async () => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       setStatus(await api.cliInstallPath());
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const cardDescription = (
+    <>
+      通过 <code>seevon</code> 命令和标准 MCP 协议，把工作空间、本机索引和企业连接器提供给终端脚本与外部 Agent（Claude Code、Codex、Antigravity、Cursor 等）。
+    </>
+  );
+
   if (!status || !mcp) {
-    return error ? <ErrorBox message={error} /> : null;
+    return (
+      <div className="card">
+        <SettingsSectionHeader icon={<Terminal size={16} />} title="命令行与 MCP" description={cardDescription} />
+        {loadError ? <ErrorBox message={loadError} onRetry={() => void loadAll()} /> : <SettingsCardSkeleton rows={4} />}
+      </div>
+    );
   }
 
   const activeToolsets = resolveActiveToolsets(mcp.enabledToolsets);
 
   return (
     <div className="card">
-      <div className="service-head">
-        <span className="service-icon">
-          <Terminal size={16} />
-        </span>
-        <div>
-          <h2>命令行与 MCP</h2>
-          <p className="muted small">
-            通过 <code>seevon</code> 命令和标准 MCP 协议，把工作空间、本机索引和企业连接器提供给终端脚本与外部 Agent（Claude Code、Codex、Antigravity、Cursor 等）。
-          </p>
-        </div>
-      </div>
+      <SettingsSectionHeader icon={<Terminal size={16} />} title="命令行与 MCP" description={cardDescription} />
 
       <div className="field">
         <span>桌面协同</span>
@@ -136,9 +139,9 @@ export function CliMcpSettingsCard() {
       <div className="field">
         <span>命令行工具</span>
         <div className="grow">
-          <div className="row-actions">
+          <div className="settings-path-row">
             <code className="path-code grow">{status.installedInLocalBin ? status.symlinkPath : status.binaryPath ?? "尚未构建 seevon"}</code>
-            <button className="btn" disabled={busy || !status.binaryPath} onClick={installCli}>
+            <button type="button" className="btn" disabled={busy || !status.binaryPath} onClick={() => void installCli()}>
               {status.installedInLocalBin ? "更新命令" : `安装到 ${status.localBinDir || "~/.local/bin"}`}
             </button>
           </div>
@@ -155,7 +158,7 @@ export function CliMcpSettingsCard() {
           <ShieldCheck size={15} />
           <h3>MCP 写权限</h3>
         </div>
-        <p className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>
+        <p className="settings-subnote">
           已启动的外部 MCP 会话在重连后刷新工具清单，实时门禁立即生效。
         </p>
         <SwitchRow
@@ -183,7 +186,7 @@ export function CliMcpSettingsCard() {
           <Blocks size={15} />
           <h3>启用的 MCP 工具集</h3>
         </div>
-        <p className="muted small" style={{ marginTop: -4, marginBottom: 8 }}>
+        <p className="settings-subnote">
           按需暴露工具集以减少外部 Agent 上下文占用（至少保留 1 个工具集；已启动的外部 MCP 会话在重连后刷新工具清单，实时门禁立即生效）。
         </p>
         {TOOLSETS.map((ts) => {
@@ -216,10 +219,11 @@ export function CliMcpSettingsCard() {
             <p className="muted small">命令行和 MCP 发起的写操作都会记录在本机，包括被拦截的操作。</p>
           </div>
           <button
+            type="button"
             className="btn subtle"
             onClick={() => {
               setShowLogs((v) => !v);
-              void api.auditLogs(20).then(setLogs);
+              void api.auditLogs(20).then(setLogs, (e) => setActionError(errorMessage(e)));
             }}
           >
             <RefreshCw size={13} />
@@ -251,7 +255,7 @@ export function CliMcpSettingsCard() {
         )}
       </div>
 
-      {error && <ErrorBox message={error} />}
+      {actionError && <ErrorBox message={actionError} />}
     </div>
   );
 }

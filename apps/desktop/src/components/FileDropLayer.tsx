@@ -86,7 +86,7 @@ export function FileDropLayer() {
   const files = hover.count > 0 ? `（${hover.count} 个文件）` : "";
   // 放到编辑区时编辑区本身高亮，只在底部提示；否则整个窗口显示放置区域
   return (
-    <div className={`file-drop-layer${hover.zone ? " zone" : ""}${hover.blocked ? " blocked" : ""}`}>
+    <div className={`file-drop-layer${hover.zone ? " zone" : ""}${hover.blocked ? " blocked" : ""}`} role="status" aria-live="polite">
       <div className="file-drop-pill">
         <Upload size={16} />
         {hover.blocked ? "请把文件拖到对话框中的编辑区" : `松开以${hover.label}${files}`}

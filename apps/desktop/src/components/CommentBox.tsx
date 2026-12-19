@@ -25,15 +25,18 @@ export function CommentBox({ placeholder, onSubmit, onCancel, initial = "", subm
     <div className="wiki-comment-box">
       <textarea
         value={text}
+        aria-label={placeholder}
         rows={text ? Math.min(Math.max(text.split("\n").length + 1, 4), 16) : 2}
         placeholder={placeholder}
         autoFocus={Boolean(onCancel)}
+        disabled={sending}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             void submit();
-          } else if (e.key === "Escape" && onCancel) {
+          } else if (e.key === "Escape" && onCancel && !sending) {
             onCancel();
           }
         }}
@@ -42,11 +45,11 @@ export function CommentBox({ placeholder, onSubmit, onCancel, initial = "", subm
       {(text || onCancel) && (
         <div className="wiki-comment-actions">
           {onCancel && (
-            <button className="btn subtle" onClick={onCancel}>
+            <button type="button" className="btn subtle" disabled={sending} onClick={onCancel}>
               取消
             </button>
           )}
-          <button className="btn primary" disabled={!text.trim() || sending} onClick={submit}>
+          <button type="button" className="btn primary" disabled={!text.trim() || sending} onClick={submit}>
             <Send size={13} />
             {sending ? `${submitLabel}中…` : submitLabel}
           </button>

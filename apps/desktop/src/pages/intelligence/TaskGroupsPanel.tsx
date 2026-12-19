@@ -1,4 +1,4 @@
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { confirm as confirmDialog, open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { addReferenceDrafts, memberFromPreview, repoName, sharedReferences, suggestedGuides, type ReferenceDraft } from "./workspacePreview";
 import { repoStatus } from "./WorkspaceHint";
@@ -13,10 +13,13 @@ import {
   type WorkspacePreview,
   type TaskGroupView,
 } from "../../api";
-import { ErrorBox, Modal } from "../../components/common";
+import { ErrorBox, Modal, Skeleton } from "../../components/common";
 import { toast } from "../../components/Toast";
+import { openLink } from "../../lib/links";
+import { useNav } from "../../state/nav";
+import { useSettings } from "../../state/settings";
 import { TaskStatusPill } from "./TaskStatusPill";
-import "./coordination.css";
+import "./intelligence.css";
 
 interface PanelProps {
   onSelectTask: (taskId: string) => void;
@@ -24,8 +27,10 @@ interface PanelProps {
   onOpenCreate: () => void;
 }
 
-/** 多仓库任务组总览面板：逐仓展示状态、D-10 验收/CI、MR 链接与一键仅重试失败仓库。 */
+/** 多仓库任务组总览面板：逐仓展示状态、平台独立验收/CI、MR 链接与一键仅重试失败仓库。 */
 export function TaskGroupsPanel({ onSelectTask, onChanged, onOpenCreate }: PanelProps) {
+  const { navigate } = useNav();
+  const { baseUrl } = useSettings();
   const [groups, setGroups] = useState<TaskGroupView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);
@@ -65,10 +70,10 @@ export function TaskGroupsPanel({ onSelectTask, onChanged, onOpenCreate }: Panel
   return (
     <section className="detail-pane">
       <div className="detail-body">
-        <div className="flow-row" style={{ justifyContent: "space-between", marginBottom: 12 }}>
+        <div className="flow-row flow-between flow-header-row">
           <div className="flow-row">
             <Layers size={18} />
-            <h2 style={{ margin: 0 }}>多仓库任务组</h2>
+            <h2>多仓库任务组</h2>
           </div>
           <button type="button" className="btn primary" onClick={onOpenCreate}>
             <Plus size={14} /> 新建多仓库任务组
@@ -76,17 +81,23 @@ export function TaskGroupsPanel({ onSelectTask, onChanged, onOpenCreate }: Panel
         </div>
 
         {error && <ErrorBox message={error} onRetry={load} />}
+        {!groups && !error && <Skeleton lines={4} />}
         {groups?.length === 0 && (
-          <div className="flow-card">
-            <p className="muted">
-              暂无多仓库任务组。可将同一跨仓需求的多个本地仓库编为一组，逐仓追踪独立验收、MR 与失败恢复。
+          <div className="empty">
+            <Layers size={28} />
+            <h3>暂无多仓库任务组</h3>
+            <p className="muted small">
+              可将同一跨仓需求的多个本地仓库编为一组，逐仓追踪独立验收、MR 与失败恢复。
             </p>
+            <button type="button" className="btn" onClick={onOpenCreate}>
+              <Plus size={14} /> 新建多仓库任务组
+            </button>
           </div>
         )}
 
         {groups?.map((g) => (
           <div key={g.groupId} className="flow-card">
-            <div className="flow-row" style={{ justifyContent: "space-between" }}>
+            <div className="flow-row flow-between">
               <div>
                 <b>{g.groupTitle}</b>
                 <small>
@@ -109,7 +120,7 @@ export function TaskGroupsPanel({ onSelectTask, onChanged, onOpenCreate }: Panel
             <div className="group-members">
               {g.members.map((m) => (
                 <div key={m.taskId} className="flow-spec">
-                  <div className="flow-row" style={{ justifyContent: "space-between" }}>
+                  <div className="flow-row flow-between">
                     <div className="flow-row">
                       <FolderGit2 size={14} className="muted" />
                       <b>{m.repositoryLabel}</b>
@@ -143,9 +154,13 @@ export function TaskGroupsPanel({ onSelectTask, onChanged, onOpenCreate }: Panel
                     </span>
                     {m.deliveryReady && <span className="tone-chip ok">可交付</span>}
                     {m.mrUrl && (
-                      <a href={m.mrUrl} target="_blank" rel="noreferrer" className="btn small-btn">
+                      <button
+                        type="button"
+                        className="btn small-btn"
+                        onClick={() => void openLink(m.mrUrl!, baseUrl, navigate)}
+                      >
                         <ExternalLink size={11} /> 查看 MR
-                      </a>
+                      </button>
                     )}
                   </div>
                   {m.workspacePath && <small>{m.workspacePath}</small>}
@@ -197,6 +212,21 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
 
   const updateRepo = (idx: number, patch: Partial<GroupRepoInput>) => {
     setRepos((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const requestClose = async () => {
+    if (modalBusy) return;
+    if (
+      !dirty ||
+      (await confirmDialog("要放弃尚未保存的多仓库任务组配置吗？", {
+        title: "放弃修改",
+        kind: "warning",
+        okLabel: "放弃",
+        cancelLabel: "继续编辑",
+      }))
+    ) {
+      onClose();
+    }
   };
 
   const discover = async () => {
@@ -273,9 +303,10 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
       busy={modalBusy}
       dirty={dirty}
       wide
+      notice={error && <ErrorBox message={error} />}
       footer={
         <>
-          <button type="button" className="btn" disabled={modalBusy} onClick={onClose}>
+          <button type="button" className="btn subtle" disabled={modalBusy} onClick={() => void requestClose()}>
             取消
           </button>
           <button
@@ -296,7 +327,6 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
       }
     >
       <div className="flow-panel">
-        {error && <p className="flow-error">{error}</p>}
         <label className="wf-field">
           <span>任务组标题</span>
           <input
@@ -315,7 +345,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
           />
         </label>
         <div className="flow-row">
-          <label className="wf-field" style={{ flex: 1 }}>
+          <label className="wf-field flow-flex-1">
             <span>单仓工作流</span>
             <select value={workflowId} onChange={(e) => setWorkflowId(e.target.value)}>
               <option value="fast-thread-v1">交互快轨（Fast Thread）</option>
@@ -326,7 +356,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
             </select>
           </label>
           {profiles.length > 0 && (
-            <label className="wf-field" style={{ flex: 1 }}>
+            <label className="wf-field flow-flex-1">
               <span>默认 Agent</span>
               <select value={profileId} onChange={(e) => setProfileId(e.target.value)}>
                 <option value="">自动选择可用 Agent</option>
@@ -340,49 +370,69 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
           )}
         </div>
 
-        <div className="flow-row" style={{ justifyContent: "space-between" }}>
+        <div className="flow-row flow-between">
           <b>执行仓库 · 已选 {repos.length} / 8</b>
-          <button className="btn small-btn" type="button" disabled={busy || scanning} onClick={() => void discover()}>
-            <FolderGit2 size={14} />{scanning ? "正在检查…" : "选择项目目录"}
-          </button>
-          <button
-            type="button"
-            className="btn small-btn"
-            disabled={repos.length >= 8}
-            onClick={() =>
-              setRepos((prev) => [
-                ...prev,
-                { workspacePath: "" },
-              ])
-            }
-          >
-            <Plus size={12} /> 添加仓库
-          </button>
+          <div className="flow-row">
+            <button className="btn small-btn" type="button" disabled={busy || scanning} onClick={() => void discover()}>
+              <FolderGit2 size={14} />{scanning ? "正在检查…" : "选择项目目录"}
+            </button>
+            <button
+              type="button"
+              className="btn small-btn"
+              disabled={repos.length >= 8}
+              onClick={() =>
+                setRepos((prev) => [
+                  ...prev,
+                  { workspacePath: "" },
+                ])
+              }
+            >
+              <Plus size={12} /> 添加仓库
+            </button>
+          </div>
         </div>
 
-        {found && <div className="flow-card">
-          <strong>{found.path}</strong>
-          <small>勾选的仓库各建一个独立 Worktree。未提交内容、父目录说明和未选仓库不会自动导入。</small>
-          {found.repositories.map(repo => {
-            const selected = repos.find(r => r.workspacePath === repo.root);
-            return <label key={repo.root} title={repo.root}>
-              <input type="checkbox" checked={!!selected} disabled={busy || (!selected && (!repo.head || repos.length >= 8))}
-                onChange={e => setRepos(e.target.checked ? [...repos, memberFromPreview(repo)] : repos.filter(r => r !== selected))} />
-              {" "}{repoName(repo.root)} · {repoStatus(repo)}
-              {repo.defaultBranch && <small>本地记录的远端默认分支 · {repo.defaultBranch}</small>}
-              {selected?.expectedHead && selected.expectedHead !== repo.head && <small>提交已变化，请取消勾选后重选。</small>}
-            </label>;
-          })}
-          {found.warnings.map((msg,i) => <small key={i}>{msg}</small>)}
-        </div>}
+        {found && (
+          <div className="flow-card">
+            <strong>{found.path}</strong>
+            <small>勾选的仓库各建一个独立 Worktree。未提交内容、父目录说明和未选仓库不会自动导入。</small>
+            {found.repositories.map((repo) => {
+              const selected = repos.find((r) => r.workspacePath === repo.root);
+              return (
+                <div key={repo.root}>
+                  <label className="checkbox small" title={repo.root}>
+                    <input
+                      type="checkbox"
+                      checked={!!selected}
+                      disabled={busy || (!selected && (!repo.head || repos.length >= 8))}
+                      onChange={(e) =>
+                        setRepos(
+                          e.target.checked
+                            ? [...repos, memberFromPreview(repo)]
+                            : repos.filter((r) => r !== selected),
+                        )
+                      }
+                    />
+                    <span>{repoName(repo.root)} · {repoStatus(repo)}</span>
+                  </label>
+                  {repo.defaultBranch && <small className="indent">本地记录的远端默认分支 · {repo.defaultBranch}</small>}
+                  {selected?.expectedHead && selected.expectedHead !== repo.head && (
+                    <small className="indent flow-error">提交已变化，请取消勾选后重选。</small>
+                  )}
+                </div>
+              );
+            })}
+            {found.warnings.map((msg, i) => <small key={i}>{msg}</small>)}
+          </div>
+        )}
         <small>任务从各仓当前提交开始。MR 目标分支仅用于交付，未探测到时留空，创建 MR 前再确认。</small>
         {repos.map((r, idx) => (
           <div key={idx} className="flow-card">
-            <div className="flow-row" style={{ justifyContent: "space-between" }}>
+            <div className="flow-row flow-between">
               <b>仓库 #{idx + 1} {r.workspacePath && repoName(r.workspacePath)}</b>
               <button
                 type="button"
-                className="btn small-btn"
+                className="btn subtle small-btn"
                 onClick={() => setRepos((prev) => prev.filter((_, i) => i !== idx))}
               >
                 <Trash2 size={12} /> 移除
@@ -390,20 +440,22 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
             </div>
             <div className="flow-row">
               <input
-                style={{ flex: 2 }}
+                className="flow-flex-2"
+                aria-label={`仓库 ${idx + 1} 的本地路径`}
                 value={r.workspacePath}
                 readOnly={!!r.expectedHead}
                 onChange={(e) => updateRepo(idx, { workspacePath: e.target.value })}
-                placeholder="本地 Git 仓库绝对路径（如 /Users/.../repo-api）"
+                placeholder="本地 Git 仓库绝对路径（如 /path/to/repo-api）"
               />
               <input
-                style={{ flex: 1 }}
+                className="flow-flex-1"
+                aria-label={`仓库 ${idx + 1} 的 GitLab 项目路径`}
                 value={r.repositoryRef ?? ""}
                 onChange={(e) => updateRepo(idx, { repositoryRef: e.target.value })}
                 placeholder="GitLab 项目路径（可选）"
               />
               <input
-                style={{ width: 110 }}
+                className="flow-branch-input"
                 value={r.targetBranch ?? ""}
                 onChange={(e) => updateRepo(idx, { targetBranch: e.target.value })}
                 aria-label={`仓库 ${idx + 1} 的 MR 目标分支`}
@@ -411,6 +463,7 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
               />
             </div>
             <input
+              aria-label={`仓库 ${idx + 1} 的专属改造要点`}
               value={r.objectiveNote ?? ""}
               onChange={(e) => updateRepo(idx, { objectiveNote: e.target.value })}
               placeholder="该仓库专属改造要点（可选）"
@@ -420,50 +473,72 @@ export function CreateTaskGroupDialog({ profiles, onClose, onCreated, preview, s
 
         <div className="flow-card">
           <strong>共享只读参考（可选）</strong>
-          {found && guides.length > 0 && <div className="guide-hint">
-            <span>建议参考 · {guides.join("、")}</span>
-            <small>仅检查了 {found.path} 下的文件名。请自行选择要预览的文件。</small>
-          </div>}
+          {found && guides.length > 0 && (
+            <div className="guide-hint">
+              <span>建议参考 · {guides.join("、")}</span>
+              <small>仅检查了 {found.path} 下的文件名。请自行选择要预览的文件。</small>
+            </div>
+          )}
           <label className="flow-row reference-picker">
             <span>从本机添加</span>
-            <input type="file" multiple disabled={busy || reading}
+            <input
+              type="file"
+              multiple
+              disabled={busy || reading}
               accept=".md,.txt,.java,.ts,.tsx,.js,.jsx,.sql,.rs,.py,.go,.vue,.csv"
-              onChange={e => {
+              onChange={(e) => {
                 const chosen = Array.from(e.target.files ?? []);
                 e.target.value = "";
                 void addReferences(chosen);
-              }} />
+              }}
+            />
           </label>
           {reading && <small role="status">正在读取所选文件…</small>}
           {referenceError && <p className="flow-error" role="alert">{referenceError} 本次选择未添加。</p>}
           <small>最多预览 8 份 UTF-8 文本，共 32 KiB。只有勾选的副本会保存到组内每个任务，并在执行时发送给对应 Agent。请勿包含凭据。</small>
-          {files.map(({name, body, share}) => <div className="flow-spec" key={name}>
-            <div className="flow-row">
-              <label>
-                <input type="checkbox" checked={share} disabled={busy || reading}
-                  onChange={e => {
-                    const checked = e.target.checked;
-                    setFiles(prev => prev.map(d => d.name === name ? {...d, share: checked} : d));
-                  }} />
-                {" "}共享 {name}
-              </label>
-              <button type="button" className="btn subtle small-btn" disabled={busy || reading}
-                aria-label={`移除 ${name}`} onClick={() => setFiles(prev => prev.filter(d => d.name !== name))}>
-                移除
-              </button>
+          {files.map(({ name, body, share }) => (
+            <div className="flow-spec" key={name}>
+              <div className="flow-row flow-between">
+                <label className="checkbox small">
+                  <input
+                    type="checkbox"
+                    checked={share}
+                    disabled={busy || reading}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setFiles((prev) => prev.map((d) => (d.name === name ? { ...d, share: checked } : d)));
+                    }}
+                  />
+                  <span>共享 {name}</span>
+                </label>
+                <button
+                  type="button"
+                  className="btn subtle small-btn"
+                  disabled={busy || reading}
+                  aria-label={`移除 ${name}`}
+                  onClick={() => setFiles((prev) => prev.filter((d) => d.name !== name))}
+                >
+                  移除
+                </button>
+              </div>
+              <details>
+                <summary>预览 {name}</summary>
+                <pre>{body}</pre>
+              </details>
             </div>
-            <details><summary>预览 {name}</summary><pre>{body}</pre></details>
-          </div>)}
-          {files.length > 0 && <small role="status">
-            {!sharedCount
-              ? "未勾选文件，创建时不会附加参考。"
-              : validRepoCount
-                ? `将向组内全部 ${validRepoCount} 个仓库共享 ${sharedCount} 份参考。`
-                : `已勾选 ${sharedCount} 份参考，请至少选择一个执行仓库。`}
-          </small>}
+          ))}
+          {files.length > 0 && (
+            <small role="status">
+              {!sharedCount
+                ? "未勾选文件，创建时不会附加参考。"
+                : validRepoCount
+                  ? `将向组内全部 ${validRepoCount} 个仓库共享 ${sharedCount} 份参考。`
+                  : `已勾选 ${sharedCount} 份参考，请至少选择一个执行仓库。`}
+            </small>
+          )}
         </div>
 
-        <label className="flow-row">
+        <label className="checkbox">
           <input type="checkbox" checked={submit} onChange={(e) => setSubmit(e.target.checked)} />
           <span>创建后立即提交各仓库进入执行队列</span>
         </label>

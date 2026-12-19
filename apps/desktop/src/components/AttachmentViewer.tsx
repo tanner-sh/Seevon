@@ -7,7 +7,7 @@ import { formatSize, formatTime } from "../lib/format";
 import { runWithTransferProgress } from "../lib/transfer";
 import { useSettings } from "../state/settings";
 import { copyText } from "../lib/clipboard";
-import { Spinner } from "./common";
+import { FilenameText, Spinner } from "./common";
 import type { MenuInput } from "./ContextMenu";
 import { guarded, toast } from "./Toast";
 import { ImageViewport, ViewerNavigation, useViewerKeys } from "./ImageViewer";
@@ -34,7 +34,7 @@ export function DownloadButton({ file, service, source, className = "btn subtle"
   const label = status || "下载附件";
   return <button type="button" className={className} title={label} aria-label={label}
     onClick={(e) => { e.stopPropagation(); void guarded(() => downloadAttachment(file, service, source))(); }}>
-    {status ? <small>{label}</small> : <Download size={14} />}
+    {status ? <small className="tabular-nums">{label}</small> : <Download size={14} />}
   </button>;
 }
 
@@ -60,6 +60,7 @@ export function attachmentMenu(
   options?: { source?: string; service?: Service; onDelete?: (a: Attachment) => unknown; busy?: boolean },
 ): MenuInput[] {
   const service = options?.service ?? "jira";
+  const serviceName = service === "confluence" ? "Confluence" : service === "gitlab" ? "GitLab" : "Jira";
   return [
     { label: "下载附件", icon: <Download size={14} />, onSelect: guarded(() => downloadAttachment(a, service, options?.source)) },
     { label: "预览", icon: <Eye size={14} />, onSelect: preview },
@@ -84,7 +85,7 @@ export function attachmentMenu(
       icon: <Trash2 size={14} />,
       danger: true,
       disabled: options.busy,
-      confirm: `确认从 Jira 删除附件“${a.filename}”？删除后无法恢复。`,
+      confirm: `确认从 ${serviceName} 删除附件“${a.filename}”？删除后无法恢复。`,
       onSelect: () => options.onDelete?.(a),
     },
   ];
@@ -148,25 +149,23 @@ export function AttachmentViewer({
   const navigation = count > 1 && <ViewerNavigation index={index} count={count} onMove={go} />;
 
   return (
-    <main ref={dialog} tabIndex={-1} className={`image-viewer attachment-viewer${isImage ? " photo-viewer" : ""}`} aria-label="附件查看器">
+    <main ref={dialog} tabIndex={-1} className={`image-viewer dark-surface attachment-viewer${isImage ? " photo-viewer" : ""}`} aria-label="附件查看器">
       <header className="image-viewer-bar">
         {!isImage && navigation}
-        <span className="ellipsis attachment-viewer-name" title={a.filename}>
-          {a.filename}
-        </span>
+        <FilenameText name={a.filename} className="attachment-viewer-name" />
         {(a.size > 0 || a.author || a.created) && (
           <span className="small nowrap viewer-meta">
             {[a.size > 0 ? formatSize(a.size) : null, a.author || null, a.created ? formatTime(a.created) : null].filter(Boolean).join(" · ")}
           </span>
         )}
         <span className="spacer" />
-        <button className="btn subtle" title="复制文件到剪贴板" onClick={guarded(() => copyAttachmentFile(a, service))}>
+        <button type="button" className="btn subtle" title="复制文件到剪贴板" onClick={guarded(() => copyAttachmentFile(a, service))}>
           <Files size={15} />
           复制
         </button>
         <DownloadButton file={a} service={service} source={source} />
-        <button className="btn subtle" onClick={guarded(() => showTransfers())}>查看传输</button>
-        <button className="btn subtle" title="下载到“下载”文件夹并用系统应用打开" onClick={() => onOpenExternal(a)}>
+        <button type="button" className="btn subtle" onClick={guarded(() => showTransfers())}>查看传输</button>
+        <button type="button" className="btn subtle" title="下载到“下载”文件夹并用系统应用打开" onClick={() => onOpenExternal(a)}>
           <ExternalLink size={15} />
           用系统应用打开
         </button>
@@ -189,7 +188,7 @@ function AttachmentBody({ attachment: a, service, src, onOpenExternal }: { attac
       <div className="image-viewer-stage">
         <div className="viewer-unsupported">
           <p>{a.size > MAX_PREVIEW_BYTES ? `文件较大（${formatSize(a.size)}），不在应用内预览` : "这种文件暂不支持在应用内预览"}</p>
-          <button className="btn primary" onClick={onOpenExternal}>
+          <button type="button" className="btn primary" onClick={onOpenExternal}>
             <ExternalLink size={14} />
             用系统应用打开
           </button>
@@ -236,7 +235,7 @@ function ConvertedPreview({ attachment: a, service, html, onOpenExternal }: { at
       <div className="image-viewer-stage">
         <div className="viewer-unsupported">
           <p>{error ?? (preview as { reason: string }).reason}</p>
-          <button className="btn primary" onClick={onOpenExternal}>
+          <button type="button" className="btn primary" onClick={onOpenExternal}>
             <ExternalLink size={14} />
             用系统应用打开
           </button>
@@ -276,7 +275,7 @@ export function AttachmentPreviewView({
         <div className="viewer-unsupported">
           <p>{preview.reason}</p>
           {onOpenExternal && (
-            <button className="btn primary" onClick={onOpenExternal}>
+            <button type="button" className="btn primary" onClick={onOpenExternal}>
               <ExternalLink size={14} />
               用系统应用打开
             </button>
@@ -305,7 +304,7 @@ function HtmlPreview({ html }: { html: string }) {
   if (source) {
     return (
       <div className="viewer-column">
-        <button className="btn subtle viewer-toggle" onClick={() => setSource(false)}>
+        <button type="button" className="btn subtle viewer-toggle" onClick={() => setSource(false)}>
           显示网页
         </button>
         <TextPreview text={html} truncated={false} encoding="HTML" />
@@ -314,7 +313,7 @@ function HtmlPreview({ html }: { html: string }) {
   }
   return (
     <div className="viewer-column">
-      <button className="btn subtle viewer-toggle" onClick={() => setSource(true)}>
+      <button type="button" className="btn subtle viewer-toggle" onClick={() => setSource(true)}>
         查看源码
       </button>
       {/* sandbox 不含 allow-scripts：附件里的脚本不会运行 */}
@@ -364,12 +363,12 @@ function TextPreview({ text, truncated, encoding }: { text: string; truncated: b
     <div className="viewer-scroll">
       <div className="viewer-paper text-preview">
         <div className="text-preview-bar">
-          <input value={filter} placeholder="只看包含这段文字的行，例如 ERROR、Exception" onChange={(e) => setFilter(e.target.value)} />
+          <input value={filter} aria-label="筛选文本行" placeholder="只看包含这段文字的行，例如 ERROR、Exception" onChange={(e) => setFilter(e.target.value)} />
           <label className="checkbox small">
             <input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} />
             自动换行
           </label>
-          <span className="muted small nowrap">
+          <span className="muted small nowrap tabular-nums">
             {q ? `${shown.length} / ${lines.length} 行` : `${lines.length} 行`} · {encoding}
           </span>
         </div>
@@ -416,7 +415,7 @@ function SheetPreview({ sheets }: { sheets: { name: string; rows: string[][]; to
         {sheets.length > 1 && (
           <div className="segmented sheet-tabs">
             {sheets.map((s, i) => (
-              <button key={s.name} className={i === active ? "active" : ""} onClick={() => setActive(i)}>
+              <button type="button" key={s.name} className={i === active ? "active" : ""} onClick={() => setActive(i)}>
                 {s.name}
               </button>
             ))}

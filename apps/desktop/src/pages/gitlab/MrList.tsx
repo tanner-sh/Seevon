@@ -87,15 +87,13 @@ export function MrListItem({
   const menuTarget = `mr:${mr.id}`;
   const bindOpen = useDetailRowOpen();
   return (
-    <div
+    <button
+      type="button"
       className={`issue-item${selected ? " selected" : ""}${menus.target === menuTarget ? " menu-target" : ""}`}
       {...bindOpen({ kind: "gitlab-mr", projectId: mr.projectId, iid: mr.iid }, onOpen, !showProject)}
       onContextMenu={(e) =>
         menus.open(e, mrMenu(mr, navigate, { onOpen, jira: isReady("jira"), onDelegate: __SEEVON_INTELLIGENCE__ ? onDelegate : undefined }), menuTarget)
       }
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => e.key === "Enter" && onOpen()}
     >
       <div className="issue-item-top">
         <span className="issue-key">
@@ -130,7 +128,7 @@ export function MrListItem({
           {mr.author.name}
         </span>
       </div>
-    </div>
+    </button>
   );
 }
 
@@ -153,14 +151,14 @@ export function MrListBody({ list, selected, showProject, onOpen, empty }: { lis
           </li>
         ))}
         {!list.items && !list.error && (
-          <li style={{ padding: "8px 12px" }}>
+          <li className="list-skeleton-pad">
             <Skeleton lines={6} height={16} />
           </li>
         )}
         {list.items && list.items.length === 0 && <li className="muted list-empty">{empty}</li>}
         {list.items && list.hasMore && (
-          <li style={{ padding: "8px 12px" }}>
-            <button className="btn" onClick={list.loadMore} disabled={list.loading}>
+          <li className="load-more">
+            <button type="button" className="btn" onClick={list.loadMore} disabled={list.loading}>
               {list.loading ? "加载中…" : "加载更多"}
             </button>
           </li>

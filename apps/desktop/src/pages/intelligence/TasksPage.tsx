@@ -1,3 +1,4 @@
+import "./intelligence.css";
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, Layers, Plus, Search, Sparkles } from "lucide-react";
@@ -85,32 +86,66 @@ export function TasksPage() {
       list={
         <>
           <div className="list-toolbar">
-            <div className="list-meta">
-              <div className="segmented">
-                <button className={statusFilter === "all" ? "active" : ""} onClick={() => setStatusFilter("all")}>
+            <div className="tasks-toolbar-head">
+              <div className="segmented" role="tablist" aria-label="任务状态筛选">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === "all"}
+                  className={statusFilter === "all" ? "active" : ""}
+                  onClick={() => setStatusFilter("all")}
+                >
                   全部 {tasks ? <span className="seg-count">{tasks.length}</span> : null}
                 </button>
-                <button className={statusFilter === "active" ? "active" : ""} onClick={() => setStatusFilter("active")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === "active"}
+                  className={statusFilter === "active" ? "active" : ""}
+                  onClick={() => setStatusFilter("active")}
+                >
                   运行中
                 </button>
-                <button className={statusFilter === "attention" ? "active" : ""} onClick={() => setStatusFilter("attention")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === "attention"}
+                  className={statusFilter === "attention" ? "active" : ""}
+                  onClick={() => setStatusFilter("attention")}
+                >
                   待处理 {attentionCount > 0 ? <span className="seg-count">{attentionCount}</span> : null}
                 </button>
-                <button className={statusFilter === "done" ? "active" : ""} onClick={() => setStatusFilter("done")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === "done"}
+                  className={statusFilter === "done" ? "active" : ""}
+                  onClick={() => setStatusFilter("done")}
+                >
                   已结束
                 </button>
               </div>
-              <span className="spacer" />
-              <button
-                className={`btn icon${showGroups ? " primary" : ""}`}
-                title="多仓库任务组"
-                onClick={() => setShowGroups((v) => !v)}
-              >
-                <Layers size={15} />
-              </button>
-              <button className="btn primary icon" title="高级委托配置弹窗" onClick={() => setEditor({})}>
-                <Plus size={16} />
-              </button>
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className={`btn icon${showGroups ? " on" : ""}`}
+                  aria-pressed={showGroups}
+                  title="多仓库任务组"
+                  aria-label="多仓库任务组"
+                  onClick={() => setShowGroups((v) => !v)}
+                >
+                  <Layers size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="btn primary icon"
+                  title="高级委托配置弹窗"
+                  aria-label="新建自主任务"
+                  onClick={() => setEditor({})}
+                >
+                  <Plus size={16} />
+                </button>
+              </div>
             </div>
 
             <FastThreadComposer
@@ -142,6 +177,7 @@ export function TasksPage() {
               return (
                 <li key={t.id}>
                   <button
+                    type="button"
                     className={`doc-item${!showGroups && selected?.id === t.id ? " selected" : ""}`}
                     onClick={() => {
                       setShowGroups(false);
@@ -157,10 +193,10 @@ export function TasksPage() {
                       <span className="ellipsis grow">{t.title}</span>
                       <TaskStatusPill status={t.status} small />
                     </span>
-                    {t.title!==t.objective && <span className="doc-item-excerpt muted small">{t.objective}</span>}
+                    {t.title !== t.objective && <span className="doc-item-excerpt muted small">{t.objective}</span>}
                     <span className="muted small">
                       {t.spec.groupTitle ? `组:${t.spec.groupTitle} · ` : ""}
-                      {t.spec.workflowId==="research-v1"?"只读调研":TRACK_LABELS[track]} · v{t.revision} · <Time value={t.updatedAt} />
+                      {t.spec.workflowId === "research-v1" ? "只读调研" : TRACK_LABELS[track]} · <Time value={t.updatedAt} />
                     </span>
                   </button>
                 </li>
@@ -199,7 +235,7 @@ export function TasksPage() {
             <Sparkles size={28} className="muted" />
             <h2>自主执行工作台</h2>
             <p className="muted small">{TASK_QUEUE_HINT}</p>
-            <div style={{ width: "min(560px, 100%)", textAlign: "left" }}>
+            <div className="tasks-empty-composer">
               <FastThreadComposer
                 onCreated={(task) => {
                   setShowGroups(!!task.spec.groupId);
@@ -309,8 +345,8 @@ function DeleteTaskDialog({
       notice={error && <ErrorBox message={error} />}
       footer={
         <>
-          <button className="btn" onClick={onClose} disabled={busy}>取消</button>
-          <button className="btn danger" onClick={() => void confirmDelete()} disabled={busy || !impact}>
+          <button type="button" className="btn subtle" onClick={onClose} disabled={busy}>取消</button>
+          <button type="button" className="btn danger" onClick={() => void confirmDelete()} disabled={busy || !impact}>
             {busy ? "删除中…" : "确认删除"}
           </button>
         </>

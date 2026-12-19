@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { Pencil, Play, Plus, RefreshCw, RotateCcw, Trash2, Webhook } from "lucide-react";
 import {
   api,
@@ -13,7 +14,7 @@ import {
   type WebhookSettingsConfig,
   type WebhookTestResult,
 } from "../../api";
-import { ErrorBox, SwitchRow } from "../../components/common";
+import { ErrorBox, Modal, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
 import { Time } from "../../components/Time";
 
 const POLL_INTERVAL_OPTIONS: { seconds: number; label: string }[] = [
@@ -69,6 +70,13 @@ const FORMAT_SHORT_LABELS: Record<WebhookPayloadFormat, string> = {
   wecom: "企业微信",
   slack: "Slack",
   custom_template: "自定义模板",
+};
+
+const DELIVERY_STATUS_LABELS: Record<string, string> = {
+  delivered: "已送达",
+  retrying: "重试中",
+  failed: "失败",
+  pending: "待发送",
 };
 
 const DEFAULT_CUSTOM_TEMPLATE = `{
@@ -158,6 +166,10 @@ function draftFromEndpoint(ep: WebhookEndpointView): EndpointDraft {
   };
 }
 
+function isDraftChanged(current: EndpointDraft, initial: EndpointDraft): boolean {
+  return JSON.stringify(current) !== JSON.stringify(initial);
+}
+
 function splitCsv(raw: string): string[] {
   return raw
     .split(/[,，\n]/)
@@ -193,16 +205,18 @@ export function WebhooksSettingsCard() {
   const [endpoints, setEndpoints] = useState<WebhookEndpointView[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDeliveryRecord[]>([]);
   const [showDeliveries, setShowDeliveries] = useState(false);
-  const [editing, setEditing] = useState<EndpointDraft | null>(null);
+  const [editing, setEditing] = useState<{ draft: EndpointDraft; initial: EndpointDraft } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [polling, setPolling] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, WebhookTestResult>>({});
   const [pollSummary, setPollSummary] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
+    setLoadError(null);
     try {
       const [st, eps, delivs] = await Promise.all([
         api.webhookSettingsGet(),
@@ -214,7 +228,7 @@ export function WebhooksSettingsCard() {
       setEndpoints(eps);
       setDeliveries(delivs);
     } catch (e) {
-      setError(errorMessage(e));
+      setLoadError(errorMessage(e));
     }
   }, []);
 
@@ -242,14 +256,23 @@ export function WebhooksSettingsCard() {
     return [...map.entries()];
   }, [catalog]);
 
+  const openEditor = (draft: EndpointDraft) => {
+    setModalError(null);
+    setEditing({ draft, initial: draft });
+  };
+
+  const patchDraft = (patch: Partial<EndpointDraft>) => {
+    setEditing((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : null));
+  };
+
   const saveGlobalSettings = async (next: WebhookSettingsConfig) => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await api.webhookSettingsSave(next);
       setSettings(res.settings);
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -257,7 +280,7 @@ export function WebhooksSettingsCard() {
 
   const triggerPollNow = async () => {
     setPolling(true);
-    setError(null);
+    setActionError(null);
     setPollSummary(null);
     try {
       const rep = await api.webhookPollNow();
@@ -268,7 +291,7 @@ export function WebhooksSettingsCard() {
       );
       await loadAll();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setPolling(false);
     }
@@ -276,7 +299,7 @@ export function WebhooksSettingsCard() {
 
   const toggleEndpointEnabled = async (ep: WebhookEndpointView, enabled: boolean) => {
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       await api.webhookEndpointSave({
         id: ep.id,
@@ -294,7 +317,7 @@ export function WebhooksSettingsCard() {
       });
       await loadAll();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -302,29 +325,33 @@ export function WebhooksSettingsCard() {
 
   const runTest = async (ep: WebhookEndpointView) => {
     setTestingId(ep.id);
-    setError(null);
+    setActionError(null);
     try {
       const sampleEvent = ep.events.find((e) => !e.includes("*")) ?? null;
       const res = await api.webhookEndpointTest(ep.id, sampleEvent);
       setTestResults((prev) => ({ ...prev, [ep.id]: res }));
       await loadAll();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setTestingId(null);
     }
   };
 
   const removeEndpoint = async (ep: WebhookEndpointView) => {
+    const confirmed = await confirmDialog(
+      `确定永久删除 Webhook 端点「${ep.name}」吗？\n删除后将同时清理本机保存的签名密钥、自定义请求头和关联投递记录，此操作不可撤销。`,
+      { title: "删除 Webhook 端点", kind: "warning", okLabel: "确认删除", cancelLabel: "取消" },
+    );
+    if (!confirmed) return;
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       await api.webhookEndpointDelete(ep.id);
-      setConfirmDeleteId(null);
-      if (editing?.id === ep.id) setEditing(null);
+      if (editing?.draft.id === ep.id) setEditing(null);
       await loadAll();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -332,94 +359,106 @@ export function WebhooksSettingsCard() {
 
   const submitDraft = async () => {
     if (!editing) return;
+    const draft = editing.draft;
     setBusy(true);
-    setError(null);
+    setModalError(null);
     try {
-      const secretHeaders = parseHeadersInput(editing.headersText);
+      const secretHeaders = parseHeadersInput(draft.headersText);
       const input: SaveWebhookEndpointInput = {
-        id: editing.id,
-        name: editing.name,
-        url: editing.url,
-        enabled: editing.enabled,
-        payloadFormat: editing.payloadFormat,
-        customTemplate: editing.payloadFormat === "custom_template" ? editing.customTemplate : null,
-        events: editing.events,
+        id: draft.id,
+        name: draft.name,
+        url: draft.url,
+        enabled: draft.enabled,
+        payloadFormat: draft.payloadFormat,
+        customTemplate: draft.payloadFormat === "custom_template" ? draft.customTemplate : null,
+        events: draft.events,
         filters: {
-          projects: splitCsv(editing.projectsText),
-          keywords: splitCsv(editing.keywordsText),
-          ignoreSelfActions: editing.ignoreSelfActions,
+          projects: splitCsv(draft.projectsText),
+          keywords: splitCsv(draft.keywordsText),
+          ignoreSelfActions: draft.ignoreSelfActions,
         },
         localAction: __SEEVON_INTELLIGENCE__
           ? {
-              autoCreateTodo: editing.autoCreateTodo,
-              autoCreateTask: editing.autoCreateTask,
-              autoTaskMode: editing.autoTaskMode,
-              autoTaskWorkspacePath: editing.autoTaskWorkspacePath.trim() || null,
+              autoCreateTodo: draft.autoCreateTodo,
+              autoCreateTask: draft.autoCreateTask,
+              autoTaskMode: draft.autoTaskMode,
+              autoTaskWorkspacePath: draft.autoTaskWorkspacePath.trim() || null,
             }
           : {
-              autoCreateTodo: editing.autoCreateTodo,
+              autoCreateTodo: draft.autoCreateTodo,
             },
-        proxyMode: editing.proxyMode,
-        signingSecret: editing.signingSecret.trim() || null,
-        clearSigningSecret: editing.clearSigningSecret,
+        proxyMode: draft.proxyMode,
+        signingSecret: draft.signingSecret.trim() || null,
+        clearSigningSecret: draft.clearSigningSecret,
         secretHeaders,
-        clearSecretHeaders: editing.clearSecretHeaders,
+        clearSecretHeaders: draft.clearSecretHeaders,
       };
       await api.webhookEndpointSave(input);
       setEditing(null);
       await loadAll();
     } catch (e) {
-      setError(errorMessage(e));
+      setModalError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
-  const retryDelivery = async (id: string) => {
+  const retryDelivery = async (d: WebhookDeliveryRecord) => {
+    if (d.status === "delivered") {
+      const confirmed = await confirmDialog(
+        `记录「${d.endpointName || d.endpointId} · ${d.eventType}」此前已成功送达（HTTP ${d.httpStatus ?? 200}）。\n再次发送将向外部地址重复发起 POST 请求，且无法撤回。确定重新发送吗？`,
+        { title: "重复发送已送达的 Webhook", kind: "warning", okLabel: "重新发送", cancelLabel: "取消" },
+      );
+      if (!confirmed) return;
+    }
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
-      await api.webhookDeliveryRetry(id);
+      await api.webhookDeliveryRetry(d.id);
       await loadAll();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const description =
+    "当收到新指派的 Jira 问题、待我审核的 GitLab 合并请求或 Wiki 互动时，主动请求外部 Webhook（如本机 Agent、自动化服务或飞书/钉钉/企微机器人）。签名密钥仅保存在系统钥匙串。";
+
   if (!settings) {
-    return error ? <ErrorBox message={error} /> : null;
+    return (
+      <div className="card">
+        <SettingsSectionHeader icon={<Webhook size={16} />} title="Webhook 与自动化" description={description} />
+        {loadError ? <ErrorBox message={loadError} onRetry={() => void loadAll()} /> : <SettingsCardSkeleton rows={3} />}
+      </div>
+    );
   }
 
+  const editingDraft = editing?.draft ?? null;
+  const editingDirty = editing ? isDraftChanged(editing.draft, editing.initial) : false;
   const activeFormatMeta =
-    FORMAT_OPTIONS.find((f) => f.value === editing?.payloadFormat) ?? FORMAT_OPTIONS[0];
+    FORMAT_OPTIONS.find((f) => f.value === editingDraft?.payloadFormat) ?? FORMAT_OPTIONS[0];
 
   return (
     <div className="card">
-      <div className="card-title">
-        <div className="service-head">
-          <span className="service-icon">
-            <Webhook size={16} />
-          </span>
-          <div>
-            <h2>Webhook 与自动化</h2>
-            <p className="muted small">
-              当收到新指派的 Jira 问题、待我审核的 GitLab 合并请求或 Wiki 互动时，主动请求外部 Webhook（如本机 Agent、自动化服务或飞书/钉钉/企微机器人）。签名密钥仅保存在系统钥匙串。
-            </p>
-          </div>
-        </div>
-        <div className="row-actions">
-          <button className="btn subtle" disabled={polling || busy} onClick={() => void triggerPollNow()}>
-            <RefreshCw size={13} className={polling ? "spin" : undefined} />
-            {polling ? "检查中…" : "立即检查"}
-          </button>
-          <button className="btn primary" disabled={busy} onClick={() => setEditing(emptyDraft())}>
-            <Plus size={14} />
-            新建 Webhook
-          </button>
-        </div>
-      </div>
+      <SettingsSectionHeader
+        icon={<Webhook size={16} />}
+        title="Webhook 与自动化"
+        description={description}
+        actions={
+          <>
+            <button type="button" className="btn subtle" disabled={polling || busy} onClick={() => void triggerPollNow()}>
+              <RefreshCw size={13} className={polling ? "spin" : undefined} />
+              {polling ? "检查中…" : "立即检查"}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => openEditor(emptyDraft())}>
+              <Plus size={14} />
+              新建 Webhook
+            </button>
+          </>
+        }
+      />
 
       {pollSummary && <p className="muted small">{pollSummary}</p>}
 
@@ -433,12 +472,13 @@ export function WebhooksSettingsCard() {
 
       <div className="field">
         <span>检查间隔</span>
-        <div className="segmented">
+        <div className="segmented" role="group" aria-label="检查间隔">
           {POLL_INTERVAL_OPTIONS.map((opt) => (
             <button
               key={opt.seconds}
               type="button"
               disabled={busy || !settings.enabled}
+              aria-pressed={settings.pollIntervalSeconds === opt.seconds}
               className={settings.pollIntervalSeconds === opt.seconds ? "active" : ""}
               onClick={() => void saveGlobalSettings({ ...settings, pollIntervalSeconds: opt.seconds })}
             >
@@ -456,16 +496,16 @@ export function WebhooksSettingsCard() {
             尚未添加 Webhook。点击右上角「新建 Webhook」，或通过终端运行 <code>seevon webhook add</code> 快速配置。
           </p>
         ) : (
-          <ul className="audit-list" style={{ maxHeight: "none" }}>
+          <ul className="audit-list settings-webhook-list">
             {endpoints.map((ep) => {
               const testRes = testResults[ep.id];
               return (
                 <li key={ep.id}>
-                  <div className="audit-line" style={{ flexWrap: "wrap" }}>
+                  <div className="audit-line settings-webhook-line">
                     <span className={`tone-chip ${ep.enabled ? "ok" : ""}`}>
                       {ep.enabled ? "启用中" : "已暂停"}
                     </span>
-                    <strong style={{ fontSize: 13.5 }}>{ep.name}</strong>
+                    <strong className="settings-webhook-name">{ep.name}</strong>
                     <span className="tone-chip info">{FORMAT_SHORT_LABELS[ep.payloadFormat]}</span>
                     {ep.hasSigningSecret && <span className="tone-chip">已配密钥</span>}
                     {ep.localAction.autoCreateTodo && <span className="tone-chip">自动转待办</span>}
@@ -500,47 +540,24 @@ export function WebhooksSettingsCard() {
                         type="button"
                         className="btn subtle"
                         disabled={busy}
-                        onClick={() => {
-                          setConfirmDeleteId(null);
-                          setEditing(draftFromEndpoint(ep));
-                        }}
+                        onClick={() => openEditor(draftFromEndpoint(ep))}
                       >
                         <Pencil size={12} />
                         编辑
                       </button>
-                      {confirmDeleteId === ep.id ? (
-                        <>
-                          <button
-                            type="button"
-                            className="btn danger"
-                            disabled={busy}
-                            onClick={() => void removeEndpoint(ep)}
-                          >
-                            确认删除
-                          </button>
-                          <button
-                            type="button"
-                            className="btn subtle"
-                            disabled={busy}
-                            onClick={() => setConfirmDeleteId(null)}
-                          >
-                            取消
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn subtle"
-                          disabled={busy}
-                          title="删除此 Webhook 端点"
-                          onClick={() => setConfirmDeleteId(ep.id)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="btn subtle icon"
+                        disabled={busy}
+                        title={`删除 Webhook 端点 ${ep.name}`}
+                        aria-label={`删除 Webhook 端点 ${ep.name}`}
+                        onClick={() => void removeEndpoint(ep)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
                     </div>
                   </div>
-                  <div className="muted small" style={{ wordBreak: "break-all" }}>
+                  <div className="muted small settings-break-all">
                     <code>{ep.url}</code> · 订阅 {ep.events.length} 项事件
                     {ep.filters.projects.length > 0 && ` · 项目过滤：${ep.filters.projects.join(", ")}`}
                     {ep.lastError && ` · 最近错误：${ep.lastError}`}
@@ -565,333 +582,19 @@ export function WebhooksSettingsCard() {
         )}
       </div>
 
-      {/* 新建 / 编辑表单 */}
-      {editing && (
-        <div className="card-section">
-          <h3>{editing.id ? `编辑 Webhook：${editing.name || editing.id}` : "新建出站 Webhook"}</h3>
-          <label className="field">
-            <span>名称</span>
-            <input
-              value={editing.name}
-              placeholder="例如：本机 OpenClaw 助手 / 研发组飞书提醒"
-              onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>消息格式</span>
-            <select
-              value={editing.payloadFormat}
-              onChange={(e) =>
-                setEditing({ ...editing, payloadFormat: e.target.value as WebhookPayloadFormat })
-              }
-            >
-              {FORMAT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>目标 URL</span>
-            <input
-              value={editing.url}
-              placeholder={activeFormatMeta.urlPlaceholder}
-              onChange={(e) => setEditing({ ...editing, url: e.target.value })}
-            />
-          </label>
-          <div className="field">
-            <span>签名密钥</span>
-            <div className="grow">
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={editing.signingSecret}
-                placeholder={
-                  editing.hasSigningSecret && !editing.clearSigningSecret
-                    ? "已保存在钥匙串（留空保持不变）"
-                    : activeFormatMeta.secretHint
-                }
-                onChange={(e) =>
-                  setEditing({
-                    ...editing,
-                    signingSecret: e.target.value,
-                    clearSigningSecret: false,
-                  })
-                }
-              />
-              {editing.hasSigningSecret && (
-                <div className="muted small" style={{ marginTop: 4 }}>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={editing.clearSigningSecret}
-                      onChange={(e) =>
-                        setEditing({
-                          ...editing,
-                          clearSigningSecret: e.target.checked,
-                          signingSecret: e.target.checked ? "" : editing.signingSecret,
-                        })
-                      }
-                    />
-                    保存时清除已配置的签名密钥
-                  </label>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {editing.payloadFormat === "custom_template" && (
-            <label className="field">
-              <span>JSON 模板</span>
-              <div className="grow">
-                <textarea
-                  rows={7}
-                  value={editing.customTemplate}
-                  onChange={(e) => setEditing({ ...editing, customTemplate: e.target.value })}
-                  style={{ width: "100%", fontFamily: "var(--mono)" }}
-                />
-                <p className="muted small" style={{ marginTop: 4 }}>
-                  可用变量：<code>{"{{event.type}}"}</code>、<code>{"{{object.key}}"}</code>、
-                  <code>{"{{object.title}}"}</code>、<code>{"{{object.url}}"}</code>、
-                  <code>{"{{object.project}}"}</code>、<code>{"{{actor.displayName}}"}</code>、
-                  <code>{"{{detail.summary}}"}</code>、<code>{"{{detail.text}}"}</code>、
-                  <code>{"{{seevon.cliCommand}}"}</code>（自动安全转义 JSON 特殊字符）。
-                </p>
-              </div>
-            </label>
-          )}
-
-          <div className="field" style={{ alignItems: "flex-start" }}>
-            <span style={{ paddingTop: 4 }}>触发事件</span>
-            <div className="grow" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {groupedCatalog.map(([groupName, groupItems]) => {
-                const allSelected = groupItems.every((it) => editing.events.includes(it.eventType));
-                return (
-                  <div key={groupName}>
-                    <div className="row-actions" style={{ marginBottom: 4 }}>
-                      <strong style={{ fontSize: 12.5 }}>{groupName}</strong>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        style={{ fontSize: 12 }}
-                        onClick={() => {
-                          const set = new Set(editing.events);
-                          if (allSelected) {
-                            for (const it of groupItems) set.delete(it.eventType);
-                          } else {
-                            for (const it of groupItems) set.add(it.eventType);
-                          }
-                          setEditing({ ...editing, events: [...set] });
-                        }}
-                      >
-                        {allSelected ? "取消全选" : "全选本组"}
-                      </button>
-                    </div>
-                    <div
-                      style={{
-                        display: "grid",
-                        gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
-                        gap: "6px 12px",
-                      }}
-                    >
-                      {groupItems.map((it) => {
-                        const checked = editing.events.includes(it.eventType);
-                        return (
-                          <label
-                            key={it.eventType}
-                            title={it.description}
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: 6,
-                              fontSize: 12.5,
-                              cursor: "pointer",
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={(e) => {
-                                const set = new Set(editing.events);
-                                if (e.target.checked) set.add(it.eventType);
-                                else set.delete(it.eventType);
-                                setEditing({ ...editing, events: [...set] });
-                              }}
-                            />
-                            <span>{it.label}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <label className="field">
-            <span>项目过滤</span>
-            <input
-              value={editing.projectsText}
-              placeholder="可选：如 AUTH, DEMO, team/core（逗号分隔，留空则匹配全部项目）"
-              onChange={(e) => setEditing({ ...editing, projectsText: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>关键词过滤</span>
-            <input
-              value={editing.keywordsText}
-              placeholder="可选：标题或摘要包含任一词才触发（逗号分隔，留空不过滤）"
-              onChange={(e) => setEditing({ ...editing, keywordsText: e.target.value })}
-            />
-          </label>
-          <div className="field">
-            <span>代理策略</span>
-            <div className="segmented">
-              {[
-                { id: "auto", label: "自动（本机 127.0.0.1 直连）" },
-                { id: "direct", label: "强制直连" },
-                { id: "app_proxy", label: "使用应用代理" },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={editing.proxyMode === m.id ? "active" : ""}
-                  onClick={() => setEditing({ ...editing, proxyMode: m.id })}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="field" style={{ alignItems: "flex-start" }}>
-            <span style={{ paddingTop: 6 }}>自定义头</span>
-            <div className="grow">
-              <textarea
-                rows={2}
-                value={editing.headersText}
-                placeholder={
-                  editing.existingHeaderNames.length > 0 && !editing.clearSecretHeaders
-                    ? `已保存请求头：${editing.existingHeaderNames.join(", ")}（留空保持不变，每行一个 Header-Name: value）`
-                    : "可选，每行一个，如 Authorization: Bearer xxx（安全保存在钥匙串）"
-                }
-                onChange={(e) =>
-                  setEditing({
-                    ...editing,
-                    headersText: e.target.value,
-                    clearSecretHeaders: false,
-                  })
-                }
-                style={{ width: "100%", fontFamily: "var(--mono)" }}
-              />
-              {editing.existingHeaderNames.length > 0 && (
-                <div className="muted small" style={{ marginTop: 4 }}>
-                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-                    <input
-                      type="checkbox"
-                      checked={editing.clearSecretHeaders}
-                      onChange={(e) =>
-                        setEditing({
-                          ...editing,
-                          clearSecretHeaders: e.target.checked,
-                          headersText: e.target.checked ? "" : editing.headersText,
-                        })
-                      }
-                    />
-                    保存时清空已保存的自定义请求头
-                  </label>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <SwitchRow
-            title="忽略我自己触发的变更"
-            description="防止自己发表评论或发起合并请求时反向触发自己的 Webhook"
-            checked={editing.ignoreSelfActions}
-            onChange={(ignoreSelfActions) => setEditing({ ...editing, ignoreSelfActions })}
-          />
-          <SwitchRow
-            title="命中时自动加入我的待办"
-            description="按来源引用自动去重创建未完成待办，不重复建项"
-            checked={editing.autoCreateTodo}
-            onChange={(autoCreateTodo) => setEditing({ ...editing, autoCreateTodo })}
-          />
-
-          {__SEEVON_INTELLIGENCE__ && (
-            <>
-              <SwitchRow
-                title="命中时自动在智能工作台建立任务"
-                description="自动关联来源上下文，强制保留人工交付确认门禁且自动拦截自触发环路"
-                checked={editing.autoCreateTask}
-                onChange={(autoCreateTask) => setEditing({ ...editing, autoCreateTask })}
-              />
-              {editing.autoCreateTask && (
-                <>
-                  <div className="field">
-                    <span>任务启动模式</span>
-                    <div className="segmented">
-                      {[
-                        { id: "plan", label: "只读规划待审批（推荐）" },
-                        { id: "review", label: "只读代码审查" },
-                        { id: "draft", label: "仅保存草稿" },
-                      ].map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          className={editing.autoTaskMode === m.id ? "active" : ""}
-                          onClick={() => setEditing({ ...editing, autoTaskMode: m.id })}
-                        >
-                          {m.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <label className="field">
-                    <span>绑定仓库目录</span>
-                    <input
-                      value={editing.autoTaskWorkspacePath}
-                      placeholder="可选：本地 Git 仓库绝对路径，留空使用默认工作区或独立沙箱"
-                      onChange={(e) =>
-                        setEditing({ ...editing, autoTaskWorkspacePath: e.target.value })
-                      }
-                    />
-                  </label>
-                </>
-              )}
-            </>
-          )}
-
-          <div className="card-actions" style={{ marginTop: 10 }}>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy || !editing.name.trim() || !editing.url.trim()}
-              onClick={() => void submitDraft()}
-            >
-              {busy ? "保存中…" : "保存 Webhook"}
-            </button>
-            <button type="button" className="btn subtle" disabled={busy} onClick={() => setEditing(null)}>
-              取消
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 最近投递日志 */}
       <div className="card-section">
         <div className="session-row">
           <div>
             <h3>最近投递记录</h3>
-            <p className="muted small">记录最近出站请求的 HTTP 状态码、耗时与响应摘要，支持一键失败重放。</p>
+            <p className="muted small">记录最近出站请求的 HTTP 状态码、耗时与响应摘要，支持失败重放。</p>
           </div>
           <button
             type="button"
             className="btn subtle"
             onClick={() => {
               setShowDeliveries((v) => !v);
-              void api.webhookDeliveriesList(null, 30).then(setDeliveries);
+              void api.webhookDeliveriesList(null, 30).then(setDeliveries, (e) => setActionError(errorMessage(e)));
             }}
           >
             <RefreshCw size={13} />
@@ -916,7 +619,9 @@ export function WebhooksSettingsCard() {
                 return (
                   <li key={d.id}>
                     <div className="audit-line">
-                      <span className={`tone-chip ${statusChip}`}>{d.status}</span>
+                      <span className={`tone-chip ${statusChip}`}>
+                        {DELIVERY_STATUS_LABELS[d.status] ?? d.status}
+                      </span>
                       <strong>{d.endpointName || d.endpointId}</strong>
                       <code>{d.eventType}</code>
                       <span className="ellipsis grow muted small">
@@ -928,11 +633,11 @@ export function WebhooksSettingsCard() {
                         type="button"
                         className="btn subtle"
                         disabled={busy}
-                        title="重新发送此条请求"
-                        onClick={() => void retryDelivery(d.id)}
+                        title={d.status === "delivered" ? "重新发送此条已送达请求（需确认）" : "重新发送此条请求"}
+                        onClick={() => void retryDelivery(d)}
                       >
                         <RotateCcw size={12} />
-                        重试
+                        {d.status === "delivered" ? "重发" : "重试"}
                       </button>
                     </div>
                     <div className="muted small">
@@ -948,7 +653,324 @@ export function WebhooksSettingsCard() {
         )}
       </div>
 
-      {error && <ErrorBox message={error} />}
+      {actionError && <ErrorBox message={actionError} />}
+
+      {/* 新建 / 编辑 Webhook 弹窗 */}
+      {editingDraft && (
+        <Modal
+          wide
+          title={editingDraft.id ? `编辑 Webhook：${editingDraft.name || editingDraft.id}` : "新建出站 Webhook"}
+          icon={<Webhook size={17} />}
+          dirty={editingDirty}
+          busy={busy}
+          onClose={() => setEditing(null)}
+          notice={modalError && <ErrorBox message={modalError} />}
+          footer={
+            <>
+              <button type="button" className="btn subtle" disabled={busy} onClick={() => setEditing(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy || !editingDraft.name.trim() || !editingDraft.url.trim()}
+                onClick={() => void submitDraft()}
+              >
+                {busy ? "保存中…" : "保存 Webhook"}
+              </button>
+            </>
+          }
+        >
+          <label className="field">
+            <span>名称</span>
+            <input
+              value={editingDraft.name}
+              placeholder="例如：本机 OpenClaw 助手 / 研发组飞书提醒"
+              onChange={(e) => patchDraft({ name: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span>消息格式</span>
+            <select
+              value={editingDraft.payloadFormat}
+              onChange={(e) => patchDraft({ payloadFormat: e.target.value as WebhookPayloadFormat })}
+            >
+              {FORMAT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>目标 URL</span>
+            <input
+              value={editingDraft.url}
+              placeholder={activeFormatMeta.urlPlaceholder}
+              onChange={(e) => patchDraft({ url: e.target.value })}
+            />
+          </label>
+          <div className="field settings-field-top">
+            <span>签名密钥</span>
+            <div className="grow">
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={editingDraft.signingSecret}
+                placeholder={
+                  editingDraft.hasSigningSecret && !editingDraft.clearSigningSecret
+                    ? "已保存在钥匙串（留空保持不变）"
+                    : activeFormatMeta.secretHint
+                }
+                onChange={(e) =>
+                  patchDraft({
+                    signingSecret: e.target.value,
+                    clearSigningSecret: false,
+                  })
+                }
+              />
+              {editingDraft.hasSigningSecret && (
+                <div className="settings-clear-check">
+                  <label className="checkbox small muted">
+                    <input
+                      type="checkbox"
+                      checked={editingDraft.clearSigningSecret}
+                      onChange={(e) =>
+                        patchDraft({
+                          clearSigningSecret: e.target.checked,
+                          signingSecret: e.target.checked ? "" : editingDraft.signingSecret,
+                        })
+                      }
+                    />
+                    保存时清除已配置的签名密钥
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {editingDraft.payloadFormat === "custom_template" && (
+            <label className="field settings-field-top">
+              <span>JSON 模板</span>
+              <div className="grow">
+                <textarea
+                  rows={7}
+                  className="settings-code-block"
+                  value={editingDraft.customTemplate}
+                  onChange={(e) => patchDraft({ customTemplate: e.target.value })}
+                />
+                <p className="muted small settings-clear-check">
+                  可用变量：<code>{"{{event.type}}"}</code>、<code>{"{{object.key}}"}</code>、
+                  <code>{"{{object.title}}"}</code>、<code>{"{{object.url}}"}</code>、
+                  <code>{"{{object.project}}"}</code>、<code>{"{{actor.displayName}}"}</code>、
+                  <code>{"{{detail.summary}}"}</code>、<code>{"{{detail.text}}"}</code>、
+                  <code>{"{{seevon.cliCommand}}"}</code>（自动安全转义 JSON 特殊字符）。
+                </p>
+              </div>
+            </label>
+          )}
+
+          <div className="field settings-field-top">
+            <span>触发事件</span>
+            <div className="grow settings-webhook-events">
+              {groupedCatalog.map(([groupName, groupItems]) => {
+                const allSelected = groupItems.every((it) => editingDraft.events.includes(it.eventType));
+                return (
+                  <div key={groupName}>
+                    <div className="row-actions settings-webhook-group-head">
+                      <strong className="settings-webhook-group-title">{groupName}</strong>
+                      <button
+                        type="button"
+                        className="link-btn small"
+                        onClick={() => {
+                          const set = new Set(editingDraft.events);
+                          if (allSelected) {
+                            for (const it of groupItems) set.delete(it.eventType);
+                          } else {
+                            for (const it of groupItems) set.add(it.eventType);
+                          }
+                          patchDraft({ events: [...set] });
+                        }}
+                      >
+                        {allSelected ? "取消全选" : "全选本组"}
+                      </button>
+                    </div>
+                    <div className="settings-webhook-event-grid">
+                      {groupItems.map((it) => {
+                        const checked = editingDraft.events.includes(it.eventType);
+                        return (
+                          <label key={it.eventType} title={it.description} className="checkbox small">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const set = new Set(editingDraft.events);
+                                if (e.target.checked) set.add(it.eventType);
+                                else set.delete(it.eventType);
+                                patchDraft({ events: [...set] });
+                              }}
+                            />
+                            <span>{it.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="field">
+            <span>项目过滤</span>
+            <input
+              value={editingDraft.projectsText}
+              placeholder="可选：如 AUTH, DEMO, team/core（逗号分隔，留空则匹配全部项目）"
+              onChange={(e) => patchDraft({ projectsText: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span>关键词过滤</span>
+            <input
+              value={editingDraft.keywordsText}
+              placeholder="可选：标题或摘要包含任一词才触发（逗号分隔，留空不过滤）"
+              onChange={(e) => patchDraft({ keywordsText: e.target.value })}
+            />
+          </label>
+          <div className="field">
+            <span>代理策略</span>
+            <div className="segmented" role="group" aria-label="代理策略">
+              {[
+                { id: "auto", label: "自动（本机 127.0.0.1 直连）" },
+                { id: "direct", label: "强制直连" },
+                { id: "app_proxy", label: "使用应用代理" },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  aria-pressed={editingDraft.proxyMode === m.id}
+                  className={editingDraft.proxyMode === m.id ? "active" : ""}
+                  onClick={() => patchDraft({ proxyMode: m.id })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="field settings-field-top">
+            <span>自定义头</span>
+            <div className="grow">
+              <textarea
+                rows={2}
+                className="settings-code-block"
+                value={editingDraft.headersText}
+                placeholder={
+                  editingDraft.existingHeaderNames.length > 0 && !editingDraft.clearSecretHeaders
+                    ? `已保存请求头：${editingDraft.existingHeaderNames.join(", ")}（留空保持不变，每行一个 Header-Name: value）`
+                    : "可选，每行一个，如 Authorization: Bearer xxx（安全保存在钥匙串）"
+                }
+                onChange={(e) =>
+                  patchDraft({
+                    headersText: e.target.value,
+                    clearSecretHeaders: false,
+                  })
+                }
+              />
+              {editingDraft.existingHeaderNames.length > 0 && (
+                <div className="settings-clear-check">
+                  <label className="checkbox small muted">
+                    <input
+                      type="checkbox"
+                      checked={editingDraft.clearSecretHeaders}
+                      onChange={(e) =>
+                        patchDraft({
+                          clearSecretHeaders: e.target.checked,
+                          headersText: e.target.checked ? "" : editingDraft.headersText,
+                        })
+                      }
+                    />
+                    保存时清空已保存的自定义请求头
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="settings-form-checks">
+            <div className="settings-check-item">
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={editingDraft.ignoreSelfActions}
+                  onChange={(e) => patchDraft({ ignoreSelfActions: e.target.checked })}
+                />
+                <span>忽略我自己触发的变更</span>
+              </label>
+              <span className="muted small">防止自己发表评论或发起合并请求时反向触发自己的 Webhook</span>
+            </div>
+
+            <div className="settings-check-item">
+              <label className="checkbox">
+                <input
+                  type="checkbox"
+                  checked={editingDraft.autoCreateTodo}
+                  onChange={(e) => patchDraft({ autoCreateTodo: e.target.checked })}
+                />
+                <span>命中时自动加入我的待办</span>
+              </label>
+              <span className="muted small">按来源引用自动去重创建未完成待办，不重复建项</span>
+            </div>
+
+            {__SEEVON_INTELLIGENCE__ && (
+              <>
+                <div className="settings-check-item">
+                  <label className="checkbox">
+                    <input
+                      type="checkbox"
+                      checked={editingDraft.autoCreateTask}
+                      onChange={(e) => patchDraft({ autoCreateTask: e.target.checked })}
+                    />
+                    <span>命中时自动在智能工作台建立任务</span>
+                  </label>
+                  <span className="muted small">自动关联来源上下文，强制保留人工交付确认门禁且自动拦截自触发环路</span>
+                </div>
+                {editingDraft.autoCreateTask && (
+                  <>
+                    <div className="field">
+                      <span>任务启动模式</span>
+                      <div className="segmented" role="group" aria-label="任务启动模式">
+                        {[
+                          { id: "plan", label: "只读规划待审批（推荐）" },
+                          { id: "review", label: "只读代码审查" },
+                          { id: "draft", label: "仅保存草稿" },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            aria-pressed={editingDraft.autoTaskMode === m.id}
+                            className={editingDraft.autoTaskMode === m.id ? "active" : ""}
+                            onClick={() => patchDraft({ autoTaskMode: m.id })}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <label className="field">
+                      <span>绑定仓库目录</span>
+                      <input
+                        value={editingDraft.autoTaskWorkspacePath}
+                        placeholder="可选：本地 Git 仓库绝对路径，留空使用默认工作区或独立沙箱"
+                        onChange={(e) => patchDraft({ autoTaskWorkspacePath: e.target.value })}
+                      />
+                    </label>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

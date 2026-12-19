@@ -18,10 +18,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { api, errorMessage, type Doc, type DocSummary, type IssueChoice } from "../../api";
-import { ErrorBox, Modal, Skeleton } from "../../components/common";
+import { ErrorBox, ExternalWriteError, Modal, Skeleton } from "../../components/common";
 import { useContextMenu, type MenuEntry } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { createSummaryRefresh } from "../../lib/summaryRefresh";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { compareSummaries, replaceSummary, useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -197,30 +198,61 @@ export function KnowledgePage() {
     (byParent.get(parent) ?? []).map((page) => {
       const children = byParent.get(page.id) ?? [];
       const open = expanded.includes(page.id);
+      const clampedDepth = Math.min(depth, 6);
+      const onTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          setSelected(page.id);
+        } else if (e.key === "ArrowRight" && children.length > 0 && !open) {
+          e.preventDefault();
+          toggle(page.id);
+        } else if (e.key === "ArrowLeft" && children.length > 0 && open) {
+          e.preventDefault();
+          toggle(page.id);
+        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const root = e.currentTarget.closest<HTMLElement>("[role='tree']");
+          if (!root) return;
+          const items = Array.from(root.querySelectorAll<HTMLElement>("[role='treeitem']"));
+          const idx = items.indexOf(e.currentTarget);
+          const next = items[idx + (e.key === "ArrowDown" ? 1 : -1)];
+          next?.focus();
+        }
+      };
       return (
-        <li key={page.id}>
+        <li key={page.id} role="none">
           <div
             className={`tree-item${selected === page.id ? " selected" : ""}${contextMenu.target === page.id ? " menu-target" : ""}`}
-            style={{ paddingLeft: 8 + depth * 16 }}
+            style={{ paddingLeft: 8 + clampedDepth * 16 }}
+            role="treeitem"
+            tabIndex={0}
+            aria-selected={selected === page.id}
+            aria-expanded={children.length > 0 ? open : undefined}
             onClick={() => setSelected(page.id)}
+            onKeyDown={onTreeKeyDown}
             onContextMenu={(e) => contextMenu.open(e, pageMenu(page), page.id)}
           >
             <button
+              type="button"
               className="tree-toggle"
+              tabIndex={-1}
               onClick={(e) => {
                 e.stopPropagation();
                 toggle(page.id);
               }}
               style={{ visibility: children.length ? "visible" : "hidden" }}
-              aria-label={open ? "收起" : "展开"}
+              aria-label={open ? `收起「${page.title || "无标题"}」子页面` : `展开「${page.title || "无标题"}」子页面`}
             >
               {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
             <span className="ellipsis grow">{page.title || "无标题"}</span>
             {page.sourceSystem === "jira" && <CircleDot size={11} className="muted" />}
             <button
+              type="button"
               className="tree-add"
               title="添加子页面"
+              aria-label={`在「${page.title || "无标题"}」下添加子页面`}
               onClick={(e) => {
                 e.stopPropagation();
                 void create(page.id);
@@ -229,10 +261,17 @@ export function KnowledgePage() {
               <Plus size={13} />
             </button>
           </div>
-          {open && children.length > 0 && <ul className="tree">{renderTree(page.id, depth + 1)}</ul>}
+          {open && children.length > 0 && (
+            <ul className="tree" role="group">
+              {renderTree(page.id, depth + 1)}
+            </ul>
+          )}
         </li>
       );
     });
+
+  const jiraReady = isReady("jira");
+  const wikiReady = isReady("confluence");
 
   return (
     <ResizableSplit paneKey="kb" label="知识库列表" list={<>
@@ -244,22 +283,27 @@ export function KnowledgePage() {
                 value={filter}
                 placeholder="筛选页面"
                 disabled={showTrash}
+                aria-label="筛选知识库页面"
                 onChange={(e) => setFilter(e.target.value)}
               />
             </div>
-            <button className="btn primary icon" title="新建页面" onClick={() => create(null)}>
+            <button type="button" className="btn primary icon" title="新建页面" aria-label="新建知识库页面" onClick={() => void create(null)}>
               <Plus size={16} />
             </button>
           </div>
           <div className="list-meta">
-            <button className="btn small-btn" onClick={() => setDialog("jira")}>
-              <CircleDot size={13} />
-              从 Jira 沉淀
-            </button>
-            <button className="btn small-btn" onClick={() => setDialog("wiki")}>
-              <FileInput size={13} />
-              剪藏 Wiki
-            </button>
+            {jiraReady && (
+              <button type="button" className="btn small-btn" onClick={() => setDialog("jira")}>
+                <CircleDot size={13} />
+                从 Jira 沉淀
+              </button>
+            )}
+            {wikiReady && (
+              <button type="button" className="btn small-btn" onClick={() => setDialog("wiki")}>
+                <FileInput size={13} />
+                剪藏 Wiki
+              </button>
+            )}
             <span className="spacer" />
             <button
               type="button"
@@ -274,7 +318,7 @@ export function KnowledgePage() {
             <div className="tag-filter">
               <Tag size={12} className="muted" />
               {allTags.map((t) => (
-                <button key={t} className={`tag-chip${tag === t ? " active" : ""}`} onClick={() => setTag(tag === t ? null : t)}>
+                <button key={t} type="button" className={`tag-chip${tag === t ? " active" : ""}`} aria-pressed={tag === t} onClick={() => setTag(tag === t ? null : t)}>
                   {t}
                 </button>
               ))}
@@ -282,12 +326,17 @@ export function KnowledgePage() {
           )}
         </div>
         {error && <ErrorBox message={error} onRetry={load} />}
+        {!pages && !error && (
+          <div className="list-skeleton">
+            <Skeleton lines={6} height={18} />
+          </div>
+        )}
         {showTrash ? (
           <ul className="doc-list">
             {deletedPages.map((p) => (
-              <li key={p.id} className="doc-item" style={{ display: "flex", flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <div className="grow ellipsis">
-                  <div className="doc-item-title">{p.title || "无标题"}</div>
+              <li key={p.id} className="trash-item">
+                <div className="trash-item-main">
+                  <div className="trash-item-title">{p.title || "无标题"}</div>
                   <div className="muted small">删除于 <Time value={p.updatedAt} /></div>
                 </div>
                 <button type="button" className="btn small-btn" onClick={() => void restore(p.id)}>
@@ -302,6 +351,7 @@ export function KnowledgePage() {
             {matches.map((p) => (
               <li key={p.id}>
                 <button
+                  type="button"
                   className={`doc-item${selected === p.id ? " selected" : ""}${contextMenu.target === p.id ? " menu-target" : ""}`}
                   onClick={() => setSelected(p.id)}
                   onContextMenu={(e) => contextMenu.open(e, pageMenu(p), p.id)}
@@ -314,11 +364,13 @@ export function KnowledgePage() {
             {matches.length === 0 && <li className="muted list-empty">没有匹配的页面</li>}
           </ul>
         ) : (
-          <ul className="tree root">
+          <ul className="tree root" role="tree" aria-label="知识库目录">
             {renderTree(null, 0)}
             {pages && pages.length === 0 && (
               <li className="muted list-empty">
-                知识库还是空的。可以新建页面，或把解决过的 Jira 问题、常看的 Wiki 页面沉淀进来。
+                {jiraReady || wikiReady
+                  ? "知识库还是空的。可以新建页面，或把解决过的 Jira 问题、常看的 Wiki 页面沉淀进来。"
+                  : "知识库还是空的。点击右上角 + 新建页面开始沉淀文档。"}
               </li>
             )}
           </ul>
@@ -478,10 +530,17 @@ function ClipStatus({ doc }: { doc: Doc }) {
       <span className="grow">
         Wiki 原页面已更新到第 {latest.version} 版（{latest.by}，<Time value={latest.when} />），这里剪藏的是第 {clipped} 版。
       </span>
-      <button className="btn small-btn" onClick={() => setDialog("diff")}>
+      <button type="button" className="btn small-btn" onClick={() => setDialog("diff")}>
         查看变化
       </button>
-      <button className="btn small-btn" onClick={() => setDialog("reclip")}>
+      <button
+        type="button"
+        className="btn small-btn"
+        onClick={() => {
+          setError(null);
+          setDialog("reclip");
+        }}
+      >
         重新剪藏
       </button>
       {dialog === "diff" && (
@@ -492,20 +551,21 @@ function ClipStatus({ doc }: { doc: Doc }) {
       {dialog === "reclip" && (
         <Modal
           title="重新剪藏"
+          busy={busy}
           onClose={() => setDialog(null)}
           footer={
             <>
-              <button className="btn" onClick={() => setDialog(null)}>
+              <button type="button" className="btn" disabled={busy} onClick={() => setDialog(null)}>
                 取消
               </button>
-              <button className="btn primary" disabled={busy} onClick={reclip}>
+              <button type="button" className="btn primary" disabled={busy} onClick={() => void reclip()}>
                 {busy ? "剪藏中…" : "用最新内容替换"}
               </button>
             </>
           }
         >
           <p>用 Wiki 原页面的最新内容替换这篇知识库页面的正文。你在这里做过的修改会被替换掉（可以先复制保留）。</p>
-          {error && <ErrorBox message={error} />}
+          {error && <ErrorBox message={error} compact />}
         </Modal>
       )}
     </div>
@@ -515,10 +575,19 @@ function ClipStatus({ doc }: { doc: Doc }) {
 function ClipDiff({ pageId, from, to }: { pageId: string; from: number; to: number }) {
   const [diff, setDiff] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [rev, setRev] = useState(0);
   useEffect(() => {
-    api.wikiDiff(pageId, from, to).then(setDiff, (e) => setError(errorMessage(e)));
-  }, [pageId, from, to]);
-  if (error) return <ErrorBox message={error} />;
+    let active = true;
+    setError(null);
+    api.wikiDiff(pageId, from, to).then(
+      (res) => active && setDiff(res),
+      (e) => active && setError(errorMessage(e)),
+    );
+    return () => {
+      active = false;
+    };
+  }, [pageId, from, to, rev]);
+  if (error) return <ErrorBox message={error} onRetry={() => setRev((n) => n + 1)} />;
   return diff === null ? <Skeleton lines={6} /> : <WikiDiff diff={diff} />;
 }
 
@@ -527,14 +596,14 @@ function PageActions({ doc, pages, onMoved, onAddChild }: { doc: Doc; pages: Doc
   const [dialog, setDialog] = useState<"move" | "publish" | null>(null);
   return (
     <>
-      <button className="btn subtle icon" title="添加子页面" onClick={onAddChild}>
+      <button type="button" className="btn subtle icon" title="添加子页面" aria-label="添加子页面" onClick={onAddChild}>
         <Plus size={15} />
       </button>
-      <button className="btn subtle icon" title="移动到…" onClick={() => setDialog("move")}>
+      <button type="button" className="btn subtle icon" title="移动到…" aria-label="移动页面" onClick={() => setDialog("move")}>
         <FolderInput size={15} />
       </button>
       {isReady("confluence") && (
-        <button className="btn subtle icon" title="发布到 Wiki" onClick={() => setDialog("publish")}>
+        <button type="button" className="btn subtle icon" title="发布到 Wiki" aria-label="发布到 Wiki" onClick={() => setDialog("publish")}>
           <Send size={15} />
         </button>
       )}
@@ -556,6 +625,7 @@ function PageActions({ doc, pages, onMoved, onAddChild }: { doc: Doc; pages: Doc
 
 function MoveDialog({ doc, pages, onClose, onMoved }: { doc: Doc; pages: DocSummary[]; onClose: () => void; onMoved: () => void }) {
   const [target, setTarget] = useState<DocSummary | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 不能移到自己或自己的下级
   const blocked = new Set<string>([doc.id]);
@@ -570,6 +640,9 @@ function MoveDialog({ doc, pages, onClose, onMoved }: { doc: Doc; pages: DocSumm
     }
   }
   const move = async (parentId: string | null) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
     try {
       const siblings = pages.filter((p) => p.parentId === parentId && p.id !== doc.id);
       await api.wsMoveDoc(doc.id, parentId, Math.max(0, ...siblings.map((p) => p.sort)) + 1);
@@ -577,23 +650,26 @@ function MoveDialog({ doc, pages, onClose, onMoved }: { doc: Doc; pages: DocSumm
       onMoved();
     } catch (e) {
       setError(errorMessage(e));
+      setBusy(false);
     }
   };
   return (
     <Modal
       title={`移动“${doc.title || "无标题"}”`}
+      dirty={Boolean(target)}
+      busy={busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={() => move(null)} disabled={doc.parentId === null}>
+          <button type="button" className="btn" onClick={() => void move(null)} disabled={busy || doc.parentId === null}>
             移到顶层
           </button>
           <span className="spacer" />
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!target} onClick={() => target && move(target.id)}>
-            移动
+          <button type="button" className="btn primary" disabled={busy || !target} onClick={() => target && void move(target.id)}>
+            {busy ? "移动中…" : "移动"}
           </button>
         </>
       }
@@ -610,7 +686,7 @@ function MoveDialog({ doc, pages, onClose, onMoved }: { doc: Doc; pages: DocSumm
           searchOnFocus
         />
       </div>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} compact />}
     </Modal>
   );
 }
@@ -623,9 +699,8 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
   const [mode, setMode] = useState<"update" | "create">(publishedId ? "update" : "create");
   const [parent, setParent] = useState<{ id: string; title: string } | null>(null);
   const [title, setTitle] = useState(doc.title);
-  const [publishing, setPublishing] = useState(false);
+  const publishMut = useExternalMutation();
   const [published, setPublished] = useState<{ url: string; pageId?: string; updated: boolean } | null>(null);
-  const [error, setError] = useState<string | null>(null);
   /** 页面在上次发布之后被别人改过 */
   const [conflict, setConflict] = useState<{ version: number; by: string } | null>(null);
 
@@ -636,29 +711,40 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
 
   const publish = async (overwrite = false) => {
     if (!title.trim() || (mode === "create" && !parent)) return;
-    setPublishing(true);
-    setError(null);
-    try {
+    const result = await publishMut.run(() => {
       const publishMode = mode === "create" ? "create" : overwrite ? "overwrite" : "update";
-      const result = await api.kbPublishToWiki(doc.id, publishMode, parent?.id ?? "", title.trim());
+      return api.kbPublishToWiki(doc.id, publishMode, parent?.id ?? "", title.trim());
+    });
+    if (result) {
       setPublished(result);
       workspaceChanged();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setPublishing(false);
     }
   };
+
+  const verifyTarget = () => {
+    const targetPage = mode === "update" ? publishedId : parent ? (pageIdOf(parent.id) ?? (/^\d+$/.test(parent.id) ? parent.id : null)) : null;
+    if (targetPage) {
+      navigate({ page: "wiki", wikiPage: targetPage });
+      onClose();
+    } else {
+      navigate({ page: "wiki" });
+      onClose();
+    }
+  };
+
+  const dirty = !published && (title !== doc.title || Boolean(parent));
 
   return (
     <Modal
       title="发布到 Wiki"
       onClose={onClose}
-      dirty={publishing}
+      dirty={dirty}
+      busy={publishMut.busy}
       footer={
         published ? (
           <>
             <button
+              type="button"
               className="btn"
               onClick={() => {
                 const id = published.pageId || pageIdOf(published.url);
@@ -668,22 +754,22 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
             >
               打开页面
             </button>
-            <button className="btn primary" onClick={onClose}>
+            <button type="button" className="btn primary" onClick={onClose}>
               完成
             </button>
           </>
         ) : (
           <>
-            <button className="btn" onClick={onClose}>
+            <button type="button" className="btn" disabled={publishMut.busy} onClick={onClose}>
               取消
             </button>
             {mode === "update" && conflict ? (
-              <button className="btn danger" disabled={!title.trim() || publishing} onClick={() => void publish(true)}>
-                {publishing ? "发布中…" : "仍然覆盖"}
+              <button type="button" className="btn danger" disabled={!title.trim() || publishMut.busy} onClick={() => void publish(true)}>
+                {publishMut.busy ? "发布中…" : "仍然覆盖"}
               </button>
             ) : (
-              <button className="btn primary" disabled={(mode === "create" && !parent) || !title.trim() || publishing} onClick={() => void publish()}>
-                {publishing ? "发布中…" : mode === "update" ? "更新页面" : "发布"}
+              <button type="button" className="btn primary" disabled={(mode === "create" && !parent) || !title.trim() || publishMut.busy} onClick={() => void publish()}>
+                {publishMut.busy ? "发布中…" : mode === "update" ? "更新页面" : "发布"}
               </button>
             )}
           </>
@@ -695,11 +781,11 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
       ) : (
         <>
           {publishedId && (
-            <div className="segmented small-seg">
-              <button className={mode === "update" ? "active" : ""} onClick={() => setMode("update")}>
+            <div className="segmented small-seg" role="tablist" aria-label="发布方式">
+              <button type="button" role="tab" aria-selected={mode === "update"} className={mode === "update" ? "active" : ""} disabled={publishMut.busy} onClick={() => setMode("update")}>
                 更新已发布的页面
               </button>
-              <button className={mode === "create" ? "active" : ""} onClick={() => setMode("create")}>
+              <button type="button" role="tab" aria-selected={mode === "create"} className={mode === "create" ? "active" : ""} disabled={publishMut.busy} onClick={() => setMode("create")}>
                 另外新建页面
               </button>
             </div>
@@ -718,7 +804,7 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
           )}
           <label className="form-field">
             <span>页面标题</span>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} />
+            <input value={title} disabled={publishMut.busy} onChange={(e) => setTitle(e.target.value)} />
           </label>
           {mode === "create" && (
             <div className="form-field">
@@ -743,7 +829,15 @@ function PublishDialog({ doc, onClose }: { doc: Doc; onClose: () => void }) {
           )}
         </>
       )}
-      {error && <ErrorBox message={error} />}
+      {publishMut.error && (
+        <ExternalWriteError
+          message={publishMut.error}
+          ambiguous={publishMut.ambiguous}
+          onVerify={verifyTarget}
+          verifyLabel="打开 Wiki 核对"
+          compact
+        />
+      )}
     </Modal>
   );
 }
@@ -773,13 +867,15 @@ function ImportDialog({ kind, parentId, onClose, onImported }: { kind: "jira" | 
   return (
     <Modal
       title={kind === "jira" ? "从 Jira 问题沉淀" : "剪藏 Wiki 页面"}
+      dirty={Boolean(issue || page)}
+      busy={busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={busy || !ready || (kind === "jira" ? !issue : !page)} onClick={run}>
+          <button type="button" className="btn primary" disabled={busy || !ready || (kind === "jira" ? !issue : !page)} onClick={() => void run()}>
             {busy ? "处理中…" : kind === "jira" ? "沉淀为页面" : "剪藏"}
           </button>
         </>

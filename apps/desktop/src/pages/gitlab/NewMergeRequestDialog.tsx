@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { GitPullRequestCreate } from "lucide-react";
 import { api, errorMessage, type Branch, type Comparison, type MergeRequest, type Project } from "../../api";
-import { ErrorBox, Modal } from "../../components/common";
+import { ErrorBox, ExternalWriteError, Modal } from "../../components/common";
+import { toast } from "../../components/Toast";
 import { issueKeysIn } from "../../lib/gitlabMarkdown";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useSettings } from "../../state/settings";
 
 /**
@@ -56,8 +58,7 @@ export function NewMergeRequestDialog({ project, branches, initialSource, onClos
   const [compare, setCompare] = useState<Comparison | null>(null);
   const [existing, setExisting] = useState<MergeRequest | null>(null);
   const [pattern, setPattern] = useState<{ prefix: string; suffix: string } | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
   // 自己最近在这个项目里的合并请求：学习标题格式，目标分支默认用最常合并到的分支
   useEffect(() => {
@@ -131,13 +132,25 @@ export function NewMergeRequestDialog({ project, branches, initialSource, onClos
   }, [compare, pattern]);
 
   const submit = async () => {
-    setSubmitting(true);
-    setError(null);
+    const created = await mutation.run(() =>
+      api.glMrCreate(project.id, { sourceBranch: source, targetBranch: target, title: title.trim(), description, removeSourceBranch: removeSource, squash }),
+    );
+    if (created) onCreated(created);
+  };
+
+  const verifyCreated = async () => {
+    if (!source) return;
     try {
-      onCreated(await api.glMrCreate(project.id, { sourceBranch: source, targetBranch: target, title: title.trim(), description, removeSourceBranch: removeSource, squash }));
+      const list = await api.glProjectMergeRequests(project.id, { state: "opened", sourceBranch: source });
+      if (list[0]) {
+        toast(`已核对：合并请求 !${list[0].iid} 已存在`);
+        onCreated(list[0]);
+      } else {
+        toast("已核对：远端未找到该分支的打开合并请求，可继续创建");
+        mutation.clearError();
+      }
     } catch (e) {
-      setError(errorMessage(e));
-      setSubmitting(false);
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
 
@@ -149,15 +162,16 @@ export function NewMergeRequestDialog({ project, branches, initialSource, onClos
       title={`新建合并请求 · ${project.name}`}
       wide
       dirty={dirty}
+      busy={mutation.busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={mutation.busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={submitting || !source || source === target || !title.trim() || !!existing || noChanges} onClick={submit}>
+          <button type="button" className="btn primary" disabled={mutation.busy || !source || source === target || !title.trim() || !!existing || noChanges} onClick={() => void submit()}>
             <GitPullRequestCreate size={14} />
-            {submitting ? "创建中…" : "创建"}
+            {mutation.busy ? "创建中…" : "创建"}
           </button>
         </>
       }
@@ -235,7 +249,7 @@ export function NewMergeRequestDialog({ project, branches, initialSource, onClos
           合并时压缩为一个提交（squash）
         </label>
       )}
-      {error && <ErrorBox message={error} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyCreated()} verifyLabel="核对是否已创建" />}
     </Modal>
   );
 }

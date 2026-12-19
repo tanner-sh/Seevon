@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, ExternalLink, Paperclip, X } from "lucide-react";
 import { api, errorMessage, type AttachmentPreview, type FileAttachment } from "../../api";
 import { AttachmentPreviewView } from "../../components/AttachmentViewer";
-import { ErrorBox, Modal, Spinner } from "../../components/common";
+import { ErrorBox, FilenameText, Modal, Spinner } from "../../components/common";
 import { guarded, toast } from "../../components/Toast";
 import { wsAssetUrl } from "../../lib/asset";
 import { formatSize } from "../../lib/format";
@@ -66,6 +66,7 @@ export function WorkspaceAttachments({
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [previewing, setPreviewing] = useState<FileAttachment | null>(null);
 
   const handleFiles = async (files: File[]) => {
@@ -85,13 +86,20 @@ export function WorkspaceAttachments({
 
   return (
     <div
-      className="form-field"
+      className={`form-field ws-attachments-drop${dragging ? " dragging" : ""}`}
       onDragOver={(e) => {
         if (e.dataTransfer?.types.includes("Files")) {
           e.preventDefault();
+          if (!dragging) setDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragging(false);
         }
       }}
       onDrop={(e) => {
+        setDragging(false);
         const files = Array.from(e.dataTransfer?.files ?? []);
         if (files.length > 0) {
           e.preventDefault();
@@ -99,7 +107,7 @@ export function WorkspaceAttachments({
         }
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+      <div className="form-field-head">
         <span>
           附件 {attachments.length > 0 && <span className="muted small">{attachments.length}</span>}
         </span>
@@ -121,42 +129,44 @@ export function WorkspaceAttachments({
       {attachments.length > 0 && (
         <ul className="links">
           {attachments.map((att) => (
-            <li key={att.id}>
+            <li key={att.id} className="ws-attachment-row">
               <Paperclip size={13} className="muted" />
               <button
                 type="button"
-                className="link-plain ellipsis grow"
-                title="点击预览附件"
+                className="link-plain ws-attachment-name"
+                title={`点击预览：${att.name}`}
                 onClick={() => setPreviewing(att)}
               >
-                {att.name}
+                <FilenameText name={att.name} />
               </button>
               <span className="muted small nowrap">{formatSize(att.size)}</span>
-              <button
-                type="button"
-                className="btn subtle small-btn"
-                title="用系统应用打开"
-                onClick={guarded(() => openWorkspaceAsset(att))}
-              >
-                <ExternalLink size={12} /> 打开
-              </button>
-              <button
-                type="button"
-                className="btn subtle small-btn"
-                title="下载到“下载”文件夹"
-                onClick={guarded(() => downloadWorkspaceAsset(att))}
-              >
-                <Download size={12} /> 下载
-              </button>
-              <button
-                type="button"
-                className="btn subtle icon"
-                title="移除附件"
-                aria-label={`移除附件 ${att.name}`}
-                onClick={() => onRemove(att.id)}
-              >
-                <X size={13} />
-              </button>
+              <span className="ws-attachment-actions">
+                <button
+                  type="button"
+                  className="btn subtle small-btn"
+                  title="用系统应用打开"
+                  onClick={guarded(() => openWorkspaceAsset(att))}
+                >
+                  <ExternalLink size={12} /> 打开
+                </button>
+                <button
+                  type="button"
+                  className="btn subtle small-btn"
+                  title="下载到“下载”文件夹"
+                  onClick={guarded(() => downloadWorkspaceAsset(att))}
+                >
+                  <Download size={12} /> 下载
+                </button>
+                <button
+                  type="button"
+                  className="btn subtle icon"
+                  title="移除附件"
+                  aria-label={`移除附件 ${att.name}`}
+                  onClick={() => onRemove(att.id)}
+                >
+                  <X size={13} />
+                </button>
+              </span>
             </li>
           ))}
         </ul>
@@ -176,6 +186,8 @@ function WorkspaceAssetPreviewModal({ attachment, onClose }: { attachment: FileA
 
   const [preview, setPreview] = useState<AttachmentPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const reloadPreview = useCallback(() => setRetryCount((n) => n + 1), []);
 
   useEffect(() => {
     if (directPreview) return;
@@ -193,7 +205,7 @@ function WorkspaceAssetPreviewModal({ attachment, onClose }: { attachment: FileA
     return () => {
       active = false;
     };
-  }, [attachment.id, attachment.name, directPreview]);
+  }, [attachment.id, attachment.name, directPreview, retryCount]);
 
   return (
     <Modal
@@ -215,25 +227,25 @@ function WorkspaceAssetPreviewModal({ attachment, onClose }: { attachment: FileA
         </>
       }
     >
-      <div style={{ minHeight: 240, maxHeight: "68vh", overflow: "auto" }}>
+      <div className="ws-preview-body">
         {isImage ? (
-          <div style={{ display: "grid", placeItems: "center", padding: 8 }}>
-            <img src={src} alt={attachment.name} style={{ maxWidth: "100%", maxHeight: "64vh", objectFit: "contain", borderRadius: 6 }} />
+          <div className="ws-preview-center">
+            <img src={src} alt={attachment.name} className="ws-preview-img" />
           </div>
         ) : isPdf ? (
-          <embed src={src} type="application/pdf" title={attachment.name} style={{ width: "100%", height: "64vh", border: "none" }} />
+          <embed src={src} type="application/pdf" title={attachment.name} className="ws-preview-pdf" />
         ) : isMedia ? (
-          <div style={{ display: "grid", placeItems: "center", padding: 16 }}>
+          <div className="ws-preview-media">
             {attachment.mime.startsWith("audio/") ? (
               <audio src={src} controls />
             ) : (
-              <video src={src} controls style={{ maxWidth: "100%", maxHeight: "62vh" }} />
+              <video src={src} controls className="ws-preview-video" />
             )}
           </div>
         ) : error ? (
-          <ErrorBox message={error} />
+          <ErrorBox message={error} onRetry={reloadPreview} />
         ) : !preview ? (
-          <div style={{ padding: 32, display: "grid", placeItems: "center" }}>
+          <div className="ws-preview-loading">
             <Spinner label="正在加载预览…" />
           </div>
         ) : (

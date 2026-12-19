@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from "react";
 import type { OutlineItem } from "../../api";
 
 export interface EditorItem extends OutlineItem {
@@ -12,12 +12,19 @@ export const withoutIds = (items: EditorItem[]): OutlineItem[] =>
 
 const MAX_LEVEL = 4;
 
+function autoSize(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = "0px";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
 /**
- * 大纲式列表编辑器：回车新增一项，Tab / Shift+Tab 调整层级，空项上退格删除，
- * 粘贴多行文本时按行拆分（行首空格或 “-” 表示层级）。
+ * 大纲式列表编辑器：回车新增一项，Tab / Shift+Tab 调整层级，Esc 退出编辑聚焦容器，
+ * 空项上退格删除，粘贴多行文本时按行拆分（行首空格或 “-” 表示层级），长文本自动换行。
  */
-export function OutlineEditor({ items, onChange, placeholder }: { items: EditorItem[]; onChange: (items: EditorItem[]) => void; placeholder: string }) {
-  const refs = useRef(new Map<number, HTMLInputElement>());
+export function OutlineEditor({ items, onChange, placeholder, label = "大纲列表" }: { items: EditorItem[]; onChange: (items: EditorItem[]) => void; placeholder: string; label?: string }) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const refs = useRef(new Map<number, HTMLTextAreaElement>());
   const [focus, setFocus] = useState<{ id: number; caret?: number } | null>(null);
 
   useEffect(() => {
@@ -33,6 +40,21 @@ export function OutlineEditor({ items, onChange, placeholder }: { items: EditorI
 
   const list = items.length > 0 ? items : [];
 
+  useLayoutEffect(() => {
+    for (const el of refs.current.values()) autoSize(el);
+  }, [list]);
+
+  useEffect(() => {
+    const container = listRef.current;
+    if (!container) return;
+    const resize = () => {
+      for (const el of refs.current.values()) autoSize(el);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [list.length]);
+
   const update = (index: number, patch: Partial<EditorItem>) => onChange(list.map((it, i) => (i === index ? { ...it, ...patch } : it)));
 
   const insertAfter = (index: number, level: number, text = "") => {
@@ -41,11 +63,17 @@ export function OutlineEditor({ items, onChange, placeholder }: { items: EditorI
     setFocus({ id: item.id, caret: 0 });
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>, index: number) => {
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>, index: number) => {
     const item = list[index];
     const input = event.currentTarget;
     if (event.nativeEvent.isComposing) return;
     switch (event.key) {
+      case "Escape": {
+        // 解除 Tab 缩进捕获，聚焦至列表容器后可按 Tab 顺序移出大纲
+        event.preventDefault();
+        listRef.current?.focus();
+        break;
+      }
       case "Enter": {
         event.preventDefault();
         // 在光标处拆分当前项
@@ -99,7 +127,7 @@ export function OutlineEditor({ items, onChange, placeholder }: { items: EditorI
     }
   };
 
-  const onPaste = (event: ClipboardEvent<HTMLInputElement>, index: number) => {
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>, index: number) => {
     const text = event.clipboardData.getData("text/plain");
     if (!text.includes("\n")) return;
     event.preventDefault();
@@ -117,25 +145,38 @@ export function OutlineEditor({ items, onChange, placeholder }: { items: EditorI
 
   if (list.length === 0) {
     return (
-      <button className="outline-empty" onClick={() => insertAfter(-1, 0)}>
+      <button type="button" className="outline-empty" onClick={() => insertAfter(-1, 0)}>
         {placeholder}
       </button>
     );
   }
 
   return (
-    <ul className="outline">
+    <ul ref={listRef} className="outline" tabIndex={-1} aria-label={label}>
       {list.map((item, index) => (
-        <li key={item.id} style={{ paddingLeft: item.level * 22 }} className={`outline-item level-${Math.min(item.level, 2)}`}>
+        <li
+          key={item.id}
+          style={{ "--level": item.level } as CSSProperties}
+          className={`outline-item level-${Math.min(item.level, 2)}`}
+        >
           <span className="bullet" aria-hidden />
-          <input
+          <textarea
             ref={(el) => {
-              if (el) refs.current.set(item.id, el);
-              else refs.current.delete(item.id);
+              if (el) {
+                refs.current.set(item.id, el);
+                autoSize(el);
+              } else {
+                refs.current.delete(item.id);
+              }
             }}
+            rows={1}
             value={item.text}
+            aria-label={`${label}第 ${index + 1} 条，第 ${item.level + 1} 级`}
             placeholder={index === 0 ? placeholder : ""}
-            onChange={(e) => update(index, { text: e.target.value })}
+            onChange={(e) => {
+              update(index, { text: e.target.value.replace(/\r?\n/g, " ") });
+              autoSize(e.currentTarget);
+            }}
             onKeyDown={(e) => onKeyDown(e, index)}
             onPaste={(e) => onPaste(e, index)}
           />

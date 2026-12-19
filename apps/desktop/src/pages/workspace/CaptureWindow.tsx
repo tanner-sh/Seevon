@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckSquare, ClipboardPaste, NotepadText } from "lucide-react";
 import { api, ATTENTION_EVENT, CAPTURE_OPEN_EVENT, errorMessage, WORKSPACE_SYNCED_EVENT } from "../../api";
+import { ErrorBox } from "../../components/common";
 import { addDays, today, workspaceChanged } from "../../lib/workspace";
 
 type Mode = "todo" | "note";
@@ -93,18 +94,11 @@ export function CaptureWindow() {
     }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const onContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.nativeEvent.isComposing) return;
     if (e.key === "Escape") {
       e.preventDefault();
       void api.captureHide();
-    } else if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void save();
-    } else if (e.key === "Tab") {
-      e.preventDefault();
-      const index = MODES.findIndex((m) => m.id === mode);
-      switchMode(MODES[(index + (e.shiftKey ? MODES.length - 1 : 1)) % MODES.length].id);
     } else if ((e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key)) {
       const idx = Number(e.key) - 1;
       if (idx < MODES.length) {
@@ -114,45 +108,94 @@ export function CaptureWindow() {
     }
   };
 
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void save();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const index = MODES.findIndex((m) => m.id === mode);
+      switchMode(MODES[(index + (e.shiftKey ? MODES.length - 1 : 1)) % MODES.length].id);
+    }
+  };
+
   const current = MODES.find((m) => m.id === mode)!;
 
   return (
-    <div className="capture">
+    <div className="capture" onKeyDown={onContainerKeyDown}>
       <div className="capture-head" data-tauri-drag-region>
-        <div className="segmented small-seg">
+        <div className="segmented small-seg" role="tablist" aria-label="记录类型">
           {MODES.map((m) => (
-            <button key={m.id} className={mode === m.id ? "active" : ""} onClick={() => switchMode(m.id)}>
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.id}
+              className={mode === m.id ? "active" : ""}
+              onClick={() => switchMode(m.id)}
+            >
               <m.icon size={13} />
               {m.label}
             </button>
           ))}
         </div>
-        <span className="muted small" data-tauri-drag-region>
+        <span className="muted small capture-hint" data-tauri-drag-region>
           Tab 切换 · ↵ 保存 · ⇧↵ 换行 · Esc 收起
         </span>
       </div>
-      <textarea ref={input} className="capture-input" value={text} rows={3} placeholder={current.placeholder} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} />
+      <textarea
+        ref={input}
+        className="capture-input"
+        value={text}
+        rows={3}
+        aria-label={current.label}
+        placeholder={current.placeholder}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      {error && <ErrorBox message={error} compact />}
       <div className="capture-foot">
         {mode === "todo" && (
-          <div className="segmented small-seg">
+          <div className="segmented small-seg" role="group" aria-label="截止日期">
             {DUE_OPTIONS.map((o, i) => (
-              <button key={o.label} className={dueIndex === i ? "active" : ""} onClick={() => setDueIndex(i)}>
+              <button
+                key={o.label}
+                type="button"
+                aria-pressed={dueIndex === i}
+                className={dueIndex === i ? "active" : ""}
+                onClick={() => {
+                  setDueIndex(i);
+                  input.current?.focus();
+                }}
+              >
                 {o.label}
               </button>
             ))}
           </div>
         )}
         {clipboard && !text && (
-          <button className="btn small-btn capture-clip" title={clipboard} onClick={() => (setText(clipboard), input.current?.focus())}>
+          <button
+            type="button"
+            className="btn small-btn capture-clip"
+            title={clipboard}
+            onClick={() => {
+              setText(clipboard);
+              input.current?.focus();
+            }}
+          >
             <ClipboardPaste size={13} />
             <span className="ellipsis">使用剪贴板：{clipboard.replace(/\s+/g, " ").slice(0, 40)}</span>
           </button>
         )}
         <span className="spacer" />
-        {error && <span className="capture-error small">{error}</span>}
-        {saved && <span className="capture-saved small">{saved}</span>}
-        <button className="btn primary small-btn" disabled={!text.trim() || busy} onClick={() => void save()}>
-          保存
+        {saved && (
+          <span className="capture-saved small" role="status">
+            {saved}
+          </span>
+        )}
+        <button type="button" className="btn primary small-btn" disabled={!text.trim() || busy} onClick={() => void save()}>
+          {busy ? "保存中…" : "保存"}
         </button>
       </div>
     </div>

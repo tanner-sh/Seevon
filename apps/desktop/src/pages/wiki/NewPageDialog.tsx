@@ -55,17 +55,20 @@ export function NewPageDialog({ space, parent, onClose, onStart }: { space: stri
   };
 
   const value = source.kind === "blank" ? "blank" : `${source.kind}:${source.id}`;
+  const dirty = Boolean(title.trim()) || source.kind !== "blank";
   return (
     <Modal
       title="新建 Wiki 页面"
+      dirty={dirty}
+      busy={busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={busy || !title.trim()} onClick={start}>
-            开始编写
+          <button type="button" className="btn primary" disabled={busy || !title.trim()} onClick={() => void start()}>
+            {busy ? "准备中…" : "开始编写"}
           </button>
         </>
       }

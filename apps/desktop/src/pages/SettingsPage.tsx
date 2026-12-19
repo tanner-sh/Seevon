@@ -1,5 +1,6 @@
 import { PageHeader } from "../components/PageHeader";
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { BookOpen, CircleDot, FolderGit2, Globe, NotebookPen, Palette, type LucideProps } from "lucide-react";
 import { useDensity } from "../lib/density";
 import { api, errorMessage, type ConnectionInfo, type Service, type Settings, type WebAccess } from "../api";
@@ -9,7 +10,7 @@ import { JiraToolsSettingsCard } from "./jira/JiraToolsSettingsCard";
 import { WikiToolsSettingsCard } from "./wiki/WikiToolsSettingsCard";
 import { CliMcpSettingsCard } from "./settings/CliMcpSettingsCard";
 import { WebhooksSettingsCard } from "./settings/WebhooksSettingsCard";
-import { ErrorBox } from "../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader } from "../components/common";
 
 const LazyIntelligenceSettingsCard = __SEEVON_INTELLIGENCE__
   ? lazy(() =>
@@ -84,6 +85,7 @@ export function SettingsPage() {
   const [tests, setTests] = useState<Partial<Record<Service, TestState>>>({});
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loggingOut, setLoggingOut] = useState<Service | null>(null);
 
   const fill = (next: Settings) => {
     setBaseline(next);
@@ -130,12 +132,31 @@ export function SettingsPage() {
     }
   };
 
-  const clearToken = async (service: Service) => {
+  const clearToken = async (service: Service, label: string) => {
+    const confirmed = await confirmDialog(
+      `确定删除「${label}」已保存的访问令牌吗？删除后会立即清除本机钥匙串凭据并断开该服务连接，后续可重新填写令牌恢复。`,
+      { title: "删除访问令牌", kind: "warning", okLabel: "删除令牌", cancelLabel: "取消" },
+    );
+    if (!confirmed) return;
     try {
       apply(await api.clearToken(service));
       setTests((t) => ({ ...t, [service]: { status: "idle" } }));
+      setNotice({ kind: "ok", text: `已删除 ${label} 的访问令牌` });
     } catch (e) {
       setNotice({ kind: "error", text: errorMessage(e) });
+    }
+  };
+
+  const logoutWeb = async (service: Service) => {
+    setLoggingOut(service);
+    setNotice(null);
+    try {
+      await api.webLogout(service);
+      await refreshSessions();
+    } catch (e) {
+      setNotice({ kind: "error", text: errorMessage(e) });
+    } finally {
+      setLoggingOut(null);
     }
   };
 
@@ -167,7 +188,7 @@ export function SettingsPage() {
   const sections = [
     { id: "settings-appearance", group: "常规", label: "外观" },
     { id: "settings-workspace", group: "常规", label: "工作空间" },
-    ...(__SEEVON_INTELLIGENCE__ ? [{ id: "settings-intelligence", group: "常规", label: "守护进程与沙箱" }] : []),
+    ...(__SEEVON_INTELLIGENCE__ ? [{ id: "settings-intelligence", group: "常规", label: "自主执行与守护进程" }] : []),
     { id: "settings-cli-mcp", group: "常规", label: "命令行与 MCP" },
     { id: "settings-webhooks", group: "常规", label: "Webhook 与自动化" },
     ...(jiraConnected ? [{ id: "settings-jira-tools", group: "常规", label: "Jira 本机问题库" }] : []),
@@ -180,21 +201,43 @@ export function SettingsPage() {
   const [activeSection, setActiveSection] = useScrollSpy(layoutRef, sectionKey, clickedRef, settings !== null);
 
   if (!settings) {
-    return <section className="page">{notice ? <ErrorBox message={notice.text} /> : <p className="muted">加载中…</p>}</section>;
+    return (
+      <section className="page">
+        <PageHeader title="设置" description="管理工作空间和企业系统连接。凭据仅保存在本机钥匙串。" />
+        {notice ? (
+          <ErrorBox message={notice.text} />
+        ) : (
+          <div className="card">
+            <SettingsCardSkeleton rows={4} />
+          </div>
+        )}
+      </section>
+    );
   }
 
   return (
     <section className="page">
       <PageHeader title="设置" description="管理工作空间和企业系统连接。凭据仅保存在本机钥匙串。" />
 
-      {notice && <p className={`notice ${notice.kind}`}>{notice.text}</p>}
+      {notice &&
+        (notice.kind === "error" ? (
+          <ErrorBox message={notice.text} />
+        ) : (
+          <div className="notice ok" role="status">
+            <span className="grow">{notice.text}</span>
+            <button type="button" className="btn subtle small-btn" onClick={() => setNotice(null)}>
+              关闭
+            </button>
+          </div>
+        ))}
 
       <div className="settings-layout" ref={layoutRef}>
-        <nav className="settings-nav" aria-label="设置分区">
+        <nav className="settings-nav settings-nav-responsive" aria-label="设置分区">
           {sections.map((sec, i) => (
             <div key={sec.id}>
               {(i === 0 || sec.group !== sections[i - 1].group) && <div className="settings-nav-group">{sec.group}</div>}
               <button
+                type="button"
                 className={`settings-nav-item${activeSection === sec.id ? " active" : ""}`}
                 aria-current={activeSection === sec.id ? "true" : undefined}
                 onClick={() => {
@@ -220,7 +263,7 @@ export function SettingsPage() {
           </div>
           {__SEEVON_INTELLIGENCE__ && LazyIntelligenceSettingsCard && (
             <div id="settings-intelligence">
-              <Suspense fallback={null}>
+              <Suspense fallback={<div className="card"><SettingsCardSkeleton rows={4} /></div>}>
                 <LazyIntelligenceSettingsCard />
               </Suspense>
             </div>
@@ -246,12 +289,7 @@ export function SettingsPage() {
             连接<span className="muted small">修改后需要保存</span>
           </h2>
           <div className="card" id="settings-network">
-            <div className="service-head">
-              <span className="service-icon">
-                <Globe size={16} />
-              </span>
-              <h2>网络</h2>
-            </div>
+            <SettingsSectionHeader icon={<Globe size={16} />} title="网络" />
             <label className="field">
               <span>代理</span>
               <input value={proxy} placeholder="留空则使用系统代理，例如 http://127.0.0.1:7890" onChange={(e) => setProxy(e.target.value)} />
@@ -266,18 +304,12 @@ export function SettingsPage() {
             const access = webAccess(s.service);
             return (
               <div className="card" key={s.service} id={`settings-${s.service}`}>
-                <div className="card-title">
-                  <div className="service-head">
-                    <span className="service-icon">
-                      <Icon size={16} />
-                    </span>
-                    <div>
-                      <h2>{s.label}</h2>
-                      <p className="muted small">{meta.kind}</p>
-                    </div>
-                  </div>
-                  <TestResult state={state} />
-                </div>
+                <SettingsSectionHeader
+                  icon={<Icon size={16} />}
+                  title={s.label}
+                  description={meta.kind}
+                  actions={<TestResult state={state} />}
+                />
                 <label className="field">
                   <span>地址</span>
                   <input value={baseUrls[s.service] ?? ""} placeholder={meta.placeholder} onChange={(e) => setBaseUrl(s.service, e.target.value)} />
@@ -292,11 +324,11 @@ export function SettingsPage() {
                   />
                 </label>
                 <div className="card-actions">
-                  <button className="btn" disabled={dirty || !s.baseUrl || !s.hasToken || state.status === "testing"} onClick={() => test(s.service)}>
+                  <button type="button" className="btn" disabled={dirty || !s.baseUrl || !s.hasToken || state.status === "testing"} onClick={() => void test(s.service)}>
                     测试连接
                   </button>
                   {s.hasToken && (
-                    <button className="btn subtle" onClick={() => clearToken(s.service)}>
+                    <button type="button" className="btn subtle" onClick={() => void clearToken(s.service, s.label)}>
                       删除令牌
                     </button>
                   )}
@@ -328,11 +360,11 @@ export function SettingsPage() {
                     </label>
                     <div className="card-actions">
                       {access === "session" ? (
-                        <button className="btn" onClick={() => api.webLogout(s.service).then(refreshSessions)}>
-                          退出网页登录
+                        <button type="button" className="btn" disabled={loggingOut === s.service} onClick={() => void logoutWeb(s.service)}>
+                          {loggingOut === s.service ? "退出中…" : "退出网页登录"}
                         </button>
                       ) : (
-                        <button className="btn" disabled={!s.baseUrl || access === "token"} onClick={() => api.webLogin(s.service).catch((e) => setNotice({ kind: "error", text: errorMessage(e) }))}>
+                        <button type="button" className="btn" disabled={!s.baseUrl || access === "token"} onClick={() => api.webLogin(s.service).catch((e) => setNotice({ kind: "error", text: errorMessage(e) }))}>
                           网页登录
                         </button>
                       )}
@@ -345,15 +377,11 @@ export function SettingsPage() {
           })}
 
           <div className="card" id="settings-weekly">
-            <div className="service-head">
-              <span className="service-icon">
-                <NotebookPen size={16} />
-              </span>
-              <div>
-                <h2>周报</h2>
-                <p className="muted small">每周一个以日期范围开头的一级标题，表格中第一列是人名的那一行即为你的周报。</p>
-              </div>
-            </div>
+            <SettingsSectionHeader
+              icon={<NotebookPen size={16} />}
+              title="周报"
+              description="每周一个以日期范围开头的一级标题，表格中第一列是人名的那一行即为你的周报。"
+            />
             <label className="field">
               <span>周报页面</span>
               <input value={weeklyPage} placeholder="Wiki 页面地址或页面 ID" onChange={(e) => setWeeklyPage(e.target.value)} />
@@ -368,10 +396,10 @@ export function SettingsPage() {
           {dirty && (
             <div className="save-bar">
               <span className="grow">连接设置有未保存的修改</span>
-              <button className="btn subtle" disabled={saving} onClick={() => fill(settings)}>
+              <button type="button" className="btn subtle" disabled={saving} onClick={() => fill(settings)}>
                 放弃修改
               </button>
-              <button className="btn primary" disabled={saving} onClick={save}>
+              <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
                 {saving ? "保存中…" : "保存"}
               </button>
             </div>
@@ -475,22 +503,28 @@ function AppearanceCard() {
   const [density, setDensity] = useDensity();
   return (
     <div className="card">
-      <div className="service-head">
-        <span className="service-icon">
-          <Palette size={16} />
-        </span>
-        <div>
-          <h2>外观</h2>
-          <p className="muted small">紧凑模式减少留白和行高，同一屏显示更多内容；标准模式更宽松。</p>
-        </div>
-      </div>
+      <SettingsSectionHeader
+        icon={<Palette size={16} />}
+        title="外观"
+        description="紧凑模式减少留白和行高，同一屏显示更多内容；标准模式更宽松。"
+      />
       <div className="field">
         <span>显示密度</span>
-        <div className="segmented">
-          <button className={density === "compact" ? "active" : ""} onClick={() => setDensity("compact")}>
+        <div className="segmented" role="group" aria-label="显示密度">
+          <button
+            type="button"
+            aria-pressed={density === "compact"}
+            className={density === "compact" ? "active" : ""}
+            onClick={() => setDensity("compact")}
+          >
             紧凑
           </button>
-          <button className={density === "comfortable" ? "active" : ""} onClick={() => setDensity("comfortable")}>
+          <button
+            type="button"
+            aria-pressed={density === "comfortable"}
+            className={density === "comfortable" ? "active" : ""}
+            onClick={() => setDensity("comfortable")}
+          >
             标准
           </button>
         </div>

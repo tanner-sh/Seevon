@@ -19,9 +19,11 @@ import {
   type LucideProps,
 } from "lucide-react";
 import { CommandPalette } from "./components/CommandPalette";
+import { Spinner } from "./components/common";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MenuHost } from "./components/MenuHost";
 import { api, NAVIGATE_MAIN_EVENT, TASKS_EVENT, TRAY_EVENT } from "./api";
+import { hasActiveModal } from "./lib/useOverlayFocus";
 import { countMyIssues } from "./lib/notify";
 import { ACTIVITY_INTERVAL_MS, pollActivity } from "./lib/activity";
 import { checkReminders, useReminderIssueChanges, useReminders } from "./lib/reminders";
@@ -164,12 +166,14 @@ function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.isComposing || !(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === "k") {
+        if (!paletteOpen && hasActiveModal()) return;
         e.preventDefault();
         setPaletteOpen((open) => !open);
         return;
       }
+      if (hasActiveModal()) return;
       if (e.shiftKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setQuickTodo(true);
@@ -197,7 +201,7 @@ function Shell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigate, jiraReady, wikiReady, gitlabReady]);
+  }, [navigate, jiraReady, wikiReady, gitlabReady, paletteOpen]);
 
   useEffect(() => {
     void refreshAttention().catch(() => {});
@@ -301,6 +305,7 @@ function Shell() {
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>
         <button
+          type="button"
           className="search-trigger"
           onClick={() => setPaletteOpen(true)}
           title={__SEEVON_INTELLIGENCE__ ? "搜索工作空间、任务与企业系统（⌘K）" : "搜索工作空间与企业系统（⌘K）"}
@@ -370,7 +375,7 @@ function Shell() {
                 />
               ))
             ) : (
-              <button className="nav-item muted" onClick={() => navigate({ page: "settings" })} title="配置 Jira、Confluence 或 GitLab 连接器">
+              <button type="button" className="nav-item muted" onClick={() => navigate({ page: "settings" })} title="配置 Jira、Confluence 或 GitLab 连接器">
                 <Plug size={15} strokeWidth={2} />
                 连接企业系统…
               </button>
@@ -396,7 +401,7 @@ function Shell() {
           })}
           {!KEEP_ALIVE[current.page] && (
             <ErrorBoundary resetKey={current.page}>
-              <Suspense fallback={null}>
+              <Suspense fallback={<div className="page"><Spinner /></div>}>
                 {current.page === "home" && <HomePage />}
                 {__SEEVON_INTELLIGENCE__ && WorkflowsPage && current.page === "workflows" && <WorkflowsPage />}
                 {__SEEVON_INTELLIGENCE__ && AgentsPage && current.page === "agents" && <AgentsPage />}
@@ -458,7 +463,7 @@ function PageSlot({ active, children }: { active: boolean; children: ReactNode }
     <div ref={ref} className="page-slot" hidden={!active}>
       <PageActiveContext.Provider value={active}>
         <ErrorBoundary resetKey={String(active)}>
-          <Suspense fallback={null}>{children}</Suspense>
+          <Suspense fallback={<div className="page"><Spinner /></div>}>{children}</Suspense>
         </ErrorBoundary>
       </PageActiveContext.Provider>
     </div>
@@ -478,6 +483,7 @@ function NavButton(props: {
   const Icon = props.icon;
   return (
     <button
+      type="button"
       className={`nav-item${props.active ? " active" : ""}`}
       onClick={props.onClick}
       aria-current={props.active ? "page" : undefined}

@@ -2,7 +2,7 @@
 // 主窗口的 MenuHost 在此基础上加入问题、Wiki 页面等对象的菜单；其他窗口只用 BasicMenuHost，不加载那些代码。
 import { useEffect, useRef, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CheckSquare, ClipboardPaste, Code2, Copy, ExternalLink, Image, Link, Maximize2, Redo2, Scissors, Search, Sparkles, TextSelect, Undo2 } from "lucide-react";
+import { CheckSquare, ClipboardPaste, Code2, Copy, ExternalLink, Image, Link, Redo2, Scissors, Search, Sparkles, TextSelect, Undo2 } from "lucide-react";
 import { api } from "../api";
 import { ATTACHMENT_PATH } from "../lib/asset";
 import { copyText } from "../lib/clipboard";
@@ -164,12 +164,6 @@ function linkItems(anchor: HTMLAnchorElement, services: TargetServices): MenuInp
 
 function imageItems(img: HTMLImageElement): MenuInput[] {
   return [
-    img.closest(".rich") && {
-      label: "查看大图",
-      icon: <Maximize2 size={14} />,
-      // 富文本双击图片时放大
-      onSelect: () => img.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
-    },
     {
       label: "复制图片",
       icon: <Image size={14} />,

@@ -1,3 +1,4 @@
+import "./intelligence.css";
 import { PageHeader } from "../../components/PageHeader";
 import { useEffect, useState } from "react";
 import { GitBranch, Play, ShieldCheck, Sliders, Sparkles } from "lucide-react";
@@ -40,7 +41,7 @@ export function WorkflowsPage() {
     <section className="page">
       <PageHeader
         title="工作流"
-        description="内置交互快轨（Fast Thread）、多角色治理 DAG、同题多方案比较与拖拽式自定义编排。并行工作流会自动分配独立 Git Worktree 并在集成后强制重跑 D-10 独立验收。"
+        description="内置交互快轨（Fast Thread）、多角色治理 DAG、同题多方案比较与拖拽式自定义编排。并行工作流会自动分配独立 Git Worktree 并在集成后强制重跑平台独立验收。"
         actions={
           <button
             type="button"
@@ -79,7 +80,12 @@ export function WorkflowsPage() {
 
       {error && <ErrorBox message={error} onRetry={() => setAttempt((n) => n + 1)} />}
       {!templates && !error && <Skeleton lines={3} />}
-      {templates?.length === 0 && <p className="empty">暂无工作流模板</p>}
+      {templates?.length === 0 && (
+        <div className="empty">
+          <GitBranch size={28} />
+          <p>暂无工作流模板</p>
+        </div>
+      )}
       {templates?.map((tpl) => {
         const track = tpl.track ?? "fast_thread";
         return (
@@ -94,7 +100,8 @@ export function WorkflowsPage() {
                 <span className="pill small">v{tpl.version}</span>
               </h2>
               <button
-                className="btn primary"
+                type="button"
+                className="btn"
                 onClick={() =>
                   setLaunchTpl({ workflowId: tpl.id, track: tpl.track ?? "fast_thread" })
                 }
@@ -104,7 +111,7 @@ export function WorkflowsPage() {
             </div>
             <p className="card-note">{tpl.description}</p>
             {tpl.defaultDeliverables.length > 0 && (
-              <div className="composer-chips" style={{ marginBottom: 8 }}>
+              <div className="composer-chips workflow-deliverables">
                 <span className="muted small">默认交付物：</span>
                 {tpl.defaultDeliverables.map((d) => (
                   <span key={d} className="pill small">{DELIVERABLE_LABELS[d] ?? d}</span>

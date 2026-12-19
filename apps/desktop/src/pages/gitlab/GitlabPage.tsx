@@ -2,10 +2,11 @@ import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorMessage, type GlProjectRef, type MrScope, type MrState, type Project } from "../../api";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Copy, ExternalLink, FolderGit2, GitBranch, RefreshCw, Search, Star, StarOff } from "lucide-react";
+import { Copy, ExternalLink, FolderGit2, GitBranch, GitPullRequest, RefreshCw, Search, Star, StarOff } from "lucide-react";
 import { ErrorBox, NotConfigured, Skeleton } from "../../components/common";
 import { useContextMenu, type MenuEntry } from "../../components/ContextMenu";
 import { ResizableSplit } from "../../components/ResizableSplit";
+import { ToolbarPortal } from "../../components/ToolbarSlot";
 import { detailWindowMenuItem, openDetailWindow } from "../../components/DetailWindowActions";
 import { toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
@@ -212,25 +213,28 @@ export function GitlabPage() {
     );
   }
 
-  const modeSwitch = (
-    <div className="segmented">
-      <button className={mode === "mrs" ? "active" : ""} onClick={() => setMode("mrs")}>
-        合并请求
-      </button>
-      <button className={mode === "projects" ? "active" : ""} onClick={() => setMode("projects")}>
-        项目
-      </button>
-    </div>
+  const modeToolbar = (
+    <ToolbarPortal>
+      <div className="segmented toolbar-segmented" role="tablist" aria-label="GitLab">
+        <button type="button" role="tab" aria-selected={mode === "mrs"} className={mode === "mrs" ? "active" : ""} onClick={() => setMode("mrs")}>
+          <GitPullRequest size={13} /> 合并请求
+        </button>
+        <button type="button" role="tab" aria-selected={mode === "projects"} className={mode === "projects" ? "active" : ""} onClick={() => setMode("projects")}>
+          <FolderGit2 size={13} /> 项目
+        </button>
+      </div>
+    </ToolbarPortal>
   );
 
   if (mode === "mrs") {
     return (
+      <>
+      {modeToolbar}
       <ResizableSplit paneKey="gitlab" label="合并请求列表" list={<>
           <div className="list-toolbar">
-            {modeSwitch}
-            <div className="segmented small-seg">
+            <div className="segmented small-seg" role="tablist" aria-label="合并请求范围">
               {SCOPES.map(([id, label]) => (
-                <button key={id} className={scope === id ? "active" : ""} onClick={() => setScope(id)}>
+                <button type="button" role="tab" aria-selected={scope === id} key={id} className={scope === id ? "active" : ""} onClick={() => setScope(id)}>
                   {label}
                 </button>
               ))}
@@ -244,16 +248,16 @@ export function GitlabPage() {
                 }}
               >
                 <Search size={14} />
-                <input value={mrInput} placeholder="搜索标题，回车" onChange={(e) => setMrInput(e.target.value)} />
+                <input value={mrInput} placeholder="搜索标题，回车" aria-label="搜索合并请求" onChange={(e) => setMrInput(e.target.value)} />
               </form>
-              <select className="compact-select" value={mrState} onChange={(e) => setMrState(e.target.value as MrState)} title="状态">
+              <select className="compact-select" value={mrState} onChange={(e) => setMrState(e.target.value as MrState)} title="状态" aria-label="合并请求状态">
                 {MR_STATES.map(([id, label]) => (
                   <option key={id} value={id}>
                     {label}
                   </option>
                 ))}
               </select>
-              <button className="btn subtle icon" onClick={mrList.reload} disabled={mrList.loading} title="刷新">
+              <button type="button" className="btn subtle icon" onClick={mrList.reload} disabled={mrList.loading} title="刷新" aria-label="刷新合并请求列表">
                 <RefreshCw size={15} className={mrList.loading ? "spin" : ""} />
               </button>
             </div>
@@ -271,23 +275,28 @@ export function GitlabPage() {
           {selectedMr ? (
             <MergeRequestView key={`${selectedMr.project}!${selectedMr.iid}`} mrRef={selectedMr} onChanged={mrList.replace} />
           ) : (
-            <div className="empty-center">选择左侧的合并请求</div>
+            <div className="empty-center">
+              <GitPullRequest size={28} className="muted" />
+              <div className="muted">选择左侧的合并请求</div>
+            </div>
           )}
         </section>
       </ResizableSplit>
+      </>
     );
   }
 
   return (
+    <>
+    {modeToolbar}
     <ResizableSplit paneKey="gitlab" label="GitLab 项目列表" list={<>
         <div className="list-toolbar">
-          {modeSwitch}
           <div className="list-meta">
             <div className="input-icon">
               <Search size={14} />
-              <input value={filter} placeholder="筛选项目" onChange={(e) => setFilter(e.target.value)} />
+              <input value={filter} placeholder="筛选项目" aria-label="筛选项目" onChange={(e) => setFilter(e.target.value)} />
             </div>
-            <button className="btn subtle icon" onClick={load} disabled={loading} title="刷新">
+            <button type="button" className="btn subtle icon" onClick={load} disabled={loading} title="刷新" aria-label="刷新项目列表">
               <RefreshCw size={15} className={loading ? "spin" : ""} />
             </button>
           </div>
@@ -298,41 +307,38 @@ export function GitlabPage() {
           {visible.map((p) => (
             <li key={p.id}>
               <div
-                className={`issue-item project-item${selected === p.id ? " selected" : ""}${contextMenu.target === String(p.id) ? " menu-target" : ""}`}
-                onClick={() => openProject(p.id)}
-                onDoubleClick={(e) => {
-                  if (!(e.target as Element).closest("button")) void openDetailWindow({ kind: "gitlab-project", projectId: p.id })();
-                }}
-                onKeyDown={(e) => {
-                  if (e.target === e.currentTarget && e.key === "Enter") openProject(p.id);
-                }}
+                className={`project-row${selected === p.id ? " selected" : ""}${contextMenu.target === String(p.id) ? " menu-target" : ""}`}
                 onContextMenu={(e) => contextMenu.open(e, projectMenu(p), String(p.id))}
-                role="button"
-                tabIndex={0}
               >
-                <div className="issue-item-top">
-                  <span className="issue-key ellipsis">{p.name}</span>
-                  <span className="muted small nowrap project-time"><Time value={p.lastActivityAt} /></span>
-                  <button
-                    className={`star${starred.includes(p.id) ? " on" : ""}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleStar(p.id);
-                    }}
-                    title={starred.includes(p.id) ? "取消收藏" : "收藏"}
-                  >
-                    <Star size={14} fill={starred.includes(p.id) ? "currentColor" : "none"} />
-                  </button>
-                </div>
-                <div className="muted small ellipsis" title={p.description ? `${p.pathWithNamespace}\n${p.description}` : p.pathWithNamespace}>
-                  {p.pathWithNamespace}
-                  {p.description && ` · ${p.description}`}
-                </div>
+                <button
+                  type="button"
+                  className="issue-item project-item"
+                  onClick={() => openProject(p.id)}
+                  onDoubleClick={openDetailWindow({ kind: "gitlab-project", projectId: p.id })}
+                >
+                  <div className="issue-item-top">
+                    <span className="issue-key ellipsis">{p.name}</span>
+                    <span className="muted small nowrap project-time"><Time value={p.lastActivityAt} /></span>
+                  </div>
+                  <div className="muted small ellipsis" title={p.description ? `${p.pathWithNamespace}\n${p.description}` : p.pathWithNamespace}>
+                    {p.pathWithNamespace}
+                    {p.description && ` · ${p.description}`}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className={`star${starred.includes(p.id) ? " on" : ""}`}
+                  onClick={() => toggleStar(p.id)}
+                  title={starred.includes(p.id) ? "取消收藏" : "收藏"}
+                  aria-label={starred.includes(p.id) ? `取消收藏 ${p.name}` : `收藏 ${p.name}`}
+                >
+                  <Star size={14} fill={starred.includes(p.id) ? "currentColor" : "none"} />
+                </button>
               </div>
             </li>
           ))}
           {!projects && !error && (
-            <li style={{ padding: "8px 12px" }}>
+            <li className="list-skeleton-pad">
               <Skeleton lines={8} height={16} />
             </li>
           )}
@@ -350,10 +356,14 @@ export function GitlabPage() {
             initialCommit={opening?.commitSha}
           />
         ) : (
-          <div className="empty-center">选择左侧的项目</div>
+          <div className="empty-center">
+            <FolderGit2 size={28} className="muted" />
+            <div className="muted">选择左侧的项目</div>
+          </div>
         )}
       </section>
       {contextMenu.menu}
     </ResizableSplit>
+    </>
   );
 }

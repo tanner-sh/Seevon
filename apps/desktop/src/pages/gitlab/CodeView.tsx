@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import hljs from "highlight.js/lib/common";
 import { ChevronRight, CornerLeftUp, FileCode2, Folder, Package } from "lucide-react";
 import { api, errorMessage, type FileContent, type TreeEntry } from "../../api";
-import { ErrorBox, Spinner } from "../../components/common";
+import { ErrorBox, Skeleton } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
 import { formatSize } from "../../lib/format";
 import { treeEntryMenu } from "./gitlabMenu";
@@ -68,14 +68,14 @@ export function CodeView({ code, path }: { code: string; path: string }) {
 function Breadcrumb({ path, onPath, root }: { path: string; onPath: (p: string) => void; root: string }) {
   const parts = path ? path.split("/") : [];
   return (
-    <nav className="breadcrumb">
-      <button className="link" onClick={() => onPath("")}>
+    <nav className="breadcrumb" aria-label="代码路径">
+      <button type="button" className="link" onClick={() => onPath("")}>
         {root}
       </button>
       {parts.map((part, i) => (
         <span key={i} className="breadcrumb">
           <ChevronRight size={13} className="sep" />
-          {i === parts.length - 1 ? <strong>{part}</strong> : <button className="link" onClick={() => onPath(parts.slice(0, i + 1).join("/"))}>{part}</button>}
+          {i === parts.length - 1 ? <strong>{part}</strong> : <button type="button" className="link" onClick={() => onPath(parts.slice(0, i + 1).join("/"))}>{part}</button>}
         </span>
       ))}
     </nav>
@@ -116,6 +116,7 @@ export function CodeBrowser({
   const [entries, setEntries] = useState<TreeEntry[] | null>(null);
   const [file, setFile] = useState<FileContent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
   const go = (target: string, targetIsFile: boolean) => {
     const next = { path: target, isFile: targetIsFile };
@@ -160,20 +161,20 @@ export function CodeBrowser({
     return () => {
       cancelled = true;
     };
-  }, [projectId, gitRef, path, isFile]);
+  }, [projectId, gitRef, path, isFile, reloadSeq]);
 
   const showingFile = isFile || file !== null;
 
   return (
     <section className="block">
       <Breadcrumb path={path} root={gitRef} onPath={(p) => go(p, false)} />
-      {error && <ErrorBox message={error} />}
-      {!error && !showingFile && !entries && <Spinner />}
+      {error && <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />}
+      {!error && !showingFile && !entries && <Skeleton lines={8} height={24} />}
       {entries && !file && (
         <ul className="tree">
           {path && (
             <li>
-              <button className="tree-item" onClick={() => go(path.split("/").slice(0, -1).join("/"), false)}>
+              <button type="button" className="tree-item" onClick={() => go(path.split("/").slice(0, -1).join("/"), false)}>
                 <CornerLeftUp size={15} />..
               </button>
             </li>
@@ -181,6 +182,7 @@ export function CodeBrowser({
           {entries.map((e) => (
             <li key={e.path}>
               <button
+                type="button"
                 className={`tree-item${menus.target === e.path ? " menu-target" : ""}`}
                 onClick={() => e.kind !== "commit" && go(e.path, e.kind === "blob")}
                 onContextMenu={(ev) => menus.open(ev, treeEntryMenu(e, projectUrl, gitRef, () => go(e.path, e.kind === "blob")), e.path)}
@@ -194,7 +196,7 @@ export function CodeBrowser({
           {entries.length === 0 && <li className="muted list-empty">空目录</li>}
         </ul>
       )}
-      {isFile && !file && !error && <Spinner />}
+      {isFile && !file && !error && <Skeleton lines={12} height={16} />}
       {file && <FileBody file={file} />}
     </section>
   );

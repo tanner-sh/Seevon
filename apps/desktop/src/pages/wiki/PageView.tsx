@@ -1,7 +1,7 @@
 import { enqueueUploads, useUploaded } from "../../lib/transfers";
 import { Time } from "../../components/Time";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, CircleDot, FilePlus2, FileText, History, MoreHorizontal, Paperclip, Pencil, RefreshCw, Star, Upload, WifiOff } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleDot, FilePlus2, FileText, History, ListTree, MoreHorizontal, Paperclip, Pencil, RefreshCw, Star, Upload, WifiOff } from "lucide-react";
 import { api, errorMessage, WIKI_PAGE_CHANGED_EVENT, type Attachment, type IssueSummary, type WikiNode, type WikiPageDetail } from "../../api";
 import { useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
 import { FILE_DROP_EVENT } from "../../components/FileDropLayer";
@@ -40,6 +40,7 @@ export function PageView(props: {
   useDetailWindowTitle(windowTarget, page ? `${page.title} · Wiki` : undefined);
   const [error, setError] = useState<string | null>(null);
   const [toc, setToc] = useState<TocItem[]>([]);
+  const [tocOpen, setTocOpen] = useState(false);
   const [issues, setIssues] = useState<{ keys: string[]; map: Map<string, IssueSummary> } | null>(null);
   const [history, setHistory] = useState(false);
   const menus = useMenus();
@@ -164,13 +165,14 @@ export function PageView(props: {
   }
 
   const favorite = favorites.some((f) => f.id === page.id);
+  const canCreateChild = Boolean(page.canEdit) && !page.offline;
   // 更多按钮、页面空白处右键共用
   const pageActions: MenuInput[] = [
-    page.canEdit && { label: "编辑", icon: <Pencil size={14} />, onSelect: props.onEdit },
+    page.canEdit && !page.offline && { label: "编辑", icon: <Pencil size={14} />, onSelect: props.onEdit },
     { label: "历史版本", icon: <History size={14} />, onSelect: () => setHistory(true) },
     { label: "刷新", icon: <RefreshCw size={14} />, onSelect: () => void load() },
     "separator",
-    ...menus.wikiPage({ id: page.id, title: page.title, space: page.spaceName }, { current: true, standalone, onNewChild: props.onNewChild }),
+    ...menus.wikiPage({ id: page.id, title: page.title, space: page.spaceName }, { current: true, standalone, onNewChild: canCreateChild ? props.onNewChild : undefined }),
   ];
 
   return (
@@ -188,7 +190,7 @@ export function PageView(props: {
             {page.ancestors.map((a) => (
               <span key={a.id}>
                 <ChevronRight size={12} />
-                <button className="link" onClick={() => props.onOpen(a.id)} onContextMenu={(e) => menus.open(e, menus.wikiPage({ id: a.id, title: a.title }))}>
+                <button type="button" className="link" onClick={() => props.onOpen(a.id)} onContextMenu={(e) => menus.open(e, menus.wikiPage({ id: a.id, title: a.title }))}>
                   {a.title}
                 </button>
               </span>
@@ -197,23 +199,30 @@ export function PageView(props: {
           <div className="wiki-title-row">
             <h1 className="wiki-title">
               {page.title}
-              <button className={`star${favorite ? " on" : ""}`} title={favorite ? "取消收藏" : "收藏"} onClick={() => toggleFavorite({ id: page.id, title: page.title, space: page.spaceName })}>
+              <button type="button" className={`star${favorite ? " on" : ""}`} title={favorite ? "取消收藏" : "收藏"} aria-label={favorite ? "取消收藏此页面" : "收藏此页面"} onClick={() => toggleFavorite({ id: page.id, title: page.title, space: page.spaceName })}>
                 <Star size={16} fill={favorite ? "currentColor" : "none"} />
               </button>
             </h1>
             {page.canEdit && (
-              <button className="btn" onClick={props.onEdit}>
+              <button type="button" className="btn" disabled={Boolean(page.offline)} title={page.offline ? "离线只读状态不可编辑" : "编辑页面"} onClick={props.onEdit}>
                 <Pencil size={14} />
                 编辑
               </button>
             )}
-            <button className="btn subtle icon" title="新建子页面" onClick={props.onNewChild}>
+            <button
+              type="button"
+              className="btn subtle icon"
+              disabled={!canCreateChild}
+              title={canCreateChild ? "新建子页面" : page.offline ? "离线只读状态不可新建子页面" : "当前账号无编辑权限"}
+              aria-label="新建子页面"
+              onClick={props.onNewChild}
+            >
               <FilePlus2 size={15} />
             </button>
-            <button className="btn subtle icon" title="历史版本" onClick={() => setHistory(true)}>
+            <button type="button" className="btn subtle icon" title="历史版本" aria-label="查看历史版本" onClick={() => setHistory(true)}>
               <History size={15} />
             </button>
-            <button className={`btn subtle icon${menus.target === "page-more" ? " active" : ""}`} title="更多" onClick={(e) => menus.open(e, pageActions, "page-more")}>
+            <button type="button" className={`btn subtle icon${menus.target === "page-more" ? " active" : ""}`} title="更多操作" aria-label="更多操作" onClick={(e) => menus.open(e, pageActions, "page-more")}>
               <MoreHorizontal size={15} />
             </button>
           </div>
@@ -235,6 +244,37 @@ export function PageView(props: {
         </header>
 
         <WebLoginHint service="confluence" label="Wiki" />
+
+        {toc.length >= TOC_MIN && (
+          <nav className="wiki-toc-compact" aria-label="页面目录">
+            <button type="button" className="wiki-toc-compact-trigger" aria-expanded={tocOpen} onClick={() => setTocOpen((v) => !v)}>
+              {tocOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <ListTree size={14} />
+              目录（{toc.length}）
+            </button>
+            {tocOpen && (
+              <ul>
+                {toc.map((item) => {
+                  const minLevel = Math.min(...toc.map((i) => i.level));
+                  return (
+                    <li key={item.id} style={{ paddingLeft: (item.level - minLevel) * 12 }}>
+                      <a
+                        href={`#${item.id}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          document.getElementById(item.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                        }}
+                        title={item.text}
+                      >
+                        {item.text}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </nav>
+        )}
 
         <RichHtml service="confluence" className="wiki-content" html={page.html} enhance={enhance} onClickCapture={onClickCapture} />
 
@@ -294,13 +334,22 @@ function ReferencedIssues({ keys, map, jiraReady }: { keys: string[]; map: Map<s
           return (
             <li
               key={key}
-              className={`${jiraReady ? "clickable" : ""}${menus.target === key ? " menu-target" : ""}`}
-              onClick={() => jiraReady && navigate({ page: "jira", issueKey: key })}
+              className={`${jiraReady ? "backlink-row" : ""}${menus.target === key ? " menu-target" : ""}`}
               onContextMenu={(e) => jiraReady && menus.open(e, menus.issue(issue ?? key), key)}
             >
-              <span className="issue-key">{key}</span>
-              <span className="ellipsis grow">{issue?.summary ?? (jiraReady ? "无法获取（可能没有权限）" : "")}</span>
-              {issue && <StatusPill status={issue.status} />}
+              {jiraReady ? (
+                <button type="button" className="link-plain" onClick={() => navigate({ page: "jira", issueKey: key })}>
+                  <span className="issue-key">{key}</span>
+                  <span className="ellipsis grow">{issue?.summary ?? "无法获取（可能没有权限）"}</span>
+                  {issue && <StatusPill status={issue.status} />}
+                </button>
+              ) : (
+                <>
+                  <span className="issue-key">{key}</span>
+                  <span className="ellipsis grow">{issue?.summary ?? ""}</span>
+                  {issue && <StatusPill status={issue.status} />}
+                </>
+              )}
             </li>
           );
         })}
@@ -412,12 +461,16 @@ function WikiAttachments({ pageId, canUpload }: { pageId: string; canUpload: boo
       {list?.length === 0 && <p className="muted small">暂无附件。</p>}
       <ul className="links">
         {sorted.map((a, i) => (
-          <li key={a.id} className={`clickable${menus.target === a.id ? " menu-target" : ""}`} onClick={() => openAttachmentPreview("confluence", sorted, i, pageId)} onContextMenu={(e) => menus.open(e, attachmentMenu(a, () => openAttachmentPreview("confluence", sorted, i, pageId), openExternal, { service: "confluence", source: pageId }), a.id)} title="在独立窗口预览">
-            <Paperclip size={13} className="muted" />
-            <span className="ellipsis grow">{a.filename}</span>
-            <DownloadButton file={a} service="confluence" source={pageId} />
-            <span className="muted small nowrap">
-              {formatSize(a.size)} · {a.author} · <Time value={a.created} />
+          <li key={a.id} className={`wiki-att-row${menus.target === a.id ? " menu-target" : ""}`} onContextMenu={(e) => menus.open(e, attachmentMenu(a, () => openAttachmentPreview("confluence", sorted, i, pageId), openExternal, { service: "confluence", source: pageId }), a.id)}>
+            <button type="button" className="wiki-att-main" onClick={() => openAttachmentPreview("confluence", sorted, i, pageId)} title="在独立窗口预览">
+              <Paperclip size={13} className="muted" />
+              <span className="ellipsis grow">{a.filename}</span>
+            </button>
+            <span className="wiki-att-end">
+              <DownloadButton file={a} service="confluence" source={pageId} />
+              <span className="muted small nowrap">
+                {formatSize(a.size)} · {a.author} · <Time value={a.created} />
+              </span>
             </span>
           </li>
         ))}

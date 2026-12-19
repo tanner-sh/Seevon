@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Paperclip, X } from "lucide-react";
 import { api, errorMessage, type CreateProject, type FieldMeta, type IssueRef } from "../../api";
-import { ErrorBox, Modal, Skeleton, SysImg } from "../../components/common";
+import { ErrorBox, ExternalWriteError, Modal, Skeleton, SysImg } from "../../components/common";
+import { toast } from "../../components/Toast";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { referencedImages, type PendingImage } from "./wiki/WikiEditor";
 import { explainError, FieldList, initialValues, isEmpty, missingRequired, Picker, requiredFieldsMessage, toPayload, unsupportedRequired, UnsupportedNotice, type Values } from "./fieldForm";
 
@@ -46,23 +48,20 @@ export function CreateIssueDialog(props: {
   const [values, setValues] = useState<Values>({});
   const [files, setFiles] = useState<string[]>([]);
   const [images, setImages] = useState<PendingImage[]>([]);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
   // 切换问题类型时保留已填写的内容
   const valuesRef = useRef(values);
   valuesRef.current = values;
 
-  useEffect(() => {
-    let cancelled = false;
-    api.jiraCachedCreateProjects().then((cached) => !cancelled && cached && setProjects((p) => p ?? cached), () => {});
-    api.jiraCreateProjects().then(
-      (fresh) => !cancelled && setProjects(fresh),
-      (e) => !cancelled && setProjectsError(errorMessage(e)),
-    );
-    return () => {
-      cancelled = true;
-    };
+  const loadProjects = useCallback(() => {
+    setProjectsError(null);
+    api.jiraCachedCreateProjects().then((cached) => cached && setProjects((p) => p ?? cached), () => {});
+    api.jiraCreateProjects().then(setProjects, (e) => setProjectsError(errorMessage(e)));
   }, []);
+
+  useEffect(() => {
+    loadProjects();
+  }, [loadProjects]);
 
   const project = projects?.find((p) => p.key === projectKey) ?? null;
   const issueTypes = useMemo(() => project?.issueTypes.filter((t) => t.subtask === Boolean(parent)) ?? [], [project, parent]);
@@ -77,14 +76,12 @@ export function CreateIssueDialog(props: {
     });
   }, [issueTypes]);
 
-  useEffect(() => {
+  const loadFields = useCallback(() => {
     if (!projectKey || !issueTypeId) return;
-    let cancelled = false;
     setFields(null);
     setFieldsError(null);
     api.jiraCreateFields(projectKey, issueTypeId).then(
       (meta) => {
-        if (cancelled) return;
         const previous = valuesRef.current;
         const next = initialValues(meta);
         for (const f of meta) {
@@ -98,34 +95,51 @@ export function CreateIssueDialog(props: {
         setFields(meta);
         setValues(next);
       },
-      (e) => !cancelled && setFieldsError(errorMessage(e)),
+      (e) => setFieldsError(errorMessage(e)),
     );
-    return () => {
-      cancelled = true;
-    };
     // initial 只在打开时用一次，不随之重新加载
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectKey, issueTypeId, parent]);
 
+  useEffect(() => {
+    loadFields();
+  }, [loadFields]);
+
   const missing = fields ? missingRequired(fields, values) : [];
-  const notice = error ?? requiredFieldsMessage(missing);
+  const requiredNotice = requiredFieldsMessage(missing);
   const blocked = fields ? unsupportedRequired(fields).length > 0 : false;
   const dirty = Object.entries(values).some(([key, v]) => key !== "parent" && !isEmpty(v)) || files.length > 0;
 
+  const verifyCreated = async () => {
+    if (!projectKey) return;
+    const summaryText = typeof values.summary === "string" ? values.summary.trim() : "";
+    try {
+      const res = await api.jiraSearch(`project = "${projectKey}" AND reporter = currentUser() ORDER BY created DESC`, 0, 5);
+      const matched = summaryText ? res.issues.find((i) => i.summary.trim() === summaryText) : res.issues[0];
+      if (matched) {
+        toast(`已核对：远端已存在 ${matched.key}「${matched.summary}」`);
+        props.onCreated(matched.key, null);
+      } else {
+        toast("已核对：最近创建记录中未找到同名问题，可继续提交");
+        mutation.clearError();
+      }
+    } catch (e) {
+      toast(`核对失败：${errorMessage(e)}`, true);
+    }
+  };
+
   const submit = async () => {
     if (!fields || !projectKey || !issueTypeId) return;
-    setSubmitting(true);
-    setError(null);
-    try {
+    const created = await mutation.run(async () => {
       const fieldValues = toPayload(fields, values);
       const payload = { ...fieldValues, project: { key: projectKey }, issuetype: { id: issueTypeId } };
       // 正文中粘贴的图片随附件一起在创建后上传
       const pasted = referencedImages(images, Object.values(fieldValues).filter((v): v is string => typeof v === "string")).map((img) => img.path);
-      const created = await api.jiraCreateIssue(payload, [...files, ...pasted]);
+      return api.jiraCreateIssue(payload, [...files, ...pasted]);
+    });
+    if (created) {
       saveChoice(projectKey, issueTypeId);
       props.onCreated(created.key, created.attachmentError ? `附件上传失败：${created.attachmentError}` : null);
-    } catch (e) {
-      setError(explainError(errorMessage(e), fields));
-      setSubmitting(false);
     }
   };
 
@@ -134,25 +148,34 @@ export function CreateIssueDialog(props: {
     if (selected) setFiles((old) => [...old, ...(Array.isArray(selected) ? selected : [selected]).filter((p) => !old.includes(p))]);
   };
 
+  const errorDisplay = mutation.error && fields ? explainError(mutation.error, fields) : mutation.error;
+
   return (
     <Modal
       wide
       dirty={dirty}
+      busy={mutation.busy}
       title={parent ? `为 ${parent.key} 新建子任务` : "新建问题"}
       onClose={props.onClose}
-      notice={notice && <ErrorBox message={notice} />}
+      notice={
+        errorDisplay ? (
+          <ExternalWriteError message={errorDisplay} ambiguous={mutation.ambiguous} onVerify={() => void verifyCreated()} verifyLabel="核对是否已创建" />
+        ) : requiredNotice ? (
+          <ErrorBox message={requiredNotice} />
+        ) : undefined
+      }
       footer={
         <>
-          <button className="btn" onClick={props.onClose}>
+          <button type="button" className="btn" disabled={mutation.busy} onClick={props.onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!fields || submitting || missing.length > 0 || blocked} onClick={submit}>
-            {submitting ? "创建中…" : "创建"}
+          <button type="button" className="btn primary" disabled={!fields || mutation.busy || missing.length > 0 || blocked} onClick={() => void submit()}>
+            {mutation.busy ? "创建中…" : "创建"}
           </button>
         </>
       }
     >
-      {projectsError && !projects && <ErrorBox message={projectsError} />}
+      {projectsError && !projects && <ErrorBox message={projectsError} onRetry={loadProjects} />}
       <div className="form-grid">
         <div className="form-field">
           <span>
@@ -193,7 +216,7 @@ export function CreateIssueDialog(props: {
         </div>
       </div>
 
-      {fieldsError && <ErrorBox message={fieldsError} />}
+      {fieldsError && <ErrorBox message={fieldsError} onRetry={loadFields} />}
       {projectKey && issueTypeId && !fields && !fieldsError && <Skeleton lines={8} height={28} />}
       {fields && (
         <>
@@ -202,7 +225,7 @@ export function CreateIssueDialog(props: {
             fields={fields}
             values={values}
             onChange={(key, value) => {
-              setError(null);
+              mutation.clearError();
               setValues((old) => ({ ...old, [key]: value }));
             }}
             context={{ issueKey: null, projectKey, onImage: (img) => setImages((list) => [...list, img]) }}

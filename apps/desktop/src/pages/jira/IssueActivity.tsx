@@ -9,7 +9,8 @@ import { RichHtml } from "../../components/RichHtml";
 import { guarded, toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
 import { useSettings } from "../../state/settings";
-import { Avatar, ErrorBox, Skeleton } from "../../components/common";
+import { Avatar, ErrorBox, ExternalWriteError, Skeleton } from "../../components/common";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { formatTime, localizeDuration } from "../../lib/format";
 import { toJiraDateTime } from "./fieldForm";
 import { parseTime } from "../../lib/format";
@@ -23,20 +24,20 @@ export function IssueActivity({ issue, newSince, onCommentsChanged, onTimeChange
   const [tab, setTab] = useState<Tab>("comments");
   return (
     <section className="block">
-      <div className="segmented activity-tabs">
-        <button className={tab === "comments" ? "active" : ""} onClick={() => setTab("comments")}>
+      <div className="segmented activity-tabs" role="tablist" aria-label="问题活动">
+        <button type="button" role="tab" aria-selected={tab === "comments"} className={tab === "comments" ? "active" : ""} onClick={() => setTab("comments")}>
           <MessageSquare size={14} />
           评论 {issue.comments.length > 0 && <span className="muted">{issue.comments.length}</span>}
         </button>
-        <button className={tab === "worklogs" ? "active" : ""} onClick={() => setTab("worklogs")}>
+        <button type="button" role="tab" aria-selected={tab === "worklogs"} className={tab === "worklogs" ? "active" : ""} onClick={() => setTab("worklogs")}>
           <Clock size={14} />
           工作日志 {issue.timeTracking?.timeSpent && <span className="muted">{issue.timeTracking.timeSpent}</span>}
         </button>
-        <button className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}>
+        <button type="button" role="tab" aria-selected={tab === "history"} className={tab === "history" ? "active" : ""} onClick={() => setTab("history")}>
           <History size={14} />
           历史记录
         </button>
-        <button className={tab === "flow" ? "active" : ""} onClick={() => setTab("flow")} title="每次状态流转，以及在各状态停留的时间">
+        <button type="button" role="tab" aria-selected={tab === "flow"} className={tab === "flow" ? "active" : ""} onClick={() => setTab("flow")} title="每次状态流转，以及在各状态停留的时间">
           <GitCommitHorizontal size={14} />
           流转记录
         </button>
@@ -55,8 +56,7 @@ const COMMENT_DRAFTS = new Map<string, string>();
 function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince: number | null; onChange: (comments: Comment[]) => void }) {
   const [draft, setDraftState] = useState(() => COMMENT_DRAFTS.get(issue.key) ?? "");
   const [visibility, setVisibility] = useState<CommentVisibility | null>(null);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
   const [images, setImages] = useState<PendingImage[]>([]);
   const [session, resetSession] = useState(() => crypto.randomUUID());
   const composer = useRef<HTMLDivElement>(null);
@@ -65,6 +65,8 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
     setDraftState(COMMENT_DRAFTS.get(issue.key) ?? "");
     setImages([]);
     resetSession(crypto.randomUUID());
+    mutation.reset();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [issue.key]);
 
   const setDraft = useCallback(
@@ -79,22 +81,30 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
     [issue.key],
   );
 
-  const send = async () => {
-    if (!draft.trim()) return;
-    setSending(true);
-    setError(null);
-    try {
-      const used = referencedImages(images, [draft]);
+  const send = async (overrideText?: string) => {
+    const body = (overrideText ?? draft).trim();
+    if (!body) return;
+    const added = await mutation.run(async () => {
+      const used = referencedImages(images, [body]);
       const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
-      const added = await api.jiraAddComment(issue.key, draft.trim(), visibility, editor);
+      return api.jiraAddComment(issue.key, body, visibility, editor);
+    });
+    if (added) {
       onChange([...issue.comments, added]);
       setDraft("");
       setImages([]);
       resetSession(crypto.randomUUID());
+    }
+  };
+
+  const verifyComments = async () => {
+    try {
+      const fresh = await api.jiraIssue(issue.key);
+      onChange(fresh.comments);
+      toast(`已刷新评论（共 ${fresh.comments.length} 条），请核对是否已发送`);
+      mutation.clearError();
     } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSending(false);
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
 
@@ -118,6 +128,7 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
             onQuote={() => quote(c)}
             onUpdated={(updated) => onChange(issue.comments.map((x) => (x.id === updated.id ? updated : x)))}
             onDeleted={() => onChange(issue.comments.filter((x) => x.id !== c.id))}
+            onRefreshComments={verifyComments}
           />
         ))}
       </ol>
@@ -129,61 +140,55 @@ function Comments({ issue, newSince, onChange }: { issue: IssueDetail; newSince:
           onImage={(img) => setImages((list) => [...list, img])}
           minHeight={72}
           placeholder="添加评论（⌘↵ 发送，输入 @ 提及同事）"
-          onSubmitShortcut={() => void send()}
+          ariaLabel="添加评论"
+          onSubmitShortcut={(latest) => void send(latest)}
           footer={
             <>
               <VisibilitySelect issueKey={issue.key} value={visibility} onChange={setVisibility} />
               <CommentTemplateButton issue={issue} draft={draft} onInsert={(text) => setDraft((d) => (d.trim() ? `${d.trimEnd()}\n\n${text}` : text))} />
-              <button className="btn primary" disabled={!draft.trim() || sending} onClick={send}>
-                {sending ? "发送中…" : "发送评论"}
+              <button type="button" className="btn primary" disabled={!draft.trim() || mutation.busy} onClick={() => void send()}>
+                {mutation.busy ? "发送中…" : "发送评论"}
               </button>
             </>
           }
         />
-        {error && <ErrorBox message={error} />}
+        {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyComments()} verifyLabel="刷新评论核对" />}
       </div>
     </>
   );
 }
 
-function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDeleted }: { issueKey: string; comment: Comment; isNew: boolean; onQuote: () => void; onUpdated: (c: Comment) => void; onDeleted: () => void }) {
+function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDeleted, onRefreshComments }: { issueKey: string; comment: Comment; isNew: boolean; onQuote: () => void; onUpdated: (c: Comment) => void; onDeleted: () => void; onRefreshComments: () => Promise<void> }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [images, setImages] = useState<PendingImage[]>([]);
   const [session, resetSession] = useState(() => crypto.randomUUID());
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
-  const save = async () => {
-    if (editing === null || !editing.trim()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const used = referencedImages(images, [editing]);
+  const save = async (overrideText?: string) => {
+    const raw = overrideText ?? editing;
+    if (raw === null || !raw.trim()) return;
+    const updated = await mutation.run(async () => {
+      const used = referencedImages(images, [raw]);
       const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
       // 保持原来的可见范围
-      onUpdated(await api.jiraUpdateComment(issueKey, c.id, editing.trim(), c.visibility, editor));
+      return api.jiraUpdateComment(issueKey, c.id, raw.trim(), c.visibility, editor);
+    });
+    if (updated) {
+      onUpdated(updated);
       setEditing(null);
       setImages([]);
       resetSession(crypto.randomUUID());
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
     }
   };
 
   const remove = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+    const ok = await mutation.run(async () => {
       await api.jiraDeleteComment(issueKey, c.id);
-      onDeleted();
-    } catch (e) {
-      setError(errorMessage(e));
-      setBusy(false);
-      setConfirming(false);
-    }
+      return true;
+    });
+    if (ok) onDeleted();
+    else setConfirming(false);
   };
 
   const jiraBase = useSettings().baseUrl("jira");
@@ -227,24 +232,24 @@ function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDelete
             <span className="comment-actions">
               {confirming ? (
                 <span className="inline-confirm">
-                  <button className="btn danger small-btn" disabled={busy} onClick={remove}>
-                    确认删除
+                  <button type="button" className="btn danger small-btn" disabled={mutation.busy} onClick={() => void remove()}>
+                    {mutation.busy ? "删除中…" : "确认删除"}
                   </button>
-                  <button className="btn small-btn" onClick={() => setConfirming(false)}>
+                  <button type="button" className="btn small-btn" disabled={mutation.busy} onClick={() => setConfirming(false)}>
                     取消
                   </button>
                 </span>
               ) : (
                 <>
-                  <button className="btn subtle icon" title="引用回复" onClick={onQuote}>
+                  <button type="button" className="btn subtle icon" title="引用回复" aria-label="引用回复" onClick={onQuote}>
                     <Reply size={14} />
                   </button>
                   {c.mine && (
                     <>
-                      <button className="btn subtle icon" title="编辑" onClick={() => setEditing(c.body)}>
+                      <button type="button" className="btn subtle icon" title="编辑评论" aria-label="编辑评论" onClick={() => setEditing(c.body)}>
                         <Pencil size={14} />
                       </button>
-                      <button className="btn subtle icon" title="删除" onClick={() => setConfirming(true)}>
+                      <button type="button" className="btn subtle icon" title="删除评论" aria-label="删除评论" onClick={() => setConfirming(true)}>
                         <Trash2 size={14} />
                       </button>
                     </>
@@ -263,20 +268,21 @@ function CommentItem({ issueKey, comment: c, isNew, onQuote, onUpdated, onDelete
             issueKey={issueKey}
             onImage={(img) => setImages((list) => [...list, img])}
             minHeight={72}
-            onSubmitShortcut={() => void save()}
+            ariaLabel="编辑评论"
+            onSubmitShortcut={(latest) => void save(latest)}
             footer={
               <>
-                <button className="btn" onClick={() => { setEditing(null); setImages([]); resetSession(crypto.randomUUID()); }}>
+                <button type="button" className="btn" disabled={mutation.busy} onClick={() => { setEditing(null); setImages([]); resetSession(crypto.randomUUID()); mutation.reset(); }}>
                   取消
                 </button>
-                <button className="btn primary" disabled={busy || !editing.trim()} onClick={save}>
-                  {busy ? "保存中…" : "保存"}
+                <button type="button" className="btn primary" disabled={mutation.busy || !editing.trim()} onClick={() => void save()}>
+                  {mutation.busy ? "保存中…" : "保存"}
                 </button>
               </>
             }
           />
         )}
-        {error && <ErrorBox message={error} />}
+        {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => { void onRefreshComments(); mutation.clearError(); }} verifyLabel="刷新评论核对" />}
       </div>
     </li>
   );
@@ -314,17 +320,18 @@ export function VisibilitySelect({ issueKey, value, onChange }: { issueKey: stri
 
 function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => void }) {
   const [logs, setLogs] = useState<Worklog[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const removeMutation = useExternalMutation();
   /** 正在编辑的工作日志；`"new"` 表示新增。 */
   const [editing, setEditing] = useState<Worklog | "new" | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setError(null);
+    setLoadError(null);
     try {
       setLogs(await api.jiraWorklogs(issueKey));
     } catch (e) {
-      setError(errorMessage(e));
+      setLoadError(errorMessage(e));
     }
   }, [issueKey]);
 
@@ -333,21 +340,29 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
   }, [load]);
 
   const remove = async (id: string) => {
-    setError(null);
-    try {
-      setLogs(await api.jiraDeleteWorklog(issueKey, id));
+    const next = await removeMutation.run(() => api.jiraDeleteWorklog(issueKey, id));
+    setConfirming(null);
+    if (next) {
+      setLogs(next);
       onChanged();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setConfirming(null);
     }
   };
 
   return (
     <>
-      {error && <ErrorBox message={error} onRetry={load} />}
-      {!logs && !error && <Skeleton lines={3} />}
+      {loadError && <ErrorBox message={loadError} onRetry={() => void load()} />}
+      {removeMutation.error && (
+        <ExternalWriteError
+          message={removeMutation.error}
+          ambiguous={removeMutation.ambiguous}
+          onVerify={() => {
+            void load();
+            removeMutation.clearError();
+          }}
+          verifyLabel="刷新工时核对"
+        />
+      )}
+      {!logs && !loadError && <Skeleton lines={3} />}
       {logs && logs.length === 0 && editing !== "new" && <p className="muted small">暂无工作日志</p>}
       {logs && logs.length > 0 && (
         <ol className="worklogs">
@@ -358,6 +373,7 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
                   issueKey={issueKey}
                   worklog={w}
                   onCancel={() => setEditing(null)}
+                  onVerify={() => void load()}
                   onSaved={(list) => {
                     setLogs(list);
                     setEditing(null);
@@ -366,7 +382,7 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
                 />
               </li>
             ) : (
-              <li key={w.id} className="worklog">
+              <li key={w.id} className="jira-worklog-item">
                 <Avatar name={w.author} size={24} />
                 <div className="grow">
                   <div className="comment-meta">
@@ -380,19 +396,19 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
                 {w.mine &&
                   (confirming === w.id ? (
                     <span className="inline-confirm">
-                      <button className="btn danger small-btn" onClick={() => remove(w.id)}>
-                        删除
+                      <button type="button" className="btn danger small-btn" disabled={removeMutation.busy} onClick={() => void remove(w.id)}>
+                        {removeMutation.busy ? "删除中…" : "删除"}
                       </button>
-                      <button className="btn small-btn" onClick={() => setConfirming(null)}>
+                      <button type="button" className="btn small-btn" disabled={removeMutation.busy} onClick={() => setConfirming(null)}>
                         取消
                       </button>
                     </span>
                   ) : (
                     <span className="row-actions">
-                      <button className="btn subtle icon" title="修改" onClick={() => setEditing(w)}>
+                      <button type="button" className="btn subtle icon" title="修改工时" aria-label="修改工时" disabled={removeMutation.busy} onClick={() => setEditing(w)}>
                         <Pencil size={14} />
                       </button>
-                      <button className="btn subtle icon" title="删除" onClick={() => setConfirming(w.id)}>
+                      <button type="button" className="btn subtle icon" title="删除工时" aria-label="删除工时" disabled={removeMutation.busy} onClick={() => setConfirming(w.id)}>
                         <Trash2 size={14} />
                       </button>
                     </span>
@@ -407,6 +423,7 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
           issueKey={issueKey}
           worklog={null}
           onCancel={() => setEditing(null)}
+          onVerify={() => void load()}
           onSaved={(list) => {
             setLogs(list);
             setEditing(null);
@@ -415,7 +432,7 @@ function Worklogs({ issueKey, onChanged }: { issueKey: string; onChanged: () => 
         />
       ) : (
         <div>
-          <button className="btn" onClick={() => setEditing("new")}>
+          <button type="button" className="btn" onClick={() => setEditing("new")}>
             <Plus size={14} />
             记录工作
           </button>
@@ -432,22 +449,15 @@ function nowLocal(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function WorklogForm({ issueKey, worklog, onCancel, onSaved }: { issueKey: string; worklog: Worklog | null; onCancel: () => void; onSaved: (list: Worklog[]) => void }) {
+function WorklogForm({ issueKey, worklog, onCancel, onVerify, onSaved }: { issueKey: string; worklog: Worklog | null; onCancel: () => void; onVerify: () => void; onSaved: (list: Worklog[]) => void }) {
   const [started, setStarted] = useState(worklog ? worklog.started.slice(0, 16) : nowLocal());
   const [timeSpent, setTimeSpent] = useState(worklog?.timeSpent ?? "");
   const [comment, setComment] = useState(worklog?.comment ?? "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
   const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      onSaved(await api.jiraSaveWorklog(issueKey, worklog?.id ?? null, { started: toJiraDateTime(started), timeSpent: timeSpent.trim(), comment }));
-    } catch (e) {
-      setError(errorMessage(e));
-      setSaving(false);
-    }
+    const list = await mutation.run(() => api.jiraSaveWorklog(issueKey, worklog?.id ?? null, { started: toJiraDateTime(started), timeSpent: timeSpent.trim(), comment }));
+    if (list) onSaved(list);
   };
 
   return (
@@ -471,13 +481,13 @@ function WorklogForm({ issueKey, worklog, onCancel, onSaved }: { issueKey: strin
         </label>
       </div>
       <p className="muted small">时间单位：w 周、d 天、h 小时、m 分钟。剩余估算会自动扣减。</p>
-      {error && <ErrorBox message={error} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => { onVerify(); mutation.clearError(); }} verifyLabel="刷新工时核对" />}
       <div className="composer-actions">
-        <button className="btn" onClick={onCancel}>
+        <button type="button" className="btn" disabled={mutation.busy} onClick={onCancel}>
           取消
         </button>
-        <button className="btn primary" disabled={!timeSpent.trim() || !started || saving} onClick={save}>
-          {saving ? "保存中…" : worklog ? "保存修改" : "记录"}
+        <button type="button" className="btn primary" disabled={!timeSpent.trim() || !started || mutation.busy} onClick={() => void save()}>
+          {mutation.busy ? "保存中…" : worklog ? "保存修改" : "记录"}
         </button>
       </div>
     </div>

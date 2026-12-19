@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 
 const DEFAULT_WIDTH = 360;
 const MIN_LIST_WIDTH = 260;
@@ -41,6 +41,10 @@ export function ResizableSplit({ paneKey, label, list, children, className, list
   const [available, setAvailable] = useState(DEFAULT_WIDTH + MIN_DETAIL_WIDTH + DIVIDER_WIDTH);
   const [preferred, setPreferred] = useState(() => readWidth(storageKey));
   const [dragWidth, setDragWidth] = useState<number | null>(null);
+
+  useEffect(() => {
+    setPreferred(readWidth(storageKey));
+  }, [storageKey]);
 
   useLayoutEffect(() => {
     const element = root.current;
@@ -100,7 +104,7 @@ export function ResizableSplit({ paneKey, label, list, children, className, list
       className={["split", className, detailCompact && "split-detail-compact", dragWidth !== null && "split-resizing"].filter(Boolean).join(" ")}
       style={{ "--split-list-width": `${width}px`, "--split-divider-width": `${DIVIDER_WIDTH}px` } as CSSProperties}
     >
-      <aside id={listId} className={listClassName ? `list-pane ${listClassName}` : "list-pane"}>{list}</aside>
+      <aside id={listId} aria-label={label} className={listClassName ? `list-pane ${listClassName}` : "list-pane"}>{list}</aside>
       <div
         className="split-divider"
         role="separator"

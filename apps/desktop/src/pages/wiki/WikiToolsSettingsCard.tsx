@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { Bell, CheckSquare, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, WIKI_INDEX_EVENT, type WikiIndexStatus, type WikiSpace, type WikiToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
-import { ErrorBox, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
 
 /** 本机 Wiki 库的状态，同步过程中随进度更新。 */
 function useWikiIndexStatus(): WikiIndexStatus | null {
@@ -35,35 +36,76 @@ export function WikiToolsSettingsCard() {
   const [settings, setSettings] = useState<WikiToolsSettings | null>(null);
   const [spaces, setSpaces] = useState<WikiSpace[]>([]);
   const [mutedDraft, setMutedDraft] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const status = useWikiIndexStatus();
 
-  useEffect(() => {
-    api.wikiToolsSettings().then((s) => {
-      setSettings(s);
-      setMutedDraft(s.mutedPages.join("\n"));
-    }, (e) => setError(errorMessage(e)));
-    api.wikiCachedSpaces().then((cached) => cached && setSpaces(cached), () => {});
-    api.wikiSpaces().then(setSpaces, () => {});
+  const load = useCallback(() => {
+    setLoadError(null);
+    void api.wikiToolsSettings().then(
+      (s) => {
+        setSettings(s);
+        setMutedDraft(s.mutedPages.join("\n"));
+      },
+      (e) => setLoadError(errorMessage(e)),
+    );
+    void api.wikiCachedSpaces().then((cached) => cached && setSpaces(cached), () => {});
+    void api.wikiSpaces().then(setSpaces, () => {});
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const update = async (patch: Partial<WikiToolsSettings>) => {
     if (!settings) return;
     setBusy(true);
-    setError(null);
+    setActionError(null);
     try {
       const saved = await api.wikiSaveToolsSettings({ ...settings, ...patch });
       setSettings(saved);
       setMutedDraft(saved.mutedPages.join("\n"));
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setBusy(false);
     }
   };
 
-  if (!settings) return error ? <ErrorBox message={error} /> : null;
+  const syncNow = async () => {
+    setActionError(null);
+    try {
+      await api.wikiIndexSync();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    }
+  };
+
+  const rebuild = async () => {
+    const confirmed = await confirmDialog(
+      "重建会清空本机 Wiki 缓存索引并从服务器全量重新同步（不会修改 Wiki 远端页面），确定继续吗？",
+      { title: "重建 Wiki 本机库", kind: "warning", okLabel: "确认重建", cancelLabel: "取消" },
+    );
+    if (!confirmed) return;
+    setActionError(null);
+    try {
+      await api.wikiIndexRebuild();
+    } catch (e) {
+      setActionError(errorMessage(e));
+    }
+  };
+
+  const description = "把页面的标题和正文同步到本机：搜索即时出结果、能搜到两个字的中文词；也用于在 Jira 问题中显示引用它的 Wiki 页面，以及找出分配给你的页面任务。只读取 Wiki，不做任何修改。";
+
+  if (!settings) {
+    return (
+      <div className="card">
+        <SettingsSectionHeader icon={<Database size={16} />} title="Wiki 本机库" description={description} />
+        {loadError ? <ErrorBox message={loadError} onRetry={load} /> : <SettingsCardSkeleton rows={3} />}
+      </div>
+    );
+  }
   const allSpaces = settings.indexSpaces.length === 0;
   const toggleSpace = (key: string) => {
     const list = settings.indexSpaces.includes(key) ? settings.indexSpaces.filter((k) => k !== key) : [...settings.indexSpaces, key];
@@ -76,15 +118,7 @@ export function WikiToolsSettingsCard() {
 
   return (
     <div className="card">
-      <div className="service-head">
-        <span className="service-icon">
-          <Database size={16} />
-        </span>
-        <div>
-          <h2>Wiki 本机库</h2>
-          <p className="muted small">把页面的标题和正文同步到本机：搜索即时出结果、能搜到两个字的中文词；也用于在 Jira 问题中显示引用它的 Wiki 页面，以及找出分配给你的页面任务。只读取 Wiki，不做任何修改。</p>
-        </div>
-      </div>
+      <SettingsSectionHeader icon={<Database size={16} />} title="Wiki 本机库" description={description} />
       <SwitchRow
         title="启用本机 Wiki 库"
         description="每 10 分钟同步一次有变化的页面"
@@ -96,7 +130,7 @@ export function WikiToolsSettingsCard() {
         <>
           <div className="field">
             <span>状态</span>
-            <div className="row-actions grow">
+            <div className="settings-path-row">
               <span className={`small grow ${status?.error ? "error-text" : "muted"}`}>
                 {!status
                   ? "读取中…"
@@ -108,24 +142,24 @@ export function WikiToolsSettingsCard() {
                         ? `${status.count} 个页面 · ${status.spaces.length} 个空间${status.lastSync ? ` · ${formatTime(status.lastSync)} 同步` : ""}`
                         : "尚未同步"}
               </span>
-              <button className="btn" disabled={status?.running} onClick={() => api.wikiIndexSync()}>
+              <button type="button" className="btn" disabled={status?.running} onClick={() => void syncNow()}>
                 <RefreshCw size={14} className={status?.running ? "spin" : ""} />
                 立即同步
               </button>
-              <button className="btn subtle" disabled={status?.running} onClick={() => api.wikiIndexRebuild().catch((e) => setError(errorMessage(e)))} title="清空本机数据后重新同步">
+              <button type="button" className="btn subtle" disabled={status?.running} onClick={() => void rebuild()} title="清空本机数据后重新同步">
                 重建
               </button>
             </div>
           </div>
-          <div className="field">
+          <div className="field settings-field-top">
             <span>范围</span>
             <div className="grow index-scope">
               <label className="checkbox">
-                <input type="radio" checked={allSpaces} disabled={busy} onChange={() => update({ indexSpaces: [] })} />
+                <input type="radio" name="wiki-index-scope" checked={allSpaces} disabled={busy} onChange={() => void update({ indexSpaces: [] })} />
                 全部可见的空间
               </label>
               <label className="checkbox">
-                <input type="radio" checked={!allSpaces} disabled={busy || spaces.length === 0} onChange={() => spaces[0] && update({ indexSpaces: [spaces[0].key] })} />
+                <input type="radio" name="wiki-index-scope" checked={!allSpaces} disabled={busy || spaces.length === 0} onChange={() => spaces[0] && void update({ indexSpaces: [spaces[0].key] })} />
                 只同步选中的空间
               </label>
               {!allSpaces && (
@@ -145,37 +179,43 @@ export function WikiToolsSettingsCard() {
       )}
 
       <div className="card-section">
-        <div className="service-head">
-          <span className="service-icon">
-            <CheckSquare size={16} />
-          </span>
-          <div>
-            <h3>页面任务</h3>
-            <p className="muted small">页面中 @你 的未完成任务自动加入待办；在待办中勾选完成时，同时勾选页面上的任务。需要启用本机 Wiki 库。</p>
-          </div>
+        <div className="settings-subhead">
+          <CheckSquare size={15} />
+          <h3>页面任务</h3>
         </div>
-        <SwitchRow title="把分配给我的页面任务加入待办" checked={settings.taskTodos} disabled={busy} onChange={(checked) => void update({ taskTodos: checked })} />
+        <SwitchRow
+          title="把分配给我的页面任务加入待办"
+          description={
+            settings.indexEnabled
+              ? "页面中 @你 的未完成任务自动加入待办；在待办中勾选完成时，同时勾选页面上的任务"
+              : "需要先启用上方「本机 Wiki 库」才能同步页面任务"
+          }
+          checked={settings.taskTodos}
+          disabled={busy || !settings.indexEnabled}
+          onChange={(checked) => void update({ taskTodos: checked })}
+        />
       </div>
 
       <div className="card-section">
-        <div className="service-head">
-          <span className="service-icon">
-            <Bell size={16} />
-          </span>
-          <div>
-            <h3>Wiki 动态</h3>
-            <p className="muted small">在“动态”中显示 Wiki 上的评论、提到、分享，以及你关注或创建的页面被别人修改。周报页面每天都有人改，不提示。</p>
-          </div>
+        <div className="settings-subhead">
+          <Bell size={15} />
+          <h3>Wiki 动态</h3>
         </div>
-        <SwitchRow title="在动态中显示 Wiki" checked={settings.activity} disabled={busy} onChange={(checked) => void update({ activity: checked })} />
+        <SwitchRow
+          title="在动态中显示 Wiki"
+          description="在“动态”中显示 Wiki 上的评论、提到、分享，以及你关注或创建的页面被别人修改（周报页面默认不提示）"
+          checked={settings.activity}
+          disabled={busy}
+          onChange={(checked) => void update({ activity: checked })}
+        />
         {settings.activity && (
-          <label className="field">
+          <label className="field settings-field-top">
             <span>不提示修改</span>
             <div className="grow">
               <textarea rows={2} value={mutedDraft} placeholder="页面地址或 id，每行一个" onChange={(e) => setMutedDraft(e.target.value)} />
-              <div className="row-actions">
+              <div className="settings-path-row settings-clear-check">
                 <span className="muted small grow">经常被多人修改的汇总页面可以放在这里。</span>
-                <button className="btn" disabled={busy || muted.join(",") === settings.mutedPages.join(",")} onClick={() => update({ mutedPages: muted })}>
+                <button type="button" className="btn" disabled={busy || muted.join(",") === settings.mutedPages.join(",")} onClick={() => void update({ mutedPages: muted })}>
                   保存
                 </button>
               </div>
@@ -183,7 +223,7 @@ export function WikiToolsSettingsCard() {
           </label>
         )}
       </div>
-      {error && <ErrorBox message={error} />}
+      {actionError && <ErrorBox message={actionError} />}
     </div>
   );
 }

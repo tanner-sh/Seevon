@@ -1,5 +1,7 @@
+import "./intelligence.css";
 import { PageHeader } from "../../components/PageHeader";
 import { useCallback, useEffect, useState } from "react";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import {
   Activity,
   Bot,
@@ -25,7 +27,7 @@ import {
   type ProviderProbeResult,
   type ProviderType,
 } from "../../api";
-import { ErrorBox } from "../../components/common";
+import { ErrorBox, Skeleton } from "../../components/common";
 import { toast } from "../../components/Toast";
 import {
   INTERACTION_MODE_LABELS,
@@ -36,10 +38,10 @@ import {
 
 const PROFILE_ROLES = ["developer", "planner", "qa", "reviewer"] as const;
 
-/** Agents 自动探测与隔离 BYOK 密钥管理页（PRD §7）。 */
+/** Agents 自动探测与隔离 BYOK 密钥管理页。 */
 export function AgentsPage() {
-  const [discovered, setDiscovered] = useState<DiscoveredProvider[]>([]);
-  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
+  const [discovered, setDiscovered] = useState<DiscoveredProvider[] | null>(null);
+  const [profiles, setProfiles] = useState<AgentProfile[] | null>(null);
   const [scanning, setScanning] = useState(false);
 
   const [probingId, setProbingId] = useState<string | null>(null);
@@ -57,9 +59,11 @@ export function AgentsPage() {
   const [clearApiKey, setClearApiKey] = useState(false);
   const [editingHasApiKey, setEditingHasApiKey] = useState(false);
   const [enabled, setEnabled] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setLoadError(null);
     try {
       const [prof, disc] = await Promise.all([
         api.agentProfiles(),
@@ -67,9 +71,8 @@ export function AgentsPage() {
       ]);
       setProfiles(prof);
       setDiscovered(disc);
-      setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      setLoadError(errorMessage(e));
     }
   }, []);
 
@@ -79,12 +82,12 @@ export function AgentsPage() {
 
   const rescanProviders = async () => {
     setScanning(true);
+    setActionError(null);
     try {
       setDiscovered(await api.agentProvidersDiscover());
-      setError(null);
       toast("已完成本机 Agent CLI 扫描");
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     } finally {
       setScanning(false);
     }
@@ -121,8 +124,9 @@ export function AgentsPage() {
   };
 
   const adoptDiscovered = async (d: DiscoveredProvider) => {
+    setActionError(null);
     try {
-      const existing = profiles.find((p) => p.providerType === d.providerType && p.executablePath === d.executablePath);
+      const existing = (profiles ?? []).find((p) => p.providerType === d.providerType && p.executablePath === d.executablePath);
       if (existing) {
         startEdit(existing);
         toast(`已定位现有配置「${existing.name}」`);
@@ -140,13 +144,14 @@ export function AgentsPage() {
       toast(`已将 ${d.displayName} 登记为可用 Agent Profile`);
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setActionError(errorMessage(e));
     }
   };
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    setActionError(null);
     try {
       await api.agentProfileSave({
         id: editingId,
@@ -165,11 +170,12 @@ export function AgentsPage() {
       resetForm();
       await load();
     } catch (err) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
     }
   };
 
   const toggleProfileEnabled = async (p: AgentProfile) => {
+    setActionError(null);
     try {
       await api.agentProfileSave({
         id: p.id,
@@ -185,18 +191,36 @@ export function AgentsPage() {
       toast(!p.enabled ? "已启用 Agent" : "已停用 Agent");
       await load();
     } catch (err) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
+    }
+  };
+
+  const deleteProfile = async (p: AgentProfile) => {
+    const confirmed = await confirmDialog(
+      `确定永久删除 Agent Profile「${p.name}」吗？${p.hasApiKey ? "\n其绑定的专属 BYOK API Key 也会一并清除。" : ""}\n此操作不可撤销。`,
+      { title: "删除 Agent Profile", kind: "warning", okLabel: "确认删除", cancelLabel: "取消" },
+    );
+    if (!confirmed) return;
+    setActionError(null);
+    try {
+      if (editingId === p.id) resetForm();
+      await api.agentProfileDelete(p.id);
+      toast(`已删除 Agent Profile「${p.name}」`);
+      await load();
+    } catch (e) {
+      setActionError(errorMessage(e));
     }
   };
 
   const runProbe = async (profileId: string) => {
     setProbingId(profileId);
+    setActionError(null);
     try {
       const result = await api.agentProfileProbe(profileId);
       setProbeResults((prev) => ({ ...prev, [profileId]: result }));
       toast(result.readyForExecution ? "探测通过，可执行就绪" : "探测发现异常，请查看详情");
     } catch (err) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
     } finally {
       setProbingId(null);
     }
@@ -209,7 +233,8 @@ export function AgentsPage() {
         description="探测本机已安装的官方 CLI 并管理隔离 BYOK 密钥。Seevon 仅在子进程启动时注入你显式配置的专属 API Key，绝不修改 ~/.claude/* 或 ~/.codex/* 全局配置，也不提取任何私有订阅登录态。"
       />
 
-      {error && <ErrorBox message={error} />}
+      {loadError && <ErrorBox message={loadError} onRetry={() => void load()} />}
+      {actionError && <ErrorBox message={actionError} />}
 
       {/* 本机 Agent CLI 自动探测 */}
       <div className="card">
@@ -227,39 +252,43 @@ export function AgentsPage() {
           自动检查 PATH 与常用安装目录中的本机 CLI 版本与协议能力矩阵。Antigravity 默认通过官方 <code>agy acp --stdio</code> 协议接入。
         </p>
 
-        <div className="policy-grid">
-          {discovered.map((d) => (
-            <div key={d.providerType} className="policy-card">
-              <div className="policy-card-head">
-                <b>{d.displayName}</b>
-                <span className={`tone-chip ${d.installed ? "ok" : ""}`}>
-                  {d.installed ? "已安装" : "未检测到"}
-                </span>
-              </div>
-              {d.version && <div className="muted small">版本：{d.version}</div>}
-              {d.executablePath && (
-                <code className="path-code" title={d.executablePath}>{d.executablePath}</code>
-              )}
-              {!d.installed && <div className="muted small">本机未检测到已安装的可执行文件</div>}
-
-              <div className="composer-chips" style={{ marginTop: 4 }}>
-                <span className="pill small">{d.capabilities.protocol}</span>
-                {d.capabilities.statefulMultiTurn && <span className="pill small">有状态会话</span>}
-                {d.capabilities.steerTurn && <span className="pill small">实时 Steer</span>}
-                {d.capabilities.resumeSession && <span className="pill small">断线恢复</span>}
-                {d.capabilities.planMode && <span className="pill small">Plan 模式</span>}
-              </div>
-
-              {d.installed && (
-                <div className="row-actions" style={{ marginTop: "auto", paddingTop: 6 }}>
-                  <button type="button" className="btn small-btn" onClick={() => void adoptDiscovered(d)}>
-                    <Plus size={13} /> 一键采纳为 Profile
-                  </button>
+        {!discovered && !loadError ? (
+          <Skeleton lines={3} />
+        ) : (
+          <div className="policy-grid">
+            {(discovered ?? []).map((d) => (
+              <div key={d.providerType} className="policy-card">
+                <div className="policy-card-head">
+                  <b>{d.displayName}</b>
+                  <span className={`tone-chip ${d.installed ? "ok" : ""}`}>
+                    {d.installed ? "已安装" : "未检测到"}
+                  </span>
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
+                {d.version && <div className="muted small">版本：{d.version}</div>}
+                {d.executablePath && (
+                  <code className="path-code" title={d.executablePath}>{d.executablePath}</code>
+                )}
+                {!d.installed && <div className="muted small">本机未检测到已安装的可执行文件</div>}
+
+                <div className="composer-chips">
+                  <span className="pill small">{d.capabilities.protocol}</span>
+                  {d.capabilities.statefulMultiTurn && <span className="pill small">有状态会话</span>}
+                  {d.capabilities.steerTurn && <span className="pill small">实时 Steer</span>}
+                  {d.capabilities.resumeSession && <span className="pill small">断线恢复</span>}
+                  {d.capabilities.planMode && <span className="pill small">Plan 模式</span>}
+                </div>
+
+                {d.installed && (
+                  <div className="row-actions policy-card-actions">
+                    <button type="button" className="btn small-btn" onClick={() => void adoptDiscovered(d)}>
+                      <Plus size={13} /> 一键采纳为 Profile
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* 我的 Agent Profiles 与隔离 BYOK */}
@@ -267,15 +296,15 @@ export function AgentsPage() {
         <div className="card-title">
           <h2>
             <Bot size={16} />
-            我的 Agent Profiles {profiles.length > 0 && <span className="count">{profiles.length}</span>}
+            我的 Agent Profiles {profiles && profiles.length > 0 && <span className="count">{profiles.length}</span>}
           </h2>
         </div>
         <p className="card-note">
-          在此配置的专属 API Key 仅加密保存在 Seevon 独立凭据存储中（钥匙串 / 0600 隔离文件），并在日志与事件流中强制脱敏（SEC-05）。
+          在此配置的专属 API Key 仅加密保存在 Seevon 独立凭据存储中（钥匙串 / 0600 隔离文件），并在日志与事件流中强制脱敏。
         </p>
 
         <form onSubmit={saveProfile} className="agent-profile-editor">
-          <div className="delegate-field-grid">
+          <div className="agents-form-grid">
             <label className="form-field">
               <span>Profile 名称 *</span>
               <input
@@ -302,7 +331,7 @@ export function AgentsPage() {
             </label>
           </div>
 
-          <div className="delegate-field-grid">
+          <div className="agents-form-grid">
             <label className="form-field">
               <span>指定模型 <small className="muted">可选</small></span>
               <input value={model} placeholder="例如：gpt-5-codex / claude-sonnet-4-5" onChange={(e) => setModel(e.target.value)} />
@@ -326,7 +355,7 @@ export function AgentsPage() {
             </label>
           </div>
 
-          <div className="row-actions" style={{ flexWrap: "wrap" }}>
+          <div className="agents-form-footer">
             <label className="composer-profile-select">
               <span className="muted small">默认模式：</span>
               <select
@@ -376,17 +405,19 @@ export function AgentsPage() {
           </div>
         </form>
 
-        {profiles.length === 0 ? (
+        {!profiles && !loadError ? (
+          <Skeleton lines={3} />
+        ) : profiles && profiles.length === 0 ? (
           <p className="muted small">
             还没有登记自定义 Agent Profile。你可以点击上方“一键采纳为 Profile”，或直接在此填写并绑定官方 API Key。
           </p>
         ) : (
           <ul className="home-list">
-            {profiles.map((p) => {
+            {(profiles ?? []).map((p) => {
               const probe = probeResults[p.id];
               const isProbing = probingId === p.id;
               return (
-                <li key={p.id} className="profile-item-block" style={{ opacity: p.enabled ? 1 : 0.68 }}>
+                <li key={p.id} className={`profile-item-block${p.enabled ? "" : " disabled"}`}>
                   <div className="profile-row">
                     <Bot size={15} className="muted" />
                     <b className="ellipsis">{p.name}</b>
@@ -399,7 +430,7 @@ export function AgentsPage() {
                       </span>
                     )}
                     {p.executablePath && (
-                      <code className="muted small ellipsis" title={p.executablePath} style={{ maxWidth: 200 }}>
+                      <code className="muted small ellipsis profile-path" title={p.executablePath}>
                         {p.executablePath}
                       </code>
                     )}
@@ -415,7 +446,8 @@ export function AgentsPage() {
                     </button>
                     <button
                       type="button"
-                      className={`btn small-btn${p.enabled ? "" : " subtle"}`}
+                      aria-pressed={p.enabled}
+                      className={`btn small-btn${p.enabled ? " on" : " subtle"}`}
                       onClick={() => void toggleProfileEnabled(p)}
                     >
                       {p.enabled ? "已启用" : "已停用"}
@@ -423,8 +455,8 @@ export function AgentsPage() {
                     <button
                       type="button"
                       className="btn subtle icon"
-                      title="编辑"
-                      aria-label="编辑"
+                      title={`编辑 ${p.name}`}
+                      aria-label={`编辑 ${p.name}`}
                       onClick={() => startEdit(p)}
                     >
                       <Pencil size={14} />
@@ -432,12 +464,9 @@ export function AgentsPage() {
                     <button
                       type="button"
                       className="btn subtle icon"
-                      title="删除"
-                      aria-label="删除"
-                      onClick={() => {
-                        if (editingId === p.id) resetForm();
-                        void api.agentProfileDelete(p.id).then(load, (e) => setError(errorMessage(e)));
-                      }}
+                      title={`删除 ${p.name}`}
+                      aria-label={`删除 ${p.name}`}
+                      onClick={() => void deleteProfile(p)}
                     >
                       <Trash2 size={14} />
                     </button>

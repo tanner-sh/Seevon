@@ -1,15 +1,16 @@
 import { Time } from "../../components/Time";
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import DOMPurify from "dompurify";
 import { AlertTriangle, Bold, Code, Copy, GitCompare, Heading1, Heading2, Heading3, Italic, Link2, List, ListOrdered, Minus, Paperclip, Pilcrow, Quote, Redo2, RefreshCw, Save, Strikethrough, Table, Underline, Undo2, Upload, X } from "lucide-react";
 import { api, errorMessage, type Attachment, type WikiConflictDiff, type WikiDraftAttachment, type WikiEditSession, type WikiSavePreview } from "../../api";
-import { ErrorBox, Modal, Skeleton } from "../../components/common";
+import { ErrorBox, ExternalWriteError, Modal, Skeleton } from "../../components/common";
 import { DetailWindowContext } from "../../components/DetailWindowActions";
 import { FILE_DROP_EVENT } from "../../components/FileDropLayer";
 import { toast } from "../../components/Toast";
 import { assetUrl } from "../../lib/asset";
 import { copyText } from "../../lib/clipboard";
 import { formatSize, formatTime } from "../../lib/format";
+import { isAmbiguousWriteError } from "../../lib/useExternalMutation";
 import { fetchIssues } from "../../lib/wiki";
 import { usePageActive } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -140,8 +141,11 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
   const key = draftKey(target, useContext(DetailWindowContext)?.kind === "wiki");
   const pageId = target.kind === "edit" ? target.pageId : null;
 
+  const [loadSeq, setLoadSeq] = useState(0);
+
   useEffect(() => {
     let alive = true;
+    setError(null);
     const load = api.transport.request<string>("wiki_binding").then((binding) => {
       if (alive) connection.current = binding;
       return target.kind === "edit" ? api.wikiEdit(target.pageId) : api.wikiNewPage(target.request.space, target.request.template, target.request.storage);
@@ -165,7 +169,17 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadSeq]);
+
+  useEffect(() => {
+    if (!linkOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest(".wiki-toolbar-link")) return;
+      setLinkOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [linkOpen]);
 
   // 内容放进编辑器后，补上图片、用户名、问题状态等显示
   const fill = (html: string) => {
@@ -531,9 +545,9 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
   if (error && !session) {
     return (
       <div className="detail-body">
-        <ErrorBox message={error} />
+        <ErrorBox message={error} onRetry={() => setLoadSeq((n) => n + 1)} />
         <div>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" onClick={onClose}>
             返回
           </button>
         </div>
@@ -580,54 +594,47 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
         </button>
       </header>
       {staleDraft && session && (
-        <div className="notice warn" role="alert">
+        <div className="notice warn wiki-conflict-banner" role="alert">
           <AlertTriangle size={16} />
           <span className="grow">
-            检测到远端版本已更新（你的草稿基于 v{staleDraft.version}，当前最新为 v{session.version}，保存于 {new Date(staleDraft.savedAt).toLocaleString()}）。未保存草稿已保留：
+            检测到远端版本已更新（你的草稿基于 v{staleDraft.version}，当前最新为 v{session.version}，保存于 {new Date(staleDraft.savedAt).toLocaleString()}），未保存草稿已保留。
           </span>
-          {(session.pageId ?? pageId) && (
-            <button className="btn" onClick={() => void openStaleConflictDiff(staleDraft)}>
-              <GitCompare size={13} />
-              对比草稿与最新版差异
+          <div className="wiki-conflict-actions">
+            {(session.pageId ?? pageId) ? (
+              <button type="button" className="btn primary small-btn" onClick={() => void openStaleConflictDiff(staleDraft)}>
+                <GitCompare size={13} />
+                对比差异并合并
+              </button>
+            ) : (
+              <button type="button" className="btn primary small-btn" onClick={() => mergeStaleDraft(staleDraft)}>
+                载入草稿继续编辑
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn small-btn"
+              onClick={() =>
+                void copyText(draftPlainText(staleDraft)).then(
+                  () => toast("已复制草稿纯文本"),
+                  (e) => toast(`复制失败：${errorMessage(e)}`, true),
+                )
+              }
+            >
+              <Copy size={13} />
+              复制草稿
             </button>
-          )}
-          <button className="btn" onClick={() => mergeStaleDraft(staleDraft)}>
-            将我的草稿载入当前编辑器合并（基于 v{session.version}）
-          </button>
-          <button
-            className="btn subtle"
-            onClick={() =>
-              void copyText(draftPlainText(staleDraft)).then(
-                () => toast("已复制草稿纯文本"),
-                (e) => toast(`复制失败：${errorMessage(e)}`, true),
-              )
-            }
-          >
-            <Copy size={13} />
-            复制草稿纯文本
-          </button>
-          <button
-            className="btn subtle"
-            onClick={() =>
-              void copyText(staleDraft.html).then(
-                () => toast("已复制草稿 HTML"),
-                (e) => toast(`复制失败：${errorMessage(e)}`, true),
-              )
-            }
-          >
-            <Copy size={13} />
-            复制草稿 HTML
-          </button>
-          <button
-            className="btn subtle"
-            onClick={() => {
-              discardFiles(staleDraft.files ?? []);
-              if (!pendingDraft.current) writeDraft(key, null);
-              setStaleDraft(null);
-            }}
-          >
-            丢弃旧草稿
-          </button>
+            <button
+              type="button"
+              className="btn subtle small-btn"
+              onClick={() => {
+                discardFiles(staleDraft.files ?? []);
+                if (!pendingDraft.current) writeDraft(key, null);
+                setStaleDraft(null);
+              }}
+            >
+              丢弃旧草稿
+            </button>
+          </div>
         </div>
       )}
       {draft && (
@@ -661,17 +668,20 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
         </div>
       )}
       {error && <ErrorBox message={error} />}
-      <div className="wiki-editor">
-        <div className="wiki-toolbar" onMouseDown={(e) => e.preventDefault()}>
+      <div className="wiki-editor confluence-editor">
+        <div className="wiki-toolbar confluence-toolbar" onMouseDown={(e) => e.preventDefault()}>
           {tools.map((t) => (
-            <button key={t.title} className="btn subtle icon" title={t.title} onClick={t.run}>
+            <button key={t.title} type="button" className="btn subtle icon" title={t.title} aria-label={t.title} onClick={t.run}>
               {t.icon}
             </button>
           ))}
           <span className="wiki-toolbar-link">
             <button
+              type="button"
               className="btn subtle icon"
-              title="链接"
+              title="插入链接"
+              aria-label="插入链接"
+              aria-expanded={linkOpen}
               onClick={() => {
                 rememberSelection();
                 setLinkOpen((v) => !v);
@@ -710,6 +720,9 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
           className="rich wiki-content wiki-editable"
           contentEditable={Boolean(session) && !checking}
           suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
+          aria-label="Wiki 正文编辑区"
           data-file-drop={session && !checking && !inserting ? "插入到 Wiki 正文" : undefined}
           onInput={() => queueMicrotask(changed)}
           onKeyDown={onKeyDown}
@@ -833,17 +846,16 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
 function AttachmentPicker({ page, onClose, onPick }: { page: string; onClose: () => void; onPick: (file: Attachment) => void }) {
   const [files, setFiles] = useState<Attachment[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    api.wikiAttachments(page).then(
-      (list) => { if (active) setFiles(list); },
-      (e) => { if (active) setError(errorMessage(e)); },
-    );
-    return () => { active = false; };
+  const load = useCallback(() => {
+    setError(null);
+    api.wikiAttachments(page).then(setFiles, (e) => setError(errorMessage(e)));
   }, [page]);
+  useEffect(() => {
+    load();
+  }, [load]);
   return (
     <Modal title="插入页面已有附件" onClose={onClose}>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={load} />}
       {!error && !files && <Skeleton lines={3} />}
       {files?.length === 0 && <p className="muted">此页面还没有附件。</p>}
       {files && files.length > 0 && (
@@ -877,6 +889,8 @@ function LinkPopover({ onInsert, onClose }: { onInsert: (url: string) => void; o
             e.preventDefault();
             onInsert(url.trim());
           } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
             onClose();
           }
         }}
@@ -953,6 +967,26 @@ function SaveDialog(props: {
       }
     } finally {
       setSaving(false);
+    }
+  };
+
+  const verifySavedVersion = async () => {
+    const checkPageId = target.kind === "edit" ? target.pageId : created;
+    if (!checkPageId) {
+      toast("新建页面暂未获得 ID，请在空间列表中刷新核对是否已创建");
+      return;
+    }
+    try {
+      const latest = await api.wikiPageVersion(checkPageId);
+      if (target.kind === "edit" && latest.version > session.version) {
+        toast(`已核对：远端已更新至第 ${latest.version} 版（可能已保存成功）`);
+        props.onSaved(checkPageId);
+      } else {
+        toast(`已核对：远端仍为第 ${latest.version} 版，可继续保存`);
+        setError(null);
+      }
+    } catch (e) {
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
 
@@ -1036,7 +1070,14 @@ function SaveDialog(props: {
           将在 <strong>{target.request.space}</strong> 空间{target.request.parentTitle ? <>的「{target.request.parentTitle}」下</> : "顶层"}创建页面「{title}」。
         </p>
       )}
-      {error && !conflict && <ErrorBox message={error} />}
+      {error && !conflict && (
+        <ExternalWriteError
+          message={error}
+          ambiguous={isAmbiguousWriteError(error)}
+          onVerify={() => void verifySavedVersion()}
+          verifyLabel="核对远端版本"
+        />
+      )}
     </Modal>
   );
 }

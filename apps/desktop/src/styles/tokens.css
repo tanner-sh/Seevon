@@ -1,0 +1,262 @@
+/* ============ 设计令牌（主题 / 密度 / 层级 / 字体） ============ */
+
+:root {
+  /* 字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  --mono: var(--font-mono);
+
+  /* 内容背景；--surface 是浮在内容上的表面（输入框、弹出层）；--box 是浅灰信息块；--fill 是控件淡色填充 */
+  --bg: #ffffff;
+  --pane: #ffffff;
+  --toolbar: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f1f1f5;
+  --control: #fbfbfc;
+  --box: rgba(15, 23, 42, 0.035);
+  --box-strong: rgba(15, 23, 42, 0.055);
+  --hairline: rgba(15, 23, 42, 0.09);
+  --row-selected: color-mix(in srgb, var(--accent) 14%, transparent);
+  --fill: rgba(15, 23, 42, 0.06);
+  --fill-strong: rgba(15, 23, 42, 0.11);
+  --hover: rgba(15, 23, 42, 0.042);
+  --active: rgba(15, 23, 42, 0.075);
+  --border: rgba(15, 23, 42, 0.075);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --scrim: rgba(0, 0, 0, 0.22);
+
+  /* 文字层级 */
+  --text: #14151a;
+  --text-2: #383a42;
+  --muted: #686b78;
+  --faint: #989ca8;
+
+  /* 强调色：macOS 上跟随系统设置（html.mac 中改为 AccentColor） */
+  --accent: #4f46e5;
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, #000);
+  --accent-text: #ffffff;
+  --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 34%, transparent);
+  --sidebar: #eaeaf0;
+
+  /* 语义色（确保实心按钮/错误提示 ≥ 4.5:1 WCAG AA 对比度） */
+  --ok: #1f8a3d;
+  --ok-soft: rgba(34, 197, 94, 0.12);
+  --info: #0071e3;
+  --info-soft: rgba(0, 122, 255, 0.1);
+  --warn: #b85600;
+  --warn-soft: rgba(245, 158, 11, 0.14);
+  --error: #d92d20;
+  --error-solid: #d92d20;
+  --error-text: #ffffff;
+  --error-soft: rgba(239, 68, 68, 0.11);
+  --star: #d97706;
+  --mark-bg: var(--warn-soft);
+
+  /* Diff / 代码背景 */
+  --add-bg: rgba(34, 197, 94, 0.12);
+  --del-bg: rgba(239, 68, 68, 0.1);
+  --hunk-bg: var(--accent-soft);
+  --code-bg: #f6f7fa;
+
+  /* 阴影、圆角与动效 */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 0.5px rgba(15, 23, 42, 0.03);
+  --shadow: 0 2px 8px rgba(15, 23, 42, 0.07), 0 0 0 0.5px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 20px 54px rgba(15, 23, 42, 0.16), 0 2px 10px rgba(15, 23, 42, 0.06);
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --surface-edge: inset 0 1px rgba(255, 255, 255, 0.78);
+  --selection-border: color-mix(in srgb, var(--accent) 24%, transparent);
+  --nav-icon: color-mix(in srgb, var(--accent) 43%, var(--muted));
+
+  /* 玻璃浮层（⌘K、菜单、对话框、提示、传输浮层） */
+  --glass: rgba(255, 255, 255, 0.78);
+  --glass-strong: rgba(255, 255, 255, 0.92);
+  --glass-blur: blur(28px) saturate(185%);
+  --glass-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.95), inset 0 0 0 0.5px rgba(15, 23, 42, 0.08);
+
+  /* 尺寸与密度：默认紧凑，html[data-density="comfortable"] 时改用标准值 */
+  --font-size: 13px;
+  --sidebar-width: 200px;
+  --page-pad-y: 16px;
+  --page-pad-x: 24px;
+  --page-gap: 18px;
+  --row-h: 30px;
+  --nav-h: 30px;
+  --menu-row-h: 28px;
+  --item-py: 6px;
+  --item-px: 10px;
+  --box-pad: 12px 14px;
+  --box-gap: 10px;
+  --detail-pad-y: 16px;
+  --detail-pad-x: 24px;
+  --detail-gap: 18px;
+  --ctl-h: 28px;
+  --ctl-sm-h: 24px;
+  --input-h: 30px;
+  --outline-indent: 24px;
+
+  /* 严格单调递增的 z-index 阶梯，消除所有浮层遮挡反转 */
+  --z-sticky: 10;
+  --z-popover: 20;
+  --z-toolbar: 40;
+  --z-modal: 100;
+  --z-palette: 120;
+  --z-popup: 150;
+  --z-menu: 180;
+  --z-drop: 220;
+  --z-toast: 260;
+
+  /* 代码语法高亮（注释对比度 ≥ 4.5:1） */
+  --hl-keyword: #a626a4;
+  --hl-string: #3b7d3a;
+  --hl-comment: #5f6672;
+  --hl-number: #b76b01;
+  --hl-title: #2f66d0;
+  --hl-type: #9a6700;
+  --hl-attr: #986801;
+  --hl-tag: #c93b2f;
+
+  color-scheme: light dark;
+  font-family: var(--font-sans);
+  font-size: var(--font-size);
+  line-height: 1.5;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-density="comfortable"] {
+  --font-size: 13.5px;
+  --sidebar-width: 220px;
+  --page-pad-y: 24px;
+  --page-pad-x: 32px;
+  --page-gap: 22px;
+  --row-h: 34px;
+  --nav-h: 32px;
+  --menu-row-h: 30px;
+  --item-py: 9px;
+  --item-px: 12px;
+  --box-pad: 16px 18px;
+  --box-gap: 14px;
+  --detail-pad-y: 24px;
+  --detail-pad-x: 32px;
+  --detail-gap: 22px;
+  --ctl-h: 30px;
+  --ctl-sm-h: 26px;
+  --input-h: 32px;
+}
+
+html.mac { --accent: AccentColor; }
+@supports (color: AccentColorText) {
+  html.mac { --accent-text: AccentColorText; }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1e1f22;
+    --pane: #1e1f22;
+    --toolbar: #1e1f22;
+    --surface: #2a2b2f;
+    --surface-2: #212226;
+    --control: #1e1f23;
+    --box: rgba(255, 255, 255, 0.045);
+    --box-strong: rgba(255, 255, 255, 0.07);
+    --hairline: rgba(255, 255, 255, 0.1);
+    --row-selected: color-mix(in srgb, var(--accent) 28%, transparent);
+    --fill: rgba(255, 255, 255, 0.08);
+    --fill-strong: rgba(255, 255, 255, 0.14);
+    --hover: rgba(255, 255, 255, 0.055);
+    --active: rgba(255, 255, 255, 0.1);
+    --border: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --scrim: rgba(0, 0, 0, 0.52);
+    --text: #f4f4f6;
+    --text-2: #d4d5da;
+    --muted: #a2a3ad;
+    --faint: #797b86;
+    --accent: #818cf8;
+    --accent-hover: color-mix(in srgb, var(--accent) 88%, #fff);
+    --accent-text: #10111c;
+    --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+    --accent-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+    --sidebar: #232427;
+    --ok: #30d158;
+    --ok-soft: rgba(48, 209, 88, 0.15);
+    --info: #409cff;
+    --info-soft: rgba(10, 132, 255, 0.18);
+    --warn: #ffb340;
+    --warn-soft: rgba(255, 159, 10, 0.16);
+    --error: #ff6961;
+    --error-solid: #c92a2a;
+    --error-text: #ffffff;
+    --error-soft: rgba(255, 69, 58, 0.16);
+    --star: #f5b82e;
+    --add-bg: rgba(48, 209, 88, 0.12);
+    --del-bg: rgba(255, 69, 58, 0.14);
+    --code-bg: #141519;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow: 0 2px 10px rgba(0, 0, 0, 0.38), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+    --shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.58), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+    --surface-edge: inset 0 1px rgba(255, 255, 255, 0.06);
+    --glass: rgba(39, 40, 44, 0.8);
+    --glass-strong: rgba(42, 43, 47, 0.96);
+    --glass-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+
+    --hl-keyword: #c678dd;
+    --hl-string: #98c379;
+    --hl-comment: #8f97a6;
+    --hl-number: #d19a66;
+    --hl-title: #61afef;
+    --hl-type: #e5c07b;
+    --hl-attr: #d19a66;
+    --hl-tag: #e06c75;
+  }
+  html.mac { --accent: AccentColor; }
+}
+
+/* 强制深色表面作用域：用于独立预览窗、图片查看器等固定深底容器，确保浅色主题下内部共享组件仍高对比可读 */
+.dark-surface,
+html.viewer-window {
+  color-scheme: dark;
+  --bg: #17191e;
+  --pane: #202228;
+  --toolbar: #202228;
+  --surface: #272a32;
+  --surface-2: #202228;
+  --control: #1e2026;
+  --box: rgba(255, 255, 255, 0.06);
+  --box-strong: rgba(255, 255, 255, 0.1);
+  --hairline: rgba(255, 255, 255, 0.1);
+  --fill: rgba(255, 255, 255, 0.09);
+  --fill-strong: rgba(255, 255, 255, 0.16);
+  --hover: rgba(255, 255, 255, 0.12);
+  --active: rgba(255, 255, 255, 0.18);
+  --border: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --text: #eef0f4;
+  --text-2: #e5e5ea;
+  --muted: #b4b9c4;
+  --faint: #8e94a0;
+  --ok: #30d158;
+  --ok-soft: rgba(48, 209, 88, 0.16);
+  --info: #409cff;
+  --info-soft: rgba(10, 132, 255, 0.18);
+  --warn: #ffb340;
+  --warn-soft: rgba(255, 159, 10, 0.18);
+  --error: #ff6961;
+  --error-solid: #c92a2a;
+  --error-text: #ffffff;
+  --error-soft: rgba(255, 69, 58, 0.18);
+  --code-bg: #141519;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --surface-edge: inset 0 1px rgba(255, 255, 255, 0.08);
+  --glass: rgba(39, 42, 50, 0.86);
+  --glass-strong: rgba(39, 42, 50, 0.96);
+  --glass-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}

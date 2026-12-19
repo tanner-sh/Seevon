@@ -124,22 +124,22 @@ export function ActivityPage() {
                 上次检查 <Time value={feed.lastCheck} />
               </span>
             )}
-            <button className="btn subtle icon" title="通知设置" onClick={(e) => settingsMenu.open(e, [{ label: "以下动态发送系统通知", disabled: true }, ...(Object.keys(KIND_LABELS) as ActivityKind[]).map((k) => ({ label: KIND_LABELS[k], checked: notifyKinds.includes(k), onSelect: () => toggleNotify(k) }))])}>
+            <button type="button" className="btn subtle icon" title="通知设置" aria-label="通知设置" onClick={(e) => settingsMenu.open(e, [{ label: "以下动态发送系统通知", disabled: true }, ...(Object.keys(KIND_LABELS) as ActivityKind[]).map((k) => ({ label: KIND_LABELS[k], checked: notifyKinds.includes(k), onSelect: () => toggleNotify(k) }))])}>
               <BellRing size={15} />
             </button>
-            <button className="btn subtle icon" title="立即检查" disabled={loading} onClick={refresh}>
+            <button type="button" className="btn subtle icon" title="立即检查" aria-label="立即检查动态" disabled={loading} onClick={refresh}>
               <RefreshCw size={15} className={loading ? "spin" : ""} />
             </button>
-            <button className="btn" disabled={!feed?.unread} onClick={() => void markRead(null)}>
+            <button type="button" className="btn" disabled={!feed?.unread} onClick={() => void markRead(null)}>
               <CheckCheck size={14} />
               全部已读
             </button>
           </>
         }
       />
-      <div className="segmented">
+      <div className="segmented" role="tablist" aria-label="动态筛选">
         {FILTERS.map((f) => (
-          <button key={f.id} className={filter === f.id ? "active" : ""} onClick={() => setFilter(f.id)}>
+          <button type="button" role="tab" aria-selected={filter === f.id} key={f.id} className={filter === f.id ? "active" : ""} onClick={() => setFilter(f.id)}>
             {f.label}
             {f.id === "unread" && feed && feed.unread > 0 && <span className="seg-count">{feed.unread}</span>}
           </button>

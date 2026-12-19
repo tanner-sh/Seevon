@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import DOMPurify from "dompurify";
 import { Copy, Eye } from "lucide-react";
 import { api, errorMessage, type Service } from "../api";
@@ -61,17 +61,28 @@ export function RichHtml({ html, service, className, enhance, onClickCapture, ch
     return container.innerHTML;
   }, [html, service, baseUrl, sessionVersion]);
 
-  // 加载失败的图片（通常是尚未网页登录）用文字占位代替破损图标
+  // 加载失败的图片（通常是尚未网页登录）用文字占位代替破损图标，并保留 alt 信息；同时为折叠块补齐键盘语义
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
     const replace = (img: HTMLImageElement) => {
       const placeholder = document.createElement("span");
       placeholder.className = "img-placeholder";
-      placeholder.textContent = "[图片]";
+      const alt = img.alt.trim();
+      placeholder.textContent = alt ? `[图片：${alt}]` : "[图片]";
       img.replaceWith(placeholder);
     };
-    // 图片经自定义协议异步加载，监听器总在加载结果返回之前挂上
-    ref.current?.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => replace(img), { once: true }));
+    root.querySelectorAll("img").forEach((img) => {
+      if (img.complete && img.naturalWidth === 0) replace(img);
+      else img.addEventListener("error", () => replace(img), { once: true });
+    });
+    root.querySelectorAll<HTMLElement>(".expand-control").forEach((expander) => {
+      if (!expander.hasAttribute("tabindex")) expander.setAttribute("tabindex", "0");
+      if (!expander.hasAttribute("role")) expander.setAttribute("role", "button");
+      const content = expander.parentElement?.querySelector(":scope > .expand-content");
+      expander.setAttribute("aria-expanded", String(!content?.classList.contains("expand-hidden")));
+    });
   }, [clean]);
 
   useEffect(() => {
@@ -127,15 +138,29 @@ export function RichHtml({ html, service, className, enhance, onClickCapture, ch
     }
   };
 
+  const toggleExpander = (expander: Element) => {
+    const content = expander.parentElement?.querySelector(":scope > .expand-content");
+    content?.classList.toggle("expand-hidden");
+    expander.setAttribute("aria-expanded", String(!content?.classList.contains("expand-hidden")));
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const target = event.target as HTMLElement;
+    const expander = target.closest(".expand-control");
+    if (expander) {
+      event.preventDefault();
+      toggleExpander(expander);
+    }
+  };
+
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
     if (onClickCapture?.(event)) return;
     const target = event.target as HTMLElement;
     // Wiki 的折叠块：点击标题展开或收起
     const expander = target.closest(".expand-control");
     if (expander) {
-      const content = expander.parentElement?.querySelector(":scope > .expand-content");
-      content?.classList.toggle("expand-hidden");
-      expander.setAttribute("aria-expanded", String(!content?.classList.contains("expand-hidden")));
+      toggleExpander(expander);
       return;
     }
     if (target instanceof HTMLImageElement) {
@@ -167,6 +192,7 @@ export function RichHtml({ html, service, className, enhance, onClickCapture, ch
         ref={ref}
         className={`rich ${className ?? ""}`}
         onClick={onClick}
+        onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
         dangerouslySetInnerHTML={{ __html: clean }}
       />

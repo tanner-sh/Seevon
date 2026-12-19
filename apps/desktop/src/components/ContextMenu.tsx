@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronRight } from "lucide-react";
 import { Menu, type CheckMenuItemOptions, type MenuItemOptions, type PredefinedMenuItemOptions, type SubmenuOptions } from "@tauri-apps/api/menu";
@@ -54,14 +54,28 @@ function hasAsyncSubmenu(items: MenuInput[]): boolean {
  * `target` 是当前打开菜单的对象，用于高亮所在行；`menu` 需要渲染到页面中。
  */
 export function useContextMenu() {
-  const [state, setState] = useState<{ id: number; x: number; y: number; items: MenuEntry[]; target: string | null } | null>(null);
+  const [state, setState] = useState<{
+    id: number;
+    x: number;
+    y: number;
+    items: MenuEntry[];
+    target: string | null;
+    opener: HTMLElement | null;
+  } | null>(null);
   const nextMenuId = useRef(0);
   const [nativeTarget, setNativeTarget] = useState<string | null>(null);
-  const close = useCallback(() => setState(null), []);
-  const show = useCallback((x: number, y: number, list: MenuEntry[], target: string | null) => {
+  const close = useCallback((restoreFocus = false) => {
+    setState((current) => {
+      if (restoreFocus && current?.opener && current.opener.isConnected) {
+        queueMicrotask(() => current.opener?.focus({ preventScroll: true }));
+      }
+      return null;
+    });
+  }, []);
+  const show = useCallback((x: number, y: number, list: MenuEntry[], target: string | null, opener: HTMLElement | null) => {
     // 系统菜单展开期间，WebView 的异步结果可能无法及时更新子菜单。
     if (!NATIVE || hasAsyncSubmenu(list)) {
-      setState({ id: ++nextMenuId.current, x, y, items: list, target });
+      setState({ id: ++nextMenuId.current, x, y, items: list, target, opener });
       return;
     }
     setNativeTarget(target);
@@ -73,11 +87,13 @@ export function useContextMenu() {
       e.stopPropagation();
       const list = clean(items);
       if (list.length === 0) return;
+      const fallbackOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       if (e.type === "click") {
+        const trigger = e.currentTarget instanceof HTMLElement ? e.currentTarget : fallbackOpener;
         const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        show(rect.left, rect.bottom + 4, list, target);
+        show(rect.left, rect.bottom + 4, list, target, trigger);
       } else {
-        show(e.clientX, e.clientY, list, target);
+        show(e.clientX, e.clientY, list, target, fallbackOpener);
       }
     },
     [show],
@@ -87,7 +103,7 @@ export function useContextMenu() {
     (el: HTMLElement, items: MenuInput[], target: string | null = null) => {
       const list = clean(items);
       const rect = el.getBoundingClientRect();
-      if (list.length > 0) show(rect.left, rect.bottom + 4, list, target);
+      if (list.length > 0) show(rect.left, rect.bottom + 4, list, target, el);
     },
     [show],
   );
@@ -135,7 +151,7 @@ async function runNative(item: MenuAction) {
 const hasSub = (item: MenuAction) => Boolean(item.children || item.loadChildren);
 
 /** 子菜单；需要加载的先显示“加载中”。 */
-function SubMenu({ item, ...rest }: { item: MenuAction; anchor: Anchor; onDone: () => void; onBack: () => void; focus: boolean }) {
+function SubMenu({ item, ...rest }: { item: MenuAction; anchor: Anchor; onDone: (restoreFocus?: boolean) => void; onBack: () => void; focus: boolean }) {
   const [loaded, setLoaded] = useState<MenuEntry[] | null>(item.children ? clean(item.children) : null);
   useEffect(() => {
     const load = item.loadChildren;
@@ -156,8 +172,9 @@ function SubMenu({ item, ...rest }: { item: MenuAction; anchor: Anchor; onDone: 
   return loaded ? <MenuList key="loaded" items={loaded} {...rest} /> : <MenuList key="loading" items={[{ label: "加载中…", disabled: true }]} {...rest} />;
 }
 
-function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]; anchor: Anchor; onDone: () => void; onBack?: () => void; focus: boolean }) {
+function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]; anchor: Anchor; onDone: (restoreFocus?: boolean) => void; onBack?: () => void; focus: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const menuId = useId();
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const [active, setActive] = useState(-1);
   const [sub, setSub] = useState<{ index: number; rect: DOMRect; focus: boolean } | null>(null);
@@ -191,17 +208,18 @@ function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]
   useEffect(() => {
     if (onBack) return;
     const onOutside = (e: Event) => {
-      if (!(e.target instanceof Element && e.target.closest(".context-menu"))) onDone();
+      if (!(e.target instanceof Element && e.target.closest(".context-menu"))) onDone(false);
     };
+    const onDismiss = () => onDone(false);
     window.addEventListener("mousedown", onOutside, true);
     window.addEventListener("scroll", onOutside, true);
-    window.addEventListener("resize", onDone);
-    window.addEventListener("blur", onDone);
+    window.addEventListener("resize", onDismiss);
+    window.addEventListener("blur", onDismiss);
     return () => {
       window.removeEventListener("mousedown", onOutside, true);
       window.removeEventListener("scroll", onOutside, true);
-      window.removeEventListener("resize", onDone);
-      window.removeEventListener("blur", onDone);
+      window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("blur", onDismiss);
     };
   }, [onBack, onDone]);
 
@@ -220,7 +238,7 @@ function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]
     if (item === "separator" || item.disabled) return;
     if (hasSub(item)) return openSub(i, viaKeyboard);
     if (item.confirm && armed !== i) return setArmed(i);
-    onDone();
+    onDone(false);
     Promise.resolve()
       .then(() => item.onSelect?.())
       .catch((e) => console.error(e));
@@ -254,7 +272,8 @@ function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]
         if (active >= 0) choose(active, true);
         break;
       case "Escape":
-        (onBack ?? onDone)();
+        if (onBack) onBack();
+        else onDone(true);
         break;
       default:
         return;
@@ -263,12 +282,14 @@ function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]
   };
 
   const subItem = sub ? (items[sub.index] as MenuAction) : null;
+  const activeDescendant = active >= 0 && items[active] !== "separator" ? `${menuId}-item-${active}` : undefined;
 
   return (
     <div
       ref={ref}
       className="context-menu"
       role="menu"
+      aria-activedescendant={activeDescendant}
       tabIndex={-1}
       style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }}
       onKeyDown={onKeyDown}
@@ -280,6 +301,7 @@ function MenuList({ items, anchor, onDone, onBack, focus }: { items: MenuEntry[]
         ) : (
           <button
             key={i}
+            id={`${menuId}-item-${i}`}
             data-index={i}
             type="button"
             role="menuitem"

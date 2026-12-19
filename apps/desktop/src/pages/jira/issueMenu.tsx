@@ -4,10 +4,11 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowRightLeft, BookOpen, CheckSquare, CircleDot, Copy, ExternalLink, Flag, Link, NotepadText, Sparkles, UserRound, Zap } from "lucide-react";
 import { detailWindowMenuItem } from "../../components/DetailWindowActions";
 import { api, errorMessage, type IssueDetail, type IssueSummary, type Transition, type UserRef } from "../../api";
-import { ErrorBox, Modal, SysImg } from "../../components/common";
+import { ExternalWriteError, Modal, SysImg } from "../../components/common";
 import type { MenuInput } from "../../components/ContextMenu";
 import { guarded, toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useTemplates, type JiraTemplate } from "../../lib/templates";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -207,30 +208,34 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
 /** 把问题分配给某个可分配的用户。 */
 export function AssignDialog({ issue, onClose, onDone }: { issue: { key: string; assignee: string | null }; onClose: () => void; onDone: (issue: IssueDetail) => void }) {
   const [user, setUser] = useState<UserRef | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
   const assign = async () => {
     if (!user) return;
-    setBusy(true);
-    setError(null);
+    const updated = await mutation.run(() => api.jiraAssign(issue.key, user.name || null));
+    if (updated) onDone(updated);
+  };
+  const verifyAssignee = async () => {
     try {
-      onDone(await api.jiraAssign(issue.key, user.name || null));
+      const detail = await api.jiraIssue(issue.key);
+      toast(`已核对：${detail.key} 当前经办人为 ${detail.assignee ?? "未分配"}`);
+      onDone(detail);
     } catch (e) {
-      setError(errorMessage(e));
-      setBusy(false);
+      toast(`核对失败：${errorMessage(e)}`, true);
     }
   };
   return (
     <Modal
       title={`分配 ${issue.key}`}
+      dirty={Boolean(user)}
+      busy={mutation.busy}
       onClose={onClose}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button type="button" className="btn" disabled={mutation.busy} onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!user || busy} onClick={assign}>
-            {busy ? "分配中…" : "分配"}
+          <button type="button" className="btn primary" disabled={!user || mutation.busy} onClick={() => void assign()}>
+            {mutation.busy ? "分配中…" : "分配"}
           </button>
         </>
       }
@@ -238,9 +243,9 @@ export function AssignDialog({ issue, onClose, onDone }: { issue: { key: string;
       <p className="muted small">当前经办人：{issue.assignee ?? "未分配"}</p>
       <div className="form-field">
         <span>分配给</span>
-        <AssigneePicker issueKey={issue.key} selected={user} onChange={setUser} />
+        <AssigneePicker issueKey={issue.key} selected={user} onChange={(next) => { mutation.clearError(); setUser(next); }} />
       </div>
-      {error && <ErrorBox message={error} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyAssignee()} verifyLabel="核对经办人" />}
     </Modal>
   );
 }

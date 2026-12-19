@@ -3,7 +3,7 @@ import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type Branch, type Commit, type CommitDetail, type Comparison, type Pipeline, type PipelineJob, type Project } from "../../api";
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, CircleDot, Code2, ExternalLink, GitBranch, GitCommitHorizontal, GitCompare, GitPullRequest, GitPullRequestCreate, LoaderCircle, RefreshCw, Search, Workflow } from "lucide-react";
-import { Avatar, ErrorBox, Skeleton, Spinner } from "../../components/common";
+import { Avatar, ErrorBox, Skeleton } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
 import { DetailWindowContext, useDetailRowOpen, useDetailWindowTitle, useOwnDetailWindow } from "../../components/DetailWindowActions";
 import { useNav } from "../../state/nav";
@@ -86,9 +86,11 @@ export function ProjectView({
     isFile: effectiveKind === "blob",
   }));
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    setError(null);
     Promise.all([api.glProject(projectId), api.glBranches(projectId)])
       .then(([p, b]) => {
         if (cancelled) return;
@@ -129,9 +131,9 @@ export function ProjectView({
     };
     // 只在打开项目时应用一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
+  }, [projectId, reloadSeq]);
 
-  if (error) return <div className="detail-body"><ErrorBox message={error} /></div>;
+  if (error) return <div className="detail-body"><ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} /></div>;
   if (!project)
     return (
       <div className="detail-body">
@@ -164,7 +166,7 @@ export function ProjectView({
         <h1>{project.name}</h1>
         {project.description && <p className="muted">{project.description}</p>}
         {gitRef && <div className="issue-actions">
-          <div className="segmented">
+          <div className="segmented" role="tablist" aria-label="项目视图">
             {(
               [
                 ["code", "代码", Code2],
@@ -176,6 +178,9 @@ export function ProjectView({
               ] as const
             ).map(([id, label, Icon]) => (
               <button
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
                 key={id}
                 className={tab === id ? "active" : ""}
                 onClick={() => {
@@ -191,7 +196,7 @@ export function ProjectView({
           </div>
           <span className="spacer" />
           {tab === "mrs" && !openMr && (
-            <button className="btn primary" onClick={() => setCreating(gitRef !== project.defaultBranch ? gitRef : "")}>
+            <button type="button" className="btn primary" onClick={() => setCreating(gitRef !== project.defaultBranch ? gitRef : "")}>
               <GitPullRequestCreate size={14} />
               新建合并请求
             </button>
@@ -199,7 +204,7 @@ export function ProjectView({
           {(tab === "code" || tab === "commits" || tab === "pipelines") && (
             <label className="ref-select">
               <GitBranch size={14} />
-              <select value={gitRef} onChange={(e) => switchBranchInTab(e.target.value)}>
+              <select value={gitRef} aria-label="当前分支" onChange={(e) => switchBranchInTab(e.target.value)}>
                 {branches.map((b) => (
                   <option key={b.name} value={b.name}>
                     {b.name}
@@ -253,12 +258,12 @@ export function ProjectView({
 }
 
 function pipelineStatusIcon(status: string, size = 15) {
-  if (status === "success") return <CheckCircle2 size={size} style={{ color: "var(--ok)", flexShrink: 0 }} />;
-  if (status === "failed") return <CircleAlert size={size} style={{ color: "var(--error)", flexShrink: 0 }} />;
+  if (status === "success") return <CheckCircle2 size={size} className="pipeline-icon-ok" />;
+  if (status === "failed") return <CircleAlert size={size} className="pipeline-icon-error" />;
   if (status === "running" || status === "pending" || status === "preparing" || status === "waiting_for_resource") {
-    return <LoaderCircle size={size} className={status === "running" ? "spin" : undefined} style={{ color: "var(--info)", flexShrink: 0 }} />;
+    return <LoaderCircle size={size} className={status === "running" ? "spin pipeline-icon-info" : "pipeline-icon-info"} />;
   }
-  return <CircleDot size={size} className="muted" style={{ flexShrink: 0 }} />;
+  return <CircleDot size={size} className="muted pipeline-icon-muted" />;
 }
 
 /** 展开查看某条流水线的各 Stage / Job 状态、耗时、失败原因与外部打开按钮（项目页与 MR 页共用）。 */
@@ -300,24 +305,24 @@ export function PipelineJobsPanel({ projectId, pipelineId }: { projectId: number
   }, [jobs]);
 
   if (error) return <ErrorBox message={error} onRetry={() => void load()} />;
-  if (!jobs && loading) return <Spinner />;
-  if (jobs && jobs.length === 0) return <p className="muted small" style={{ padding: "4px 8px" }}>该流水线暂无 Job 明细。</p>;
+  if (!jobs && loading) return <Skeleton lines={3} height={22} />;
+  if (jobs && jobs.length === 0) return <p className="muted small pipeline-empty-note">该流水线暂无 Job 明细。</p>;
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "6px 8px 4px" }}>
+    <div className="pipeline-jobs-panel">
       {stages.map(({ stage, items }) => (
-        <div key={stage} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <div className="muted small" style={{ fontWeight: 600 }}>
+        <div key={stage} className="pipeline-stage">
+          <div className="muted small pipeline-stage-title">
             阶段：{stage}（{items.length}）
           </div>
-          <ul className="links" style={{ gap: 4 }}>
+          <ul className="links pipeline-jobs-list">
             {items.map((job) => {
               const dur = formatJobDuration(job.duration);
               const failReason = job.failureReason
                 ? JOB_FAILURE_LABELS[job.failureReason] ?? job.failureReason
                 : null;
               return (
-                <li key={job.id} style={{ padding: "6px 10px" }}>
+                <li key={job.id} className="pipeline-job-row">
                   {pipelineStatusIcon(job.status, 14)}
                   <strong className="ellipsis">{job.name}</strong>
                   <span className="muted small nowrap">{JOB_STATUS_LABELS[job.status] ?? job.status}</span>
@@ -330,6 +335,7 @@ export function PipelineJobsPanel({ projectId, pipelineId }: { projectId: number
                       type="button"
                       className="btn subtle icon small-icon"
                       title="在浏览器中打开 Job 日志"
+                      aria-label={`在浏览器中打开 ${job.name} 日志`}
                       onClick={(e) => {
                         e.stopPropagation();
                         void openUrl(job.webUrl!);
@@ -379,21 +385,21 @@ function PipelinesTab({ projectId, branch }: { projectId: number; branch: string
   return (
     <section className="block">
       <div className="compare-bar">
-        <div className="segmented small-seg">
-          <button className={scope === "branch" ? "active" : ""} onClick={() => setScope("branch")}>
+        <div className="segmented small-seg" role="tablist" aria-label="流水线范围">
+          <button type="button" role="tab" aria-selected={scope === "branch"} className={scope === "branch" ? "active" : ""} onClick={() => setScope("branch")}>
             当前分支（{branch}）
           </button>
-          <button className={scope === "all" ? "active" : ""} onClick={() => setScope("all")}>
+          <button type="button" role="tab" aria-selected={scope === "all"} className={scope === "all" ? "active" : ""} onClick={() => setScope("all")}>
             全部分支
           </button>
         </div>
         <span className="spacer" />
-        <button className="btn subtle icon" onClick={() => void load()} disabled={loading} title="刷新流水线">
+        <button type="button" className="btn subtle icon" onClick={() => void load()} disabled={loading} title="刷新流水线" aria-label="刷新流水线">
           <RefreshCw size={14} className={loading ? "spin" : ""} />
         </button>
       </div>
       {error && <ErrorBox message={error} onRetry={() => void load()} />}
-      {!pipelines && !error && <Spinner />}
+      {!pipelines && !error && <Skeleton lines={5} height={26} />}
       {pipelines && pipelines.length === 0 && (
         <p className="muted">{scope === "branch" ? `分支 ${branch} 暂无流水线记录` : "暂无流水线记录"}</p>
       )}
@@ -405,36 +411,30 @@ function PipelinesTab({ projectId, branch }: { projectId: number; branch: string
             const at = p.updatedAt || p.createdAt;
             return (
               <li key={p.id} className="code-ref">
-                <div
-                  className="code-ref-main clickable"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setExpandedId(expanded ? null : p.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setExpandedId(expanded ? null : p.id);
-                    }
-                  }}
-                >
-                  {expanded ? <ChevronDown size={14} className="muted" /> : <ChevronRight size={14} className="muted" />}
-                  {pipelineStatusIcon(p.status, 15)}
-                  <strong>#{p.id}</strong>
-                  <span>{PIPELINE_LABELS[p.status] ?? p.status}</span>
-                  {ref && <code className="muted small">{ref}</code>}
-                  {p.sha && <code className="muted small">{p.sha.slice(0, 8)}</code>}
-                  {p.source && <span className="muted small">· {p.source}</span>}
-                  <span className="spacer" />
-                  {at && <span className="muted small nowrap"><Time value={at} /></span>}
+                <div className="code-ref-row">
+                  <button
+                    type="button"
+                    className="code-ref-main clickable"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedId(expanded ? null : p.id)}
+                  >
+                    {expanded ? <ChevronDown size={14} className="muted" /> : <ChevronRight size={14} className="muted" />}
+                    {pipelineStatusIcon(p.status, 15)}
+                    <strong>#{p.id}</strong>
+                    <span>{PIPELINE_LABELS[p.status] ?? p.status}</span>
+                    {ref && <code className="muted small">{ref}</code>}
+                    {p.sha && <code className="muted small">{p.sha.slice(0, 8)}</code>}
+                    {p.source && <span className="muted small">· {p.source}</span>}
+                    <span className="spacer" />
+                    {at && <span className="muted small nowrap"><Time value={at} /></span>}
+                  </button>
                   {p.webUrl && (
                     <button
                       type="button"
                       className="btn subtle icon small-icon"
                       title="在浏览器中打开流水线"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void openUrl(p.webUrl!);
-                      }}
+                      aria-label={`在浏览器中打开流水线 #${p.id}`}
+                      onClick={() => void openUrl(p.webUrl!)}
                     >
                       <ExternalLink size={13} />
                     </button>
@@ -481,14 +481,14 @@ function CommitsTab({ projectId, gitRef, onOpen }: { projectId: number; gitRef: 
 
   return (
     <section className="block">
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => void loadPage(commits.length === 0 ? 1 : page + 1)} />}
       <CommitList projectId={projectId} commits={commits} onOpen={onOpen} />
       {hasMore && commits.length > 0 && (
-        <button className="btn" onClick={() => loadPage(page + 1)} disabled={loading}>
+        <button type="button" className="btn" onClick={() => void loadPage(page + 1)} disabled={loading}>
           {loading ? "加载中…" : "加载更多"}
         </button>
       )}
-      {loading && commits.length === 0 && <Spinner />}
+      {loading && commits.length === 0 && <Skeleton lines={6} height={26} />}
     </section>
   );
 }
@@ -524,14 +524,16 @@ export function CommitList({ projectId, commits, onOpen }: { projectId: number; 
 export function CommitDetailView({ projectId, projectPath, sha, onBack }: { projectId: number; projectPath?: string; sha: string; onBack?: () => void }) {
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [loadedProjectPath, setLoadedProjectPath] = useState<string>();
   const windowTarget = { kind: "gitlab-commit", projectId, sha } as const;
   const standalone = useOwnDetailWindow(windowTarget);
   useDetailWindowTitle(windowTarget, detail ? `${detail.commit.shortId} ${detail.commit.title} · GitLab` : undefined);
 
   useEffect(() => {
+    setError(null);
     api.glCommit(projectId, sha).then(setDetail, (e) => setError(errorMessage(e)));
-  }, [projectId, sha]);
+  }, [projectId, sha, reloadSeq]);
   useEffect(() => {
     if (standalone && !projectPath) void api.glProject(projectId).then((p) => setLoadedProjectPath(p.pathWithNamespace), () => {});
   }, [standalone, projectId, projectPath]);
@@ -541,13 +543,13 @@ export function CommitDetailView({ projectId, projectPath, sha, onBack }: { proj
   return (
     <section className="block">
       {onBack && (
-        <button className="btn subtle" onClick={onBack} style={{ alignSelf: "flex-start" }}>
+        <button type="button" className="btn subtle back-btn-start" onClick={onBack}>
           <ArrowLeft size={14} />
           返回
         </button>
       )}
-      {error && <ErrorBox message={error} />}
-      {!detail && !error && <Spinner />}
+      {error && <ErrorBox message={error} onRetry={() => setReloadSeq((n) => n + 1)} />}
+      {!detail && !error && <Skeleton lines={8} height={18} />}
       {detail && (
         <>
           <div className="commit-head">
@@ -582,9 +584,9 @@ function ProjectMrsTab({ projectId, onOpen }: { projectId: number; onOpen: (iid:
   return (
     <section className="block">
       <div className="compare-bar">
-        <div className="segmented small-seg">
+        <div className="segmented small-seg" role="tablist" aria-label="合并请求状态">
           {MR_STATES.map(([id, label]) => (
-            <button key={id} className={state === id ? "active" : ""} onClick={() => setState(id)}>
+            <button type="button" role="tab" aria-selected={state === id} key={id} className={state === id ? "active" : ""} onClick={() => setState(id)}>
               {label}
             </button>
           ))}
@@ -597,7 +599,7 @@ function ProjectMrsTab({ projectId, onOpen }: { projectId: number; onOpen: (iid:
           }}
         >
           <Search size={14} />
-          <input value={input} placeholder="搜索标题、描述，回车" onChange={(e) => setInput(e.target.value)} />
+          <input value={input} placeholder="搜索标题、描述，回车" aria-label="搜索合并请求" onChange={(e) => setInput(e.target.value)} />
         </form>
       </div>
       <div className="project-mrs">
@@ -613,45 +615,50 @@ function BranchesTab({ branches, projectUrl, onOpen, onCreateMr }: { branches: B
   const visible = branches.filter((b) => b.name.toLowerCase().includes(filter.trim().toLowerCase()));
   return (
     <section className="block">
-      <input value={filter} placeholder="筛选分支" onChange={(e) => setFilter(e.target.value)} style={{ maxWidth: 320 }} />
+      <div className="input-icon branches-filter">
+        <Search size={14} />
+        <input value={filter} placeholder="筛选分支" aria-label="筛选分支" onChange={(e) => setFilter(e.target.value)} />
+      </div>
       <ul className="commits">
         {visible.map((b) => (
           <li key={b.name}>
-            <button
-              className={`commit-item${menus.target === `branch:${b.name}` ? " menu-target" : ""}`}
-              onClick={() => onOpen(b.name)}
+            <div
+              className={`branch-row${menus.target === `branch:${b.name}` ? " menu-target" : ""}`}
               onContextMenu={(e) => menus.open(e, branchMenu(b, projectUrl, { onOpen: () => onOpen(b.name), onCreateMr: !b.default && !b.merged ? () => onCreateMr(b.name) : undefined }), `branch:${b.name}`)}
             >
-              <GitBranch size={15} className="muted" />
-              <span className="commit-text">
-              <span className="commit-title">
-                {b.name}
-                {b.default && <span className="tag">默认</span>}
-                {b.protected && <span className="tag">保护</span>}
-                {b.merged && <span className="tag muted-tag">已合并</span>}
-              </span>
-              <span className="muted small ellipsis">
-                {b.commit.title} · {b.commit.authorName} · <Time value={b.commit.authoredDate} />
-              </span>
-              </span>
+              <button
+                type="button"
+                className="commit-item"
+                onClick={() => onOpen(b.name)}
+              >
+                <GitBranch size={15} className="muted" />
+                <span className="commit-text">
+                  <span className="commit-title">
+                    {b.name}
+                    {b.default && <span className="tag">默认</span>}
+                    {b.protected && <span className="tag">保护</span>}
+                    {b.merged && <span className="tag muted-tag">已合并</span>}
+                  </span>
+                  <span className="muted small ellipsis">
+                    {b.commit.title} · {b.commit.authorName} · <Time value={b.commit.authoredDate} />
+                  </span>
+                </span>
+              </button>
               {!b.default && !b.merged && (
-                <span
+                <button
+                  type="button"
                   className="btn subtle small-btn branch-mr"
-                  role="button"
-                  tabIndex={0}
                   title="以这个分支发起合并请求"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCreateMr(b.name);
-                  }}
+                  onClick={() => onCreateMr(b.name)}
                 >
                   <GitPullRequestCreate size={13} />
                   发起合并请求
-                </span>
+                </button>
               )}
-            </button>
+            </div>
           </li>
         ))}
+        {visible.length === 0 && <li className="muted list-empty">没有匹配的分支</li>}
       </ul>
     </section>
   );
@@ -701,7 +708,7 @@ function CompareTab({ projectId, branches, defaultBranch }: { projectId: number;
         </button>
       </div>
       <p className="muted small">显示从「{from}」到「{to}」新增的提交与改动。</p>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => void compare()} />}
       {result && (
         <>
           <h2>提交 ({result.commits.length})</h2>

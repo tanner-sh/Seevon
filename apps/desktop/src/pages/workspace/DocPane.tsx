@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Pin, PinOff, Sparkles, Tag, Trash2, X } from "lucide-react";
 import { api, errorMessage, type Doc, type DocPatch } from "../../api";
 import { ErrorBox, Skeleton } from "../../components/common";
+import { toast } from "../../components/Toast";
 import { useWorkspaceRefresh, workspaceChanged } from "../../lib/workspace";
 import { useNav } from "../../state/nav";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
@@ -34,6 +35,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [delegating, setDelegating] = useState(false);
   const [delegatingSelection, setDelegatingSelection] = useState<string | null>(null);
@@ -112,7 +114,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
       onDeleted?.();
     } catch (e) {
       deletedRef.current = false;
-      setSaveError(errorMessage(e));
+      setActionError(`删除失败：${errorMessage(e)}`);
     }
   };
 
@@ -133,25 +135,32 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
         <div className="doc-actions">
           {actions?.(doc)}
           {__SEEVON_INTELLIGENCE__ && exists && (
-            <button className="btn subtle small-btn" title="交给 Seevon 执行" onClick={() => setDelegating(true)}>
+            <button type="button" className="btn subtle small-btn" title="交给 Seevon 执行" onClick={() => setDelegating(true)}>
               <Sparkles size={13} /> 交给 Seevon
             </button>
           )}
-          <button className="btn subtle icon" title={doc.pinned ? "取消置顶" : "置顶"} onClick={() => save({ pinned: !doc.pinned })}>
+          <button
+            type="button"
+            className="btn subtle icon"
+            title={doc.pinned ? "取消置顶" : "置顶"}
+            aria-label={doc.pinned ? "取消置顶" : "置顶"}
+            aria-pressed={doc.pinned}
+            onClick={() => save({ pinned: !doc.pinned })}
+          >
             {doc.pinned ? <PinOff size={15} /> : <Pin size={15} />}
           </button>
           {exists &&
             (confirmDelete ? (
               <span className="inline-confirm">
-                <button className="btn danger small-btn" onClick={remove}>
+                <button type="button" className="btn danger small-btn" onClick={() => void remove()}>
                   {doc.kind === "page" ? "删除（含子页面）" : "确认删除"}
                 </button>
-                <button className="btn small-btn" onClick={() => setConfirmDelete(false)}>
+                <button type="button" className="btn small-btn" onClick={() => setConfirmDelete(false)}>
                   取消
                 </button>
               </span>
             ) : (
-              <button className="btn subtle icon" title="删除" onClick={() => setConfirmDelete(true)}>
+              <button type="button" className="btn subtle icon" title="删除" aria-label="删除文档" onClick={() => setConfirmDelete(true)}>
                 <Trash2 size={15} />
               </button>
             ))}
@@ -163,7 +172,7 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
       {notice && (
         <div className="notice ok">
           <span className="grow">{notice}</span>
-          <button className="btn subtle icon" onClick={() => setNotice(null)} aria-label="关闭">
+          <button type="button" className="btn subtle icon" onClick={() => setNotice(null)} aria-label="关闭通知">
             <X size={13} />
           </button>
         </div>
@@ -179,23 +188,25 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
         onDelegateSelection={__SEEVON_INTELLIGENCE__ ? (text) => setDelegatingSelection(text) : undefined}
         onAttachFiles={async (files) => {
           try {
+            setActionError(null);
             const added = await uploadWorkspaceFiles(files);
             if (added.length > 0) {
               save({ attachments: [...(latest.current?.attachments ?? []), ...added] });
             }
           } catch (e) {
-            setSaveError(errorMessage(e));
+            setActionError(`附件上传失败：${errorMessage(e)}`);
           }
         }}
         onCreateTodos={async (lines) => {
           try {
+            setActionError(null);
             for (const line of lines) {
               await api.wsSaveTodo({ title: line.replace(/^[-*]\s*(\[[ xX]\]\s*)?/, ""), refSystem: "doc", refKey: doc.id, refTitle: doc.title || "未命名文档" });
             }
             workspaceChanged();
             setNotice(`已创建 ${lines.length} 条待办`);
           } catch (e) {
-            setSaveError(errorMessage(e));
+            setActionError(`创建待办失败：${errorMessage(e)}`);
           }
         }}
         onCreateIssue={(text, insert) => {
@@ -204,13 +215,17 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
         }}
       />
       {saveError && <ErrorBox message={`保存失败：${saveError}`} onRetry={() => void flush()} />}
+      {actionError && <ErrorBox message={actionError} compact />}
       {footer?.(doc)}
 
       <WorkspaceAttachments
         attachments={doc.attachments ?? []}
-        onAdd={(added) => save({ attachments: [...(latest.current?.attachments ?? []), ...added] })}
+        onAdd={(added) => {
+          setActionError(null);
+          save({ attachments: [...(latest.current?.attachments ?? []), ...added] });
+        }}
         onRemove={(id) => save({ attachments: (latest.current?.attachments ?? []).filter((a) => a.id !== id) })}
-        onError={setSaveError}
+        onError={(msg) => setActionError(`附件上传失败：${msg}`)}
       />
 
       {exists && <Backlinks system="doc" itemKey={doc.id} title="关联工作对象" hideEmpty />}
@@ -252,9 +267,13 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
   );
 
   function openDoc(id: string) {
-    api.wsDoc(id).then((target) => {
-      if (target) navigate({ page: target.kind === "page" ? "kb" : "notes", docId: target.id });
-    }, () => {});
+    api.wsDoc(id).then(
+      (target) => {
+        if (target) navigate({ page: target.kind === "page" ? "kb" : "notes", docId: target.id });
+        else toast("关联文档不存在或已被删除", true);
+      },
+      (err) => toast(`无法打开关联文档：${errorMessage(err)}`, true),
+    );
   }
 }
 

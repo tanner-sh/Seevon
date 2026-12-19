@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Copy, Download, Maximize, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { getFocusableElements } from "../lib/useOverlayFocus";
 import { usePageActive } from "../state/nav";
 import { Spinner } from "./common";
 
@@ -16,7 +17,7 @@ export function ViewerNavigation({ index, count, onMove }: { index: number; coun
       <button type="button" className="btn subtle icon" title="上一项（←）" aria-label="上一项" onClick={() => onMove(-1)}>
         <ChevronLeft size={18} />
       </button>
-      <span className="small nowrap" aria-live="polite">{index + 1} / {count}</span>
+      <span className="small nowrap tabular-nums" aria-live="polite">{index + 1} / {count}</span>
       <button type="button" className="btn subtle icon" title="下一项（→）" aria-label="下一项" onClick={() => onMove(1)}>
         <ChevronRight size={18} />
       </button>
@@ -46,7 +47,7 @@ export function useViewerKeys(onClose: () => void, onMove?: (step: number) => vo
         e.stopImmediatePropagation();
         actions.current.onMove(e.key === "ArrowLeft" ? -1 : 1);
       } else if (e.key === "Tab") {
-        const controls = element.querySelectorAll<HTMLElement>("button:not(:disabled), [href], embed, iframe, [tabindex='0']");
+        const controls = getFocusableElements(element);
         const first = controls[0];
         const last = controls[controls.length - 1];
         const active = document.activeElement;
@@ -87,7 +88,7 @@ export function ImageViewer({
   if (!image) return null;
 
   return (
-    <main ref={dialog} tabIndex={-1} className="image-viewer photo-viewer" aria-label="图片查看器">
+    <main ref={dialog} tabIndex={-1} className="image-viewer dark-surface photo-viewer" aria-label="图片查看器">
       <header className="image-viewer-bar">
         <span className="ellipsis attachment-viewer-name" title={image.title}>{image.title || "图片预览"}</span>
         <span className="spacer" />

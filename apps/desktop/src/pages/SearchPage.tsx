@@ -1,8 +1,8 @@
 import { PageHeader } from "../components/PageHeader";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CircleDot, FileText, FolderGit2, GitPullRequest, Loader2, Search, Sparkles, Square } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { CircleDot, Clock3, FileText, FolderGit2, GitPullRequest, Loader2, Search, Sparkles, Square, X } from "lucide-react";
 import type { SearchResults } from "../api";
-import { ErrorBox, StatusPill } from "../components/common";
+import { Chip, ErrorBox, Skeleton, StatusPill } from "../components/common";
 import { HIT_GROUPS, HIT_ICONS, MR_STATES } from "../components/CommandPalette";
 import { useMenus } from "../components/MenuHost";
 import { detailWindowMenuItem, detailWindowTarget, useDetailRowOpen } from "../components/DetailWindowActions";
@@ -11,10 +11,31 @@ import { Highlight, useUnifiedSearch } from "../lib/search";
 import { TaskStatusPillGate } from "../components/DelegateTaskGate";
 import { backlinkTarget } from "./workspace/Backlinks";
 import { useNav, type NavTarget } from "../state/nav";
+import { useSettings } from "../state/settings";
 
 type Scope = "all" | "workspace" | "tasks" | "jira" | "wiki" | "gitlab";
 
-const SCOPES: [Scope, string][] = [
+const HISTORY_KEY = "seevon.search.history";
+const MAX_HISTORY = 8;
+
+function loadHistory(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string" && item.trim().length >= 2).slice(0, MAX_HISTORY) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(list: string[]) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, MAX_HISTORY)));
+  } catch {
+    // 忽略本地存储异常
+  }
+}
+
+const ALL_SCOPES: [Scope, string][] = [
   ["all", "全部"],
   ["workspace", "工作空间"],
   ...(__SEEVON_INTELLIGENCE__ ? ([["tasks", "自主任务"]] as [Scope, string][]) : []),
@@ -41,34 +62,82 @@ function count(results: SearchResults | null, scope: Scope): number {
     case "gitlab":
       return results.mergeRequests.length + results.projects.length;
     default:
-      return SCOPES.slice(1).reduce((n, [s]) => n + count(results, s), 0);
+      return ALL_SCOPES.slice(1).reduce((n, [s]) => n + count(results, s), 0);
   }
 }
 
 /** 统一搜索：工作空间、自主任务、Jira 问题、Wiki 页面、GitLab 合并请求和项目，按类型筛选。 */
 export function SearchPage() {
   const { current } = useNav();
+  const { isReady } = useSettings();
   const [input, setInput] = useState(current.searchQuery ?? "");
-  const [scope, setScope] = useState<Scope>((SCOPES.find(([s]) => s === current.searchScope)?.[0] as Scope) ?? "all");
-  const { results, pending, error } = useUnifiedSearch(input, LIMIT);
+  const [scope, setScope] = useState<Scope>((ALL_SCOPES.find(([s]) => s === current.searchScope)?.[0] as Scope) ?? "all");
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [history, setHistory] = useState<string[]>(loadHistory);
+  const { results, pending, error } = useUnifiedSearch(input, LIMIT, 250 + (retryNonce % 2));
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // 从 ⌘K 再次进入时使用新的搜索文字
+  const jiraReady = isReady("jira");
+  const wikiReady = isReady("confluence");
+  const gitlabReady = isReady("gitlab");
+
+  const visibleScopes = useMemo(
+    () =>
+      ALL_SCOPES.filter(([s]) => {
+        if (s === "jira") return jiraReady || count(results, "jira") > 0;
+        if (s === "wiki") return wikiReady || count(results, "wiki") > 0;
+        if (s === "gitlab") return gitlabReady || count(results, "gitlab") > 0;
+        return true;
+      }),
+    [jiraReady, wikiReady, gitlabReady, results],
+  );
+
+  useEffect(() => {
+    if (!visibleScopes.some(([s]) => s === scope)) setScope("all");
+  }, [visibleScopes, scope]);
+
+  // 从 ⌘K 再次进入时同步搜索词与范围
   useEffect(() => {
     if (current.page !== "search") return;
     if (current.searchQuery !== undefined) setInput(current.searchQuery);
+    if (current.searchScope && ALL_SCOPES.some(([s]) => s === current.searchScope)) {
+      setScope(current.searchScope as Scope);
+    }
     inputRef.current?.focus();
   }, [current]);
 
   const q = input.trim();
+
+  // 记录已完成的有效搜索词（仅存短查询词，不存正文或 URL）
+  useEffect(() => {
+    if (!results || pending || q.length < 2 || q.length > 80 || /^https?:\/\//.test(q)) return;
+    if (count(results, "all") === 0) return;
+    setHistory((prev) => {
+      const next = [q, ...prev.filter((item) => item !== q)].slice(0, MAX_HISTORY);
+      saveHistory(next);
+      return next;
+    });
+  }, [results, pending, q]);
+
+  const removeHistory = (term: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((item) => item !== term);
+      saveHistory(next);
+      return next;
+    });
+  };
+
   const show = (s: Scope) => scope === "all" || scope === s;
   const take = <T,>(list: T[]) => (scope === "all" ? list.slice(0, PREVIEW) : list);
   const more = (s: Scope, n: number) =>
     scope === "all" && n > PREVIEW ? (
-      <button className="link small search-more" onClick={() => setScope(s)}>
+      <button type="button" className="link small search-more" onClick={() => setScope(s)}>
         查看全部 {n} 条
       </button>
     ) : null;
+
+  const totalAll = count(results, "all");
+  const totalScope = count(results, scope);
 
   return (
     <section className="page search-page">
@@ -82,20 +151,90 @@ export function SearchPage() {
       />
       <div className="input-icon search-input">
         {pending ? <Loader2 size={16} className="spin" /> : <Search size={16} />}
-        <input ref={inputRef} autoFocus value={input} placeholder="输入至少两个字" onChange={(e) => setInput(e.target.value)} />
+        <input
+          ref={inputRef}
+          autoFocus
+          value={input}
+          aria-label="全局搜索"
+          placeholder="输入至少两个字"
+          onChange={(e) => setInput(e.target.value)}
+        />
+        {input.length > 0 && (
+          <button
+            type="button"
+            className="btn subtle icon search-clear"
+            title="清空搜索词"
+            aria-label="清空搜索词"
+            onClick={() => {
+              setInput("");
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={14} />
+          </button>
+        )}
       </div>
-      <div className="segmented">
-        {SCOPES.map(([s, label]) => (
-          <button key={s} className={scope === s ? "active" : ""} onClick={() => setScope(s)}>
+      <div className="segmented" role="tablist" aria-label="搜索范围">
+        {visibleScopes.map(([s, label]) => (
+          <button
+            key={s}
+            type="button"
+            role="tab"
+            aria-selected={scope === s}
+            className={scope === s ? "active" : ""}
+            onClick={() => setScope(s)}
+          >
             {label}
             {results && <span className="seg-count">{count(results, s)}</span>}
           </button>
         ))}
       </div>
-      {error && <ErrorBox message={error} />}
+      {error && <ErrorBox message={error} onRetry={() => setRetryNonce((n) => n + 1)} />}
       {results && results.errors.length > 0 && <p className="notice warn small">{results.errors.join("；")}</p>}
-      {q.length < 2 && <p className="muted">输入至少两个字开始搜索。</p>}
-      {results && q.length >= 2 && count(results, scope) === 0 && !pending && <p className="muted">没有找到相关内容。</p>}
+      {q.length < 2 && (
+        <>
+          {history.length > 0 && (
+            <div className="search-history">
+              <span className="search-history-label">
+                <Clock3 size={12} /> 最近搜索
+              </span>
+              {history.map((term) => (
+                <Chip
+                  key={term}
+                  onClick={() => {
+                    setInput(term);
+                    inputRef.current?.focus();
+                  }}
+                  onRemove={() => removeHistory(term)}
+                  removeLabel={`删除搜索记录 ${term}`}
+                >
+                  {term}
+                </Chip>
+              ))}
+            </div>
+          )}
+          <div className="empty">
+            <Search size={24} />
+            <p className="muted">输入至少两个字开始搜索。</p>
+          </div>
+        </>
+      )}
+      {q.length >= 2 && pending && !results && <Skeleton lines={5} height={18} />}
+      {results && q.length >= 2 && totalScope === 0 && !pending && (
+        <div className="empty">
+          <Search size={24} />
+          <p className="muted">
+            {scope !== "all" && totalAll > 0
+              ? `当前范围没有匹配结果，但在「全部」中找到 ${totalAll} 条。`
+              : "没有找到相关内容。"}
+          </p>
+          {scope !== "all" && totalAll > 0 && (
+            <button type="button" className="btn" onClick={() => setScope("all")}>
+              切换到「全部」查看 {totalAll} 条
+            </button>
+          )}
+        </div>
+      )}
 
       {results && (
         <>
@@ -104,7 +243,17 @@ export function SearchPage() {
               {take(results.workspace).map((h) => {
                 const Icon = h.itemType === "todo" && !h.done ? Square : HIT_ICONS[h.kind];
                 return (
-                  <Row key={`${h.itemType}-${h.id}`} icon={<Icon size={15} />} target={backlinkTarget(h)} title={h.title || "无标题"} query={q} meta={HIT_GROUPS[h.kind]} snippet={h.snippet} done={h.done} />
+                  <Row
+                    key={`${h.itemType}-${h.id}`}
+                    rowKey={`ws:${h.itemType}:${h.id}`}
+                    icon={<Icon size={15} />}
+                    target={backlinkTarget(h)}
+                    title={h.title || "无标题"}
+                    query={q}
+                    meta={HIT_GROUPS[h.kind]}
+                    snippet={h.snippet}
+                    done={h.done}
+                  />
                 );
               })}
             </ResultGroup>
@@ -114,6 +263,7 @@ export function SearchPage() {
               {take(results.tasks).map((t) => (
                 <Row
                   key={t.id}
+                  rowKey={`task:${t.id}`}
                   icon={<Sparkles size={15} />}
                   target={{ page: "tasks", taskId: t.id }}
                   title={t.title || "未命名任务"}
@@ -130,6 +280,7 @@ export function SearchPage() {
               {take(results.issues).map((i) => (
                 <Row
                   key={i.key}
+                  rowKey={`jira:${i.key}`}
                   icon={<CircleDot size={15} />}
                   target={{ page: "jira", issueKey: i.key }}
                   issue={i}
@@ -145,7 +296,17 @@ export function SearchPage() {
           {show("wiki") && results.pages.length > 0 && (
             <ResultGroup title="Wiki 页面" n={results.pages.length} more={more("wiki", results.pages.length)}>
               {take(results.pages).map((w) => (
-                <Row key={w.id} icon={<FileText size={15} />} target={{ page: "wiki", wikiPage: w.id }} wikiPage={w} title={w.title} query={q} meta={w.space} snippet={w.excerpt} />
+                <Row
+                  key={w.id}
+                  rowKey={`wiki:${w.id}`}
+                  icon={<FileText size={15} />}
+                  target={{ page: "wiki", wikiPage: w.id }}
+                  wikiPage={w}
+                  title={w.title}
+                  query={q}
+                  meta={w.space}
+                  snippet={w.excerpt}
+                />
               ))}
             </ResultGroup>
           )}
@@ -154,6 +315,7 @@ export function SearchPage() {
               {take(results.mergeRequests).map((m) => (
                 <Row
                   key={m.id}
+                  rowKey={`mr:${m.projectId}:${m.iid}`}
                   icon={<GitPullRequest size={15} />}
                   target={{ page: "gitlab", projectId: m.projectId, mrIid: m.iid }}
                   title={`!${m.iid} ${m.title}`}
@@ -165,9 +327,18 @@ export function SearchPage() {
             </ResultGroup>
           )}
           {show("gitlab") && results.projects.length > 0 && (
-            <ResultGroup title="GitLab 项目" n={results.projects.length}>
+            <ResultGroup title="GitLab 项目" n={results.projects.length} more={more("gitlab", count(results, "gitlab"))}>
               {take(results.projects).map((p) => (
-                <Row key={p.id} icon={<FolderGit2 size={15} />} target={{ page: "gitlab", projectId: p.id }} title={p.name} query={q} meta={p.pathWithNamespace} snippet={p.description ?? undefined} />
+                <Row
+                  key={p.id}
+                  rowKey={`project:${p.id}`}
+                  icon={<FolderGit2 size={15} />}
+                  target={{ page: "gitlab", projectId: p.id }}
+                  title={p.name}
+                  query={q}
+                  meta={p.pathWithNamespace}
+                  snippet={p.description ?? undefined}
+                />
               ))}
             </ResultGroup>
           )}
@@ -192,6 +363,7 @@ function ResultGroup({ title, n, note, more, children }: { title: string; n: num
 }
 
 function Row(props: {
+  rowKey: string;
   icon: ReactNode;
   title: string;
   query: string;
@@ -209,7 +381,7 @@ function Row(props: {
   const open = props.onOpen ?? (() => props.target && navigate(props.target));
   const standalone = detailWindowTarget(props.target);
   const bindOpen = useDetailRowOpen();
-  const menuKey = `search:${props.title}`;
+  const menuKey = `search:${props.rowKey}`;
   const onContextMenu = props.issue
     ? (e: React.MouseEvent) => menus.open(e, menus.issue(props.issue!), menuKey)
     : props.wikiPage
@@ -219,7 +391,19 @@ function Row(props: {
         : undefined;
   return (
     <li>
-      <div className={`search-row${menus.target === menuKey ? " menu-target" : ""}`} role="button" tabIndex={0} {...bindOpen(standalone, open)} onKeyDown={(e) => e.key === "Enter" && open()} onContextMenu={onContextMenu}>
+      <div
+        className={`search-row${menus.target === menuKey ? " menu-target" : ""}`}
+        role="button"
+        tabIndex={0}
+        {...bindOpen(standalone, open)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            open();
+          }
+        }}
+        onContextMenu={onContextMenu}
+      >
         <span className="search-row-icon muted">{props.icon}</span>
         <span className="search-row-body">
           <span className={`search-row-title ellipsis${props.done ? " strike" : ""}`}>

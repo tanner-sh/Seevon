@@ -2,12 +2,14 @@ import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage, type CommentVisibility, type IssueDetail, type IssueSummary, type Transition } from "../../api";
 import { VisibilitySelect } from "./IssueActivity";
-import { ErrorBox, Modal, StatusPill } from "../../components/common";
+import { ErrorBox, ExternalWriteError, Modal, StatusPill } from "../../components/common";
+import { toast } from "../../components/Toast";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useSettings } from "../../state/settings";
 import { fillTemplate, useTemplates, type JiraTemplate } from "../../lib/templates";
 import { SaveTemplateDialog } from "./templates";
 import { referencedImages, WikiEditor, type PendingImage } from "./wiki/WikiEditor";
-import { explainError, FieldList, missingRequired, requiredFieldsMessage, toPayload, unsupportedRequired, UnsupportedNotice, type Values } from "./fieldForm";
+import { explainError, FieldList, isEmpty, missingRequired, requiredFieldsMessage, toPayload, unsupportedRequired, UnsupportedNotice, type Values } from "./fieldForm";
 
 /** 模板中属于这次流转界面的字段值（工作流修改后可能有字段已不存在）。 */
 function templateValues(template: JiraTemplate | undefined, transition: Transition): Values {
@@ -42,48 +44,67 @@ export function TransitionDialog(props: {
     setComment(fill(t.body));
     setApplied(t.id);
   };
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
   const [images, setImages] = useState<PendingImage[]>([]);
   const [session] = useState(() => crypto.randomUUID());
   const onImage = (img: PendingImage) => setImages((list) => [...list, img]);
 
   const blocked = unsupportedRequired(transition.fields).length > 0;
   const missing = missingRequired(transition.fields, values);
-  const notice = error ?? requiredFieldsMessage(missing);
+  const requiredNotice = requiredFieldsMessage(missing);
+  const dirty = Boolean(comment.trim()) || Object.values(values).some((v) => !isEmpty(v));
+
+  const verifyTransition = async () => {
+    try {
+      const detail = await api.jiraIssue(issueKey);
+      if (detail.status.name === transition.to.name) {
+        toast(`已核对：${issueKey} 已处于「${detail.status.name}」`);
+        props.onDone(detail);
+      } else {
+        toast(`已核对：${issueKey} 当前仍为「${detail.status.name}」`);
+        mutation.clearError();
+      }
+    } catch (e) {
+      toast(`核对失败：${errorMessage(e)}`, true);
+    }
+  };
 
   const submit = async () => {
-    setSubmitting(true);
-    setError(null);
-    try {
+    const detail = await mutation.run(async () => {
       const payload = toPayload(transition.fields, values);
       const used = referencedImages(images, [comment, ...Object.values(payload).filter((v): v is string => typeof v === "string")]);
       const editor = used.length ? { session, paths: used.map((img) => img.path) } : undefined;
-      const detail = await api.jiraTransition(issueKey, transition.id, payload, comment.trim() || null, visibility, editor);
-      props.onDone(detail);
-    } catch (e) {
-      setError(explainError(errorMessage(e), transition.fields));
-      setSubmitting(false);
-    }
+      return api.jiraTransition(issueKey, transition.id, payload, comment.trim() || null, visibility, editor);
+    });
+    if (detail) props.onDone(detail);
   };
+
+  const errorDisplay = mutation.error ? explainError(mutation.error, transition.fields) : null;
 
   return (
     <>
     <Modal
       title={`${issueKey} · ${transition.name}`}
       onClose={props.onClose}
-      dirty={Boolean(comment.trim()) || Object.keys(values).length > 0}
-      notice={notice && <ErrorBox message={notice} />}
+      dirty={dirty}
+      busy={mutation.busy}
+      notice={
+        errorDisplay ? (
+          <ExternalWriteError message={errorDisplay} ambiguous={mutation.ambiguous} onVerify={() => void verifyTransition()} verifyLabel="核对当前状态" />
+        ) : requiredNotice ? (
+          <ErrorBox message={requiredNotice} />
+        ) : undefined
+      }
       footer={
         <>
-          <button className="btn subtle footer-start" onClick={() => setSavingTemplate(true)} title="保存这次填写的字段和评论，下次一键填好">
+          <button type="button" className="btn subtle footer-start" disabled={mutation.busy} onClick={() => setSavingTemplate(true)} title="保存这次填写的字段和评论，下次一键填好">
             存为模板
           </button>
-          <button className="btn" onClick={props.onClose}>
+          <button type="button" className="btn" disabled={mutation.busy} onClick={props.onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={submitting || missing.length > 0 || blocked} onClick={submit}>
-            {submitting ? "提交中…" : `确认${transition.name}`}
+          <button type="button" className="btn primary" disabled={mutation.busy || missing.length > 0 || blocked} onClick={() => void submit()}>
+            {mutation.busy ? "提交中…" : `确认${transition.name}`}
           </button>
         </>
       }
@@ -104,7 +125,7 @@ export function TransitionDialog(props: {
       <UnsupportedNotice
         fields={transition.fields}
         action={
-          <button className="link" onClick={() => openUrl(`${baseUrl}/browse/${issueKey}`)}>
+          <button type="button" className="link" onClick={() => openUrl(`${baseUrl}/browse/${issueKey}`)}>
             请在网页中处理。
           </button>
         }
@@ -113,7 +134,7 @@ export function TransitionDialog(props: {
         fields={transition.fields}
         values={values}
         onChange={(key, value) => {
-          setError(null);
+          mutation.clearError();
           setValues((old) => ({ ...old, [key]: value }));
         }}
         context={{ issueKey, projectKey: props.projectKey, onImage }}

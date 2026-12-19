@@ -2,9 +2,11 @@ import { mergeIssuePage } from "../../lib/paging";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { GitBranch, Layers, Link2, Plus, X } from "lucide-react";
 import { api, errorMessage, type EpicIssues, type IssueChoice, type IssueDetail, type IssueRef, type IssueSummary, type LinkType } from "../../api";
-import { Avatar, ErrorBox, Skeleton, StatusPill, SysImg } from "../../components/common";
+import { Avatar, ErrorBox, ExternalWriteError, Skeleton, StatusPill, SysImg } from "../../components/common";
 import { useMenus } from "../../components/MenuHost";
+import { toast } from "../../components/Toast";
 import { useJiraIssueChange } from "../../lib/jiraChanges";
+import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useNav } from "../../state/nav";
 import { Picker } from "./fieldForm";
 
@@ -187,20 +189,23 @@ interface Relation {
 export function Links({ issue, onChanged }: { issue: IssueDetail; onChanged: (detail: IssueDetail) => void }) {
   const [adding, setAdding] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const removeMutation = useExternalMutation();
+
+  const verifyLinks = async () => {
+    try {
+      const detail = await api.jiraIssue(issue.key);
+      onChanged(detail);
+      toast(`已刷新关联问题（共 ${detail.links.length} 条）`);
+      removeMutation.clearError();
+    } catch (e) {
+      toast(`核对失败：${errorMessage(e)}`, true);
+    }
+  };
 
   const remove = async (linkId: string) => {
-    setBusy(true);
-    setError(null);
-    try {
-      onChanged(await api.jiraDeleteLink(issue.key, linkId));
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setBusy(false);
-      setConfirming(null);
-    }
+    const detail = await removeMutation.run(() => api.jiraDeleteLink(issue.key, linkId));
+    setConfirming(null);
+    if (detail) onChanged(detail);
   };
 
   return (
@@ -211,7 +216,7 @@ export function Links({ issue, onChanged }: { issue: IssueDetail; onChanged: (de
           关联问题 {issue.links.length > 0 && <span className="count">{issue.links.length}</span>}
         </h2>
         {!adding && (
-          <button className="btn" onClick={() => setAdding(true)}>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
             <Plus size={14} />
             添加链接
           </button>
@@ -221,13 +226,14 @@ export function Links({ issue, onChanged }: { issue: IssueDetail; onChanged: (de
         <LinkForm
           issueKey={issue.key}
           onCancel={() => setAdding(false)}
+          onPartial={onChanged}
           onDone={(detail) => {
             setAdding(false);
             onChanged(detail);
           }}
         />
       )}
-      {error && <ErrorBox message={error} />}
+      {removeMutation.error && <ExternalWriteError message={removeMutation.error} ambiguous={removeMutation.ambiguous} onVerify={() => void verifyLinks()} verifyLabel="刷新关联核对" />}
       {issue.links.length > 0 ? (
         <ul className="links">
           {issue.links.map((l) => (
@@ -238,15 +244,15 @@ export function Links({ issue, onChanged }: { issue: IssueDetail; onChanged: (de
               actions={
                 confirming === l.id ? (
                   <span className="inline-confirm">
-                    <button className="btn danger small-btn" disabled={busy} onClick={() => remove(l.id)}>
-                      删除链接
+                    <button type="button" className="btn danger small-btn" disabled={removeMutation.busy} onClick={() => void remove(l.id)}>
+                      {removeMutation.busy ? "删除中…" : "删除链接"}
                     </button>
-                    <button className="btn small-btn" onClick={() => setConfirming(null)}>
+                    <button type="button" className="btn small-btn" disabled={removeMutation.busy} onClick={() => setConfirming(null)}>
                       取消
                     </button>
                   </span>
                 ) : (
-                  <button className="btn subtle icon" title="删除链接" onClick={() => setConfirming(l.id)}>
+                  <button type="button" className="btn subtle icon" title="删除链接" aria-label={`删除与 ${l.key} 的链接`} onClick={() => setConfirming(l.id)}>
                     <X size={14} />
                   </button>
                 )
@@ -263,23 +269,28 @@ export function Links({ issue, onChanged }: { issue: IssueDetail; onChanged: (de
 
 let linkTypesCache: LinkType[] | null = null;
 
-function LinkForm({ issueKey, onCancel, onDone }: { issueKey: string; onCancel: () => void; onDone: (detail: IssueDetail) => void }) {
+function LinkForm({ issueKey, onCancel, onPartial, onDone }: { issueKey: string; onCancel: () => void; onPartial: (detail: IssueDetail) => void; onDone: (detail: IssueDetail) => void }) {
   const [types, setTypes] = useState<LinkType[] | null>(linkTypesCache);
+  const [typesError, setTypesError] = useState<string | null>(null);
   const [relation, setRelation] = useState<Relation | null>(null);
   const [targets, setTargets] = useState<IssueChoice[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const mutation = useExternalMutation();
 
-  useEffect(() => {
-    if (linkTypesCache) return;
+  const loadTypes = useCallback(() => {
+    setTypesError(null);
     api.jiraLinkTypes().then(
       (list) => {
         linkTypesCache = list;
         setTypes(list);
       },
-      (e) => setError(errorMessage(e)),
+      (e) => setTypesError(errorMessage(e)),
     );
   }, []);
+
+  useEffect(() => {
+    if (linkTypesCache) return;
+    loadTypes();
+  }, [loadTypes]);
 
   const relations: Relation[] = (types ?? []).flatMap((t) => {
     const both: Relation[] = [{ id: `${t.id}:out`, typeId: t.id, outward: true, label: t.outward }];
@@ -288,19 +299,37 @@ function LinkForm({ issueKey, onCancel, onDone }: { issueKey: string; onCancel: 
     return both;
   });
 
+  const verifyLinks = async () => {
+    try {
+      const detail = await api.jiraIssue(issueKey);
+      onPartial(detail);
+      const linkedKeys = new Set(detail.links.map((l) => l.key));
+      setTargets((prev) => prev.filter((t) => !linkedKeys.has(t.key)));
+      toast(`已刷新关联问题（共 ${detail.links.length} 条）`);
+      mutation.clearError();
+    } catch (e) {
+      toast(`核对失败：${errorMessage(e)}`, true);
+    }
+  };
+
   const save = async () => {
     if (!relation || targets.length === 0) return;
-    setSaving(true);
-    setError(null);
-    try {
-      let detail: IssueDetail | null = null;
-      for (const target of targets) {
-        detail = await api.jiraAddLink(issueKey, relation.typeId, target.key, relation.outward);
+    const queue = [...targets];
+    const succeeded = new Set<string>();
+    let latest: IssueDetail | null = null;
+    const done = await mutation.run(async () => {
+      for (const target of queue) {
+        latest = await api.jiraAddLink(issueKey, relation.typeId, target.key, relation.outward);
+        succeeded.add(target.key);
       }
-      onDone(detail!);
-    } catch (e) {
-      setError(errorMessage(e));
-      setSaving(false);
+      return latest!;
+    });
+    if (done) {
+      onDone(done);
+    } else if (succeeded.size > 0) {
+      // 剔除已成功添加的项，避免再次点击重复写入
+      setTargets((prev) => prev.filter((t) => !succeeded.has(t.key)));
+      if (latest) onPartial(latest);
     }
   };
 
@@ -342,13 +371,14 @@ function LinkForm({ issueKey, onCancel, onDone }: { issueKey: string; onCancel: 
           />
         </div>
       </div>
-      {error && <ErrorBox message={error} />}
+      {typesError && <ErrorBox message={typesError} onRetry={loadTypes} />}
+      {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyLinks()} verifyLabel="刷新关联核对" />}
       <div className="composer-actions">
-        <button className="btn" onClick={onCancel}>
+        <button type="button" className="btn" disabled={mutation.busy} onClick={onCancel}>
           取消
         </button>
-        <button className="btn primary" disabled={!relation || targets.length === 0 || saving} onClick={save}>
-          {saving ? "添加中…" : "添加链接"}
+        <button type="button" className="btn primary" disabled={!relation || targets.length === 0 || mutation.busy} onClick={() => void save()}>
+          {mutation.busy ? "添加中…" : "添加链接"}
         </button>
       </div>
     </div>

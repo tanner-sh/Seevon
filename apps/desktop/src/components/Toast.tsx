@@ -76,11 +76,11 @@ export function Toasts() {
 
   if (items.length === 0 && progress.length === 0) return null;
   return (
-    <div className="toasts" role="status">
+    <div className="toasts">
       {progress.map((p) => {
         const pct = p.fraction !== null ? Math.round(Math.max(0, Math.min(1, p.fraction)) * 100) : null;
         return (
-          <div key={p.id} className="toast toast-progress">
+          <div key={p.id} className="toast toast-progress" role="status">
             <div className="toast-progress-row">
               <span className="ellipsis">{p.message}</span>
               {pct !== null && <span className="toast-pct">{pct}%</span>}
@@ -92,9 +92,20 @@ export function Toasts() {
         );
       })}
       {items.map((t) => (
-        <div key={t.id} className={`toast${t.error ? " error" : ""}`}>
+        <div key={t.id} className={`toast${t.error ? " error" : ""}`} role={t.error ? "alert" : "status"}>
           {t.message}
-          {t.action && <button className="transfer-link" onClick={() => { t.action?.run(); setItems((list) => list.filter((i) => i.id !== t.id)); }}>{t.action.label}</button>}
+          {t.action && (
+            <button
+              type="button"
+              className="transfer-link"
+              onClick={() => {
+                t.action?.run();
+                setItems((list) => list.filter((i) => i.id !== t.id));
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
         </div>
       ))}
     </div>

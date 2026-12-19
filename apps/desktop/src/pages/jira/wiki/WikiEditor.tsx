@@ -57,7 +57,14 @@ const PENDING_PREFIX = "https://pending.seevon.invalid/";
 
 const FORMAT_KEYS: Record<string, string> = { b: "bold", i: "italic", u: "underline" };
 
-const COLORS = ["#de350b", "#ff991f", "#00875a", "#0065ff", "#6554c0", "#97a0af"];
+const COLORS: readonly [string, string][] = [
+  ["#de350b", "红色"],
+  ["#ff991f", "橙色"],
+  ["#00875a", "绿色"],
+  ["#0065ff", "蓝色"],
+  ["#6554c0", "紫色"],
+  ["#97a0af", "灰色"],
+];
 
 interface Props {
   value: string;
@@ -68,9 +75,10 @@ interface Props {
   onImage?: (image: PendingImage) => void;
   minHeight?: number;
   placeholder?: string;
+  ariaLabel?: string;
   /** 放在模式切换按钮旁的额外内容（例如评论的发送按钮）。 */
   footer?: ReactNode;
-  onSubmitShortcut?: () => void;
+  onSubmitShortcut?: (latestValue: string) => void;
 }
 
 /**
@@ -166,12 +174,13 @@ export function WikiEditor(props: Props) {
 
   // ---------- 可视化 → wiki ----------
 
-  const convert = useCallback(() => {
+  const convert = useCallback((): string | null => {
     const editor = editorRef.current;
-    if (!editor) return;
+    if (!editor) return null;
     const wiki = htmlToWiki(editor);
     emitted.current = wiki;
     onChange(wiki);
+    return wiki;
   }, [onChange]);
 
   const schedule = () => {
@@ -182,16 +191,42 @@ export function WikiEditor(props: Props) {
     }, 250);
   };
 
-  /** 立即提交尚未转换的修改（失去焦点、切换模式时）。 */
-  const flush = () => {
+  /** 立即提交尚未转换的修改（失去焦点、切换模式、快捷键提交时），并返回最新 wiki 字符串。 */
+  const flush = (): string => {
     if (timer.current) {
       window.clearTimeout(timer.current);
       timer.current = null;
-      convert();
+      return convert() ?? emitted.current ?? value;
     }
+    return mode === "text" ? (textRef.current?.value ?? value) : (emitted.current ?? value);
   };
 
-  useEffect(() => () => flush(), []);
+  useEffect(() => () => {
+    void flush();
+  }, []);
+
+  useEffect(() => {
+    if (!colorOpen && !linkOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if ((e.target as HTMLElement | null)?.closest(".tool-popover-anchor")) return;
+      setColorOpen(false);
+      setLinkOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setColorOpen(false);
+      setLinkOpen(false);
+      editorRef.current?.focus();
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [colorOpen, linkOpen]);
 
   // ---------- @提及 ----------
 
@@ -205,7 +240,7 @@ export function WikiEditor(props: Props) {
     range.setStart(node, sel.anchorOffset - match[1].length - 1);
     range.setEnd(node, sel.anchorOffset);
     const rect = range.getBoundingClientRect();
-    setMention({ query: match[1], x: rect.left, y: rect.bottom, range });
+    setMention({ query: match[1], x: rect.left, y: rect.bottom, yTop: rect.top, range });
   };
 
   const detectTextMention = () => {
@@ -213,9 +248,9 @@ export function WikiEditor(props: Props) {
     if (!area || area.selectionStart !== area.selectionEnd) return setMention(null);
     const match = MENTION_RE.exec(area.value.slice(0, area.selectionStart));
     if (!match) return setMention(null);
-    // 文本框里拿不到光标坐标，显示在输入框下方
+    // 文本框里拿不到光标坐标，显示在输入框上下方
     const rect = area.getBoundingClientRect();
-    setMention({ query: match[1], x: rect.left + 8, y: rect.bottom, start: area.selectionStart - match[1].length - 1, end: area.selectionStart });
+    setMention({ query: match[1], x: rect.left + 8, y: rect.bottom, yTop: rect.top, start: area.selectionStart - match[1].length - 1, end: area.selectionStart });
   };
 
   const insertMention = (user: UserRef) => {
@@ -259,6 +294,38 @@ export function WikiEditor(props: Props) {
     if (!editorRef.current?.contains(document.activeElement)) restoreSelection();
     editorRef.current?.focus();
     document.execCommand(command, false, arg);
+    schedule();
+  };
+
+  /** 清除选区文字颜色而不写入固定 #000000，确保深浅主题下均跟随 --text。 */
+  const clearTextColor = () => {
+    if (!editorRef.current?.contains(document.activeElement)) restoreSelection();
+    const editor = editorRef.current;
+    editor?.focus();
+    const sel = window.getSelection();
+    if (!editor || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (range.collapsed) {
+      document.execCommand("removeFormat", false);
+      schedule();
+      return;
+    }
+    const fragment = range.extractContents();
+    fragment.querySelectorAll<HTMLElement>("[style], font[color]").forEach((el) => {
+      el.style.removeProperty("color");
+      if (el.getAttribute("style") === "") el.removeAttribute("style");
+      if (el.tagName === "FONT") el.removeAttribute("color");
+    });
+    range.insertNode(fragment);
+    let ancestor: Node | null = range.commonAncestorContainer;
+    while (ancestor && ancestor !== editor) {
+      if (ancestor instanceof HTMLElement) {
+        ancestor.style.removeProperty("color");
+        if (ancestor.getAttribute("style") === "") ancestor.removeAttribute("style");
+        if (ancestor.tagName === "FONT") ancestor.removeAttribute("color");
+      }
+      ancestor = ancestor.parentNode;
+    }
     schedule();
   };
 
@@ -401,15 +468,16 @@ export function WikiEditor(props: Props) {
   ];
 
   return (
-    <div ref={rootRef} className={`wiki-editor${mode === "text" ? " text-mode" : ""}`} data-file-drop={canDrop ? "插入到编辑区，保存时作为附件上传" : undefined}>
+    <div ref={rootRef} className={`wiki-editor jira-wiki-editor${mode === "text" ? " text-mode" : ""}`} data-file-drop={canDrop ? "插入到编辑区，保存时作为附件上传" : undefined}>
       {mode === "visual" && (
         // 点击工具栏时保留编辑区里的选区；下拉框和输入框需要正常获得焦点
-        <div className="wiki-toolbar" onMouseDown={(e) => !["INPUT", "SELECT", "OPTION"].includes((e.target as HTMLElement).tagName) && e.preventDefault()}>
+        <div className="wiki-toolbar jira-wiki-toolbar" onMouseDown={(e) => !["INPUT", "SELECT", "OPTION"].includes((e.target as HTMLElement).tagName) && e.preventDefault()}>
           <span className="tool-select">
             <Heading size={15} />
             <select
               value=""
               title="段落格式"
+              aria-label="段落格式"
               onChange={(e) => {
                 exec("formatBlock", e.target.value);
                 e.target.value = "";
@@ -427,36 +495,37 @@ export function WikiEditor(props: Props) {
           </span>
           <span className="tool-sep" />
           {tools.map((t) => (
-            <button key={t.title} type="button" className="tool" title={t.title} onClick={t.run}>
+            <button key={t.title} type="button" className="tool" title={t.title} aria-label={t.title} onClick={t.run}>
               {t.icon}
             </button>
           ))}
           <span className="tool-popover-anchor">
-            <button type="button" className="tool" title="文字颜色" onClick={() => setColorOpen((v) => !v)}>
+            <button type="button" className="tool" title="文字颜色" aria-label="文字颜色" aria-expanded={colorOpen} onClick={() => { setLinkOpen(false); setColorOpen((v) => !v); }}>
               <Palette size={15} />
             </button>
             {colorOpen && (
               <span className="tool-popover colors">
-                {COLORS.map((c) => (
+                {COLORS.map(([hex, label]) => (
                   <button
-                    key={c}
+                    key={hex}
                     type="button"
-                    style={{ background: c }}
-                    title={c}
+                    style={{ background: hex }}
+                    title={label}
+                    aria-label={`文字颜色：${label}`}
                     onClick={() => {
                       setColorOpen(false);
-                      exec("foreColor", c);
+                      exec("foreColor", hex);
                     }}
                   />
                 ))}
-                <button type="button" className="clear-color" title="默认颜色" onClick={() => (setColorOpen(false), exec("foreColor", "#000000"))}>
+                <button type="button" className="clear-color" title="清除文字颜色" aria-label="清除文字颜色" onClick={() => { setColorOpen(false); clearTextColor(); }}>
                   ×
                 </button>
               </span>
             )}
           </span>
           <span className="tool-popover-anchor">
-            <button type="button" className="tool" title="链接" onClick={() => setLinkOpen((v) => !v)}>
+            <button type="button" className="tool" title="插入链接" aria-label="插入链接" aria-expanded={linkOpen} onClick={() => { rememberSelection(); setColorOpen(false); setLinkOpen((v) => !v); }}>
               <Link2 size={15} />
             </button>
             {linkOpen && (
@@ -474,7 +543,7 @@ export function WikiEditor(props: Props) {
           </span>
           <span className="tool-sep" />
           {blockTools.map((t) => (
-            <button key={t.title} type="button" className="tool" title={t.title} onClick={t.run}>
+            <button key={t.title} type="button" className="tool" title={t.title} aria-label={t.title} onClick={t.run}>
               {t.icon}
             </button>
           ))}
@@ -488,6 +557,9 @@ export function WikiEditor(props: Props) {
           className="wiki-visual rich"
           contentEditable
           suppressContentEditableWarning
+          role="textbox"
+          aria-multiline="true"
+          aria-label={props.ariaLabel ?? props.placeholder ?? "Jira 富文本编辑区"}
           style={{ minHeight: props.minHeight ?? 120 }}
           data-placeholder={props.placeholder}
           onInput={() => {
@@ -496,7 +568,7 @@ export function WikiEditor(props: Props) {
           }}
           onBlur={() => {
             rememberSelection();
-            flush();
+            void flush();
             // 点击候选人时先失去焦点，稍后再关闭
             window.setTimeout(() => setMention(null), 150);
           }}
@@ -513,8 +585,8 @@ export function WikiEditor(props: Props) {
             const mod = e.metaKey || e.ctrlKey;
             if (e.key === "Enter" && mod && props.onSubmitShortcut) {
               e.preventDefault();
-              flush();
-              props.onSubmitShortcut();
+              const latest = flush();
+              props.onSubmitShortcut(latest);
               return;
             }
             // 应用没有“格式”菜单，WebView 不会自动响应这些快捷键
@@ -531,6 +603,7 @@ export function WikiEditor(props: Props) {
           className="wiki-text"
           value={value}
           placeholder={props.placeholder}
+          aria-label={props.ariaLabel ?? props.placeholder ?? "Jira Wiki 文本编辑区"}
           style={{ minHeight: props.minHeight ?? 120 }}
           onChange={(e) => {
             emitted.current = e.target.value;
@@ -542,13 +615,13 @@ export function WikiEditor(props: Props) {
             if (mention && mentionRef.current?.onKey(e)) return;
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && props.onSubmitShortcut) {
               e.preventDefault();
-              props.onSubmitShortcut();
+              props.onSubmitShortcut(e.currentTarget.value);
             }
           }}
         />
       )}
 
-      {mention && <MentionPopup ref={mentionRef} query={mention.query} x={mention.x} y={mention.y} issueKey={issueKey} onPick={insertMention} onClose={() => setMention(null)} />}
+      {mention && <MentionPopup ref={mentionRef} query={mention.query} x={mention.x} y={mention.y} yTop={mention.yTop} issueKey={issueKey} onPick={insertMention} onClose={() => setMention(null)} />}
 
       {warning && mode === "visual" && <div className="wiki-note warn">{warning}</div>}
       {error && <div className="wiki-note error">{error}</div>}
@@ -576,6 +649,7 @@ interface Mention {
   query: string;
   x: number;
   y: number;
+  yTop: number;
   /** 可视化模式：要替换的“@关键词” */
   range?: Range;
   /** 文本模式：要替换的字符范围 */
@@ -588,27 +662,35 @@ interface MentionHandle {
   onKey: (e: React.KeyboardEvent) => boolean;
 }
 
-const MentionPopup = forwardRef<MentionHandle, { query: string; x: number; y: number; issueKey: string | null; onPick: (user: UserRef) => void; onClose: () => void }>(function MentionPopup(
-  { query, x, y, issueKey, onPick, onClose },
+const MentionPopup = forwardRef<MentionHandle, { query: string; x: number; y: number; yTop: number; issueKey: string | null; onPick: (user: UserRef) => void; onClose: () => void }>(function MentionPopup(
+  { query, x, y, yTop, issueKey, onPick, onClose },
   ref,
 ) {
   const [users, setUsers] = useState<UserRef[]>([]);
+  const [searching, setSearching] = useState(false);
   const [active, setActive] = useState(0);
   const pageActive = usePageActive();
   useEffect(() => {
     if (!query) {
       setUsers([]);
+      setSearching(false);
       return;
     }
     let alive = true;
+    setSearching(true);
     const timer = window.setTimeout(() => {
       api.jiraFindUsers(query, "mention", issueKey, null).then(
         (list) => {
           if (!alive) return;
           setUsers(list.slice(0, 8));
           setActive(0);
+          setSearching(false);
         },
-        () => alive && setUsers([]),
+        () => {
+          if (!alive) return;
+          setUsers([]);
+          setSearching(false);
+        },
       );
     }, 200);
     return () => {
@@ -622,6 +704,7 @@ const MentionPopup = forwardRef<MentionHandle, { query: string; x: number; y: nu
       if (e.nativeEvent.isComposing) return false;
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
         return true;
       }
@@ -640,12 +723,20 @@ const MentionPopup = forwardRef<MentionHandle, { query: string; x: number; y: nu
     },
   }));
 
-  // 放到 body 下，不受对话框的裁剪和定位影响；所以所在页面隐藏时要自己隐藏
+  // 放到 body 下，不受对话框的裁剪和定位影响；下方空间不足时自动向上翻转
   if (!pageActive) return null;
+  const below = window.innerHeight - y - 12;
+  const above = yTop - 12;
+  const flipUp = below < 220 && above > below;
+  const left = Math.max(8, Math.min(x, window.innerWidth - 258));
+  const posStyle = flipUp
+    ? { left, bottom: window.innerHeight - yTop + 4, maxHeight: Math.min(240, Math.max(80, above)) }
+    : { left, top: y + 4, maxHeight: Math.min(240, Math.max(80, below)) };
   return createPortal(
-    <div className="mention-popup" style={{ left: Math.min(x, window.innerWidth - 260), top: y + 4 }} onMouseDown={(e) => e.preventDefault()}>
+    <div className="mention-popup" style={posStyle} onMouseDown={(e) => e.preventDefault()}>
       {!query && <div className="muted small mention-hint">输入姓名或用户名</div>}
-      {query && users.length === 0 && <div className="muted small mention-hint">没有匹配的用户</div>}
+      {query && searching && users.length === 0 && <div className="muted small mention-hint">搜索中…</div>}
+      {query && !searching && users.length === 0 && <div className="muted small mention-hint">没有匹配的用户</div>}
       {users.map((u, i) => (
         <button key={u.name} type="button" className={i === active ? "active" : ""} onMouseEnter={() => setActive(i)} onClick={() => onPick(u)}>
           <span>{u.displayName}</span>
@@ -664,12 +755,17 @@ function LinkPopover({ onSubmit, onCancel }: { onSubmit: (url: string) => void; 
       <input
         autoFocus
         value={url}
+        aria-label="链接地址"
         onChange={(e) => setUrl(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
             if (/^(https?|mailto):/.test(url.trim())) onSubmit(url.trim());
-          } else if (e.key === "Escape") onCancel();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            onCancel();
+          }
         }}
       />
       <button type="button" className="btn small-btn" disabled={!/^(https?|mailto):/.test(url.trim())} onClick={() => onSubmit(url.trim())}>
