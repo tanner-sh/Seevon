@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   BookOpen,
   BookText,
@@ -10,8 +11,7 @@ import {
   LayoutDashboard,
   NotepadText,
   PackageCheck,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
   Plug,
   Search,
   Settings2,
@@ -22,7 +22,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { Spinner } from "./components/common";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MenuHost } from "./components/MenuHost";
-import { api, NAVIGATE_MAIN_EVENT, TASKS_EVENT, TRAY_EVENT } from "./api";
+import { api, isDesktopRuntime, NAVIGATE_MAIN_EVENT, TASKS_EVENT, TRAY_EVENT } from "./api";
 import { hasActiveModal } from "./lib/useOverlayFocus";
 import { countMyIssues } from "./lib/notify";
 import { ACTIVITY_INTERVAL_MS, pollActivity } from "./lib/activity";
@@ -165,6 +165,28 @@ function Shell() {
   }, [sidebarHidden]);
 
   useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const win = getCurrentWindow();
+    const syncFullscreen = () => {
+      void win.isFullscreen().then((fs) => {
+        if (!disposed) document.documentElement.classList.toggle("fullscreen", fs);
+      }).catch(() => {});
+    };
+    syncFullscreen();
+    void win.onResized(syncFullscreen).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+      document.documentElement.classList.remove("fullscreen");
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || !(e.metaKey || e.ctrlKey)) return;
       if (e.key.toLowerCase() === "k") {
@@ -293,14 +315,16 @@ function Shell() {
             title={sidebarAction}
             onClick={() => setSidebarHidden((hidden) => !hidden)}
           >
-            {sidebarHidden ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            <PanelLeft size={16} strokeWidth={1.75} />
           </button>
-          <TransferPanel />
         </div>
         <div className="toolbar-main">
           <div className="toolbar-title">{pageTitle(current.page)}</div>
           <div className="toolbar-slot" ref={setToolbarSlot} />
-          <WebLoginNotice />
+          <div className="toolbar-utilities">
+            <WebLoginNotice />
+            <TransferPanel />
+          </div>
         </div>
       </header>
       <nav id="main-navigation" className="sidebar" aria-label="主导航" hidden={sidebarHidden}>

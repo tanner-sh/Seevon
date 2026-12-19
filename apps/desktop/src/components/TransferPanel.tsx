@@ -29,6 +29,7 @@ export function TransferPanel() {
   const { navigate } = useNav();
   const { count, paused, uploads, downloads } = toolbarStatus(rows);
   const failed = rows.filter(needsAction).length;
+  const triggerTone = failed > 0 ? " is-alert" : count ? " is-active" : paused > 0 ? " is-paused" : "";
   const summary = `文件传输 · 下载 ${downloads} · 上传 ${uploads} · 已暂停 ${paused} · 需处理 ${failed}`;
   const list = rows.filter((r) => [true, !r.upload, r.upload, needsAction(r)][tab])
     .sort((a, b) => group(a) - group(b) || b.ended - a.ended);
@@ -75,7 +76,7 @@ export function TransferPanel() {
       <button
         type="button"
         ref={trigger}
-        className="btn subtle transfer-trigger"
+        className={`btn subtle transfer-trigger${triggerTone}`}
         aria-label={summary}
         aria-expanded={open}
         title={summary}
@@ -85,7 +86,7 @@ export function TransferPanel() {
           setOpen(!open);
         }}
       >
-        <ArrowUpDown size={16} />
+        <ArrowUpDown size={15} strokeWidth={1.8} />
         {(count || paused > 0) && (
           <span className="transfer-counts">
             {count && <span>{badge(count)}</span>}
@@ -193,7 +194,7 @@ export function TransferPanel() {
                     {r.phase === "uncertain" && <button type="button" className="transfer-action" onClick={action("verified")}>已核对，附件存在</button>}
                     {r.error.includes("网页登录") && <button type="button" className="transfer-action" onClick={guarded(() => api.webLogin(r.service))}>重新登录</button>}
                     {r.error.includes("Token") && (
-                      <button type="button" className="transfer-action" onClick={() => { close(); navigate({ page: "settings" }); }}>
+                      <button type="button" className="transfer-action" onClick={() => { close(); navigate({ page: "settings", anchor: r.service }); }}>
                         连接设置
                       </button>
                     )}

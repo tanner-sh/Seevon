@@ -11,21 +11,36 @@
   user-select: none;
 }
 
-/* 全局控件留在侧栏上方；保持弹性宽度并预留间距，避免传输计数推移或碰撞标题 */
+/* 侧栏开关对齐侧栏右缘（与搜索框右侧齐平）；收起侧栏时保持固定单按钮宽度，避免标题水平抖动 */
 .toolbar-global {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex: 0 0 var(--sidebar-width);
   min-width: 0;
-  padding: 0 8px 0 12px;
+  padding: 0 10px 0 12px;
   pointer-events: none;
 }
 html.mac .toolbar-global { padding-left: 84px; }
-.sidebar-hidden .toolbar-global { flex: 0 0 auto; }
+html.mac.fullscreen .toolbar-global { padding-left: 12px; }
+.sidebar-hidden .toolbar-global {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  padding-right: 0;
+}
+.sidebar-hidden .toolbar-global::after {
+  content: "";
+  width: 1px;
+  height: 16px;
+  margin-left: 10px;
+  background: var(--hairline);
+  flex-shrink: 0;
+}
 .toolbar-global > .sidebar-toggle { pointer-events: auto; }
 .shell-toolbar .sidebar-toggle { width: var(--ctl-h); height: var(--ctl-h); border-radius: 8px; color: var(--muted); }
 .shell-toolbar .sidebar-toggle:hover:not(:disabled) { color: var(--text); }
+html.mac .shell-toolbar .sidebar-toggle:hover:not(:disabled) { background: var(--fill); color: var(--text); }
 
 /* 顶栏内容区上方：空白处可拖动窗口，只有内部控件接收鼠标事件 */
 .toolbar-main {
@@ -33,12 +48,28 @@ html.mac .toolbar-global { padding-left: 84px; }
   align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 0 14px 0 var(--page-pad-x);
   min-width: 0;
   pointer-events: none;
 }
-.toolbar-main > .web-login-notice { pointer-events: auto; flex-shrink: 0; }
+.sidebar-hidden .toolbar-main { padding-left: 12px; }
+.toolbar-utilities {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.toolbar-slot:has(.toolbar-actions) + .toolbar-utilities::before {
+  content: "";
+  width: 1px;
+  height: 16px;
+  margin-right: 2px;
+  background: var(--hairline);
+  flex-shrink: 0;
+}
+.toolbar-utilities > .web-login-notice { pointer-events: auto; flex-shrink: 0; }
 .toolbar-title { flex-shrink: 0; font-size: 15px; font-weight: 650; letter-spacing: -0.01em; color: var(--text); white-space: nowrap; }
 
 .web-login-notice { position: relative; }
@@ -190,24 +221,69 @@ html.mac .sidebar { background: transparent; }
 .palette-footer { display: flex; align-items: center; gap: 12px; padding: 8px 20px; border-top: 1px solid var(--border); }
 
 /* 全局文件传输浮层 */
-.transfer-root { position: relative; z-index: 1; flex: 0 1 auto; min-width: var(--ctl-h); pointer-events: none; }
-.toolbar-global .transfer-trigger {
+.transfer-root { position: relative; z-index: 1; flex: 0 0 auto; min-width: var(--ctl-h); pointer-events: none; }
+.shell-toolbar .transfer-trigger {
   position: relative;
   min-width: var(--ctl-h);
   height: var(--ctl-h);
-  padding: 0 6px;
-  gap: 4px;
-  font-size: 11px;
+  padding: 0;
+  gap: 5px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
-.transfer-trigger[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }
-.transfer-trigger-alert { display: inline-flex; align-items: center; gap: 2px; color: var(--warn); font-weight: 600; }
+.shell-toolbar .transfer-trigger:hover:not(:disabled) { color: var(--text); }
+.shell-toolbar .transfer-trigger.is-active,
+.shell-toolbar .transfer-trigger.is-paused,
+.shell-toolbar .transfer-trigger.is-alert {
+  padding: 0 9px;
+  border-radius: 999px;
+}
+.shell-toolbar .transfer-trigger.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 550;
+}
+.shell-toolbar .transfer-trigger.is-active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.shell-toolbar .transfer-trigger.is-paused {
+  background: var(--fill);
+  color: var(--text-2);
+}
+.shell-toolbar .transfer-trigger.is-paused:hover:not(:disabled) {
+  background: var(--fill-strong);
+  color: var(--text);
+}
+.shell-toolbar .transfer-trigger.is-alert {
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 600;
+}
+.shell-toolbar .transfer-trigger.is-alert:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+}
+.shell-toolbar .transfer-trigger[aria-expanded="true"],
+.shell-toolbar .transfer-trigger[aria-expanded="true"]:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.shell-toolbar .transfer-trigger.is-alert[aria-expanded="true"],
+.shell-toolbar .transfer-trigger.is-alert[aria-expanded="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--warn);
+}
+.transfer-trigger-alert { display: inline-flex; align-items: center; gap: 3px; color: var(--warn); font-weight: 600; }
 .transfer-panel {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
-  width: min(410px, calc(100vw - 130px));
+  right: 0;
+  width: min(410px, calc(100vw - 28px));
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -265,5 +341,6 @@ html.mac .sidebar { background: transparent; }
 .transfer-actions { justify-content: flex-end; flex-wrap: wrap; margin-right: -6px; }
 .transfer-actions:empty { display: none; }
 .transfer-card-btn:has(small) { width: auto; padding-inline: 4px; color: var(--accent); font-variant-numeric: tabular-nums; }
-.transfer-counts { display: grid; justify-items: start; line-height: 12px; }
+.transfer-counts { display: inline-flex; align-items: center; gap: 5px; line-height: 1; }
 .transfer-paused { display: inline-flex; gap: 2px; align-items: center; color: var(--muted); }
+.transfer-trigger.is-alert .transfer-paused { color: inherit; opacity: 0.85; }
