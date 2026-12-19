@@ -11,7 +11,7 @@ import {
   type IntelligenceConfig,
   type PermissionMode,
 } from "../../api";
-import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
+import { Badge, ErrorBox, SettingsCardSkeleton, SettingsRow, SettingsSectionHeader, StatusBadge, SwitchRow } from "../../components/common";
 import { toast } from "../../components/Toast";
 import { CHECKOUT_MODE_LABELS, PERMISSION_MODE_LABELS } from "../intelligence/taskPresentation";
 
@@ -110,27 +110,52 @@ export function IntelligenceSettingsCard() {
     );
   }
 
+  const transportLabel =
+    daemon.transport === "unix"
+      ? "Unix Socket"
+      : daemon.transport === "tcp"
+        ? "Local TCP"
+        : daemon.transport;
+  const workspaceDirty = workspaceDraft.trim() !== config.defaultWorkspacePath.trim();
+
   return (
     <div className="card">
-      <SettingsSectionHeader icon={<Cpu size={16} />} title="自主执行与守护进程" description={description} />
+      <SettingsSectionHeader
+        icon={<Cpu size={16} />}
+        title="自主执行与守护进程"
+        description={description}
+        actions={
+          <StatusBadge tone={daemon.online ? "ok" : "neutral"}>
+            {daemon.online ? "运行中" : "未运行"}
+          </StatusBadge>
+        }
+      />
 
-      <div className="field settings-field-top">
-        <span>守护进程状态</span>
-        <div className="grow">
-          <div className="settings-row-wrap">
-            <span className="session-state">
-              <span className={`dot ${daemon.online ? "ok" : ""}`} />
-              {daemon.online
-                ? `运行中${daemon.pid ? ` · PID ${daemon.pid}` : ""} · 活跃任务 ${daemon.activeTasks}`
-                : "未运行（桌面端内进程兜底执行）"}
-            </span>
-            {daemon.startedAt && daemon.online && (
-              <span className="muted small">启动于 <Time value={daemon.startedAt} /></span>
+      <SettingsRow
+        title="守护进程状态"
+        description={
+          <span className="settings-status-meta">
+            {daemon.online ? (
+              <>
+                {daemon.pid && <span className="tabular-nums">PID {daemon.pid}</span>}
+                <span className="tabular-nums">活跃任务 {daemon.activeTasks}</span>
+                {daemon.startedAt && (
+                  <span>
+                    启动于 <Time value={daemon.startedAt} />
+                  </span>
+                )}
+                {transportLabel && <Badge size="sm">{transportLabel}</Badge>}
+              </>
+            ) : (
+              <span>未运行（桌面端内进程兜底执行）</span>
             )}
-            <span className="spacer" />
+          </span>
+        }
+        control={
+          <div className="row-actions">
             <button
               type="button"
-              className="btn subtle small-btn"
+              className="btn subtle"
               disabled={busy}
               onClick={() => void controlDaemon("refresh")}
             >
@@ -139,7 +164,7 @@ export function IntelligenceSettingsCard() {
             {daemon.online ? (
               <button
                 type="button"
-                className="btn small-btn"
+                className="btn"
                 disabled={busy}
                 onClick={() => void controlDaemon("stop")}
               >
@@ -148,7 +173,7 @@ export function IntelligenceSettingsCard() {
             ) : (
               <button
                 type="button"
-                className="btn small-btn"
+                className="btn"
                 disabled={busy}
                 onClick={() => void controlDaemon("start")}
               >
@@ -156,11 +181,8 @@ export function IntelligenceSettingsCard() {
               </button>
             )}
           </div>
-          {daemon.transport && (
-            <code className="path-code settings-path-block">{daemon.transport}</code>
-          )}
-        </div>
-      </div>
+        }
+      />
 
       <div className="card-section">
         <SwitchRow
@@ -193,12 +215,24 @@ export function IntelligenceSettingsCard() {
               value={workspaceDraft}
               placeholder="留空则在每次创建任务时按需选择或使用临时沙箱"
               onChange={(e) => setWorkspaceDraft(e.target.value)}
-              onBlur={() => {
-                if (workspaceDraft.trim() !== config.defaultWorkspacePath.trim()) {
-                  void updateConfig({ ...config, defaultWorkspacePath: workspaceDraft.trim() });
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && workspaceDirty && !busy) {
+                  void updateConfig({ ...config, defaultWorkspacePath: workspaceDraft.trim() }, "已更新默认工作区");
                 }
               }}
             />
+            {workspaceDirty && (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy}
+                onClick={() =>
+                  void updateConfig({ ...config, defaultWorkspacePath: workspaceDraft.trim() }, "已更新默认工作区")
+                }
+              >
+                保存
+              </button>
+            )}
             <button
               type="button"
               className="btn"
@@ -219,23 +253,31 @@ export function IntelligenceSettingsCard() {
           </div>
         </div>
 
-        <div className="field">
-          <span>默认检出策略</span>
-          <select
-            value={config.defaultCheckoutMode}
-            disabled={busy}
-            onChange={(e) => void updateConfig({ ...config, defaultCheckoutMode: e.target.value as CheckoutMode })}
-          >
-            {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[]).map((mode) => (
-              <option key={mode} value={mode}>{CHECKOUT_MODE_LABELS[mode]}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="field settings-field-top">
-          <span>默认权限门禁</span>
-          <div className="grow">
+        <SettingsRow
+          title="默认检出策略"
+          description="新建自主任务时默认采用的工作区隔离方式"
+          control={
             <select
+              className="settings-select-auto"
+              aria-label="默认检出策略"
+              value={config.defaultCheckoutMode}
+              disabled={busy}
+              onChange={(e) => void updateConfig({ ...config, defaultCheckoutMode: e.target.value as CheckoutMode })}
+            >
+              {(Object.keys(CHECKOUT_MODE_LABELS) as CheckoutMode[]).map((mode) => (
+                <option key={mode} value={mode}>{CHECKOUT_MODE_LABELS[mode]}</option>
+              ))}
+            </select>
+          }
+        />
+
+        <SettingsRow
+          title="默认权限门禁"
+          description="受控全自动可在隔离区内读取、编辑并运行白名单命令；原目录使用逐步审批，发布仍需确认"
+          control={
+            <select
+              className="settings-select-auto"
+              aria-label="默认权限门禁"
               value={config.defaultPermissionMode}
               disabled={busy}
               onChange={(e) => void updateConfig({ ...config, defaultPermissionMode: e.target.value as PermissionMode })}
@@ -244,11 +286,8 @@ export function IntelligenceSettingsCard() {
                 <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode]}</option>
               ))}
             </select>
-            <p className="muted small settings-clear-check">
-              受控全自动可在隔离区内读取、编辑，运行白名单中的常用构建和测试命令。原目录使用逐步审批，发布仍需确认。
-            </p>
-          </div>
-        </div>
+          }
+        />
       </div>
 
       <div className="card-section">
@@ -273,7 +312,7 @@ export function IntelligenceSettingsCard() {
           <div className="card-actions">
             <button
               type="button"
-              className="btn primary small-btn"
+              className="btn primary"
               disabled={busy}
               onClick={() => {
                 const parsed = parseCommandLines(commandsText);
@@ -285,7 +324,7 @@ export function IntelligenceSettingsCard() {
             </button>
             <button
               type="button"
-              className="btn subtle small-btn"
+              className="btn subtle"
               disabled={busy}
               onClick={() => {
                 setCommandsText(formatCommandLines(config.approvedValidationCommands));

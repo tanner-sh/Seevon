@@ -102,7 +102,7 @@ export function StatsPage() {
   if (!isReady("jira")) {
     return (
       <section className="page">
-        <NotConfigured label="Jira" onOpenSettings={() => navigate({ page: "settings" })} />
+        <NotConfigured label="Jira" onOpenSettings={() => navigate({ page: "settings", anchor: "jira" })} />
       </section>
     );
   }

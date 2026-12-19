@@ -107,7 +107,7 @@ export function WeeklyPage() {
     return (
       <section className="page">
         <PageHeader title="周报" />
-        <NotConfigured label="Wiki 或周报页面" onOpenSettings={() => navigate({ page: "settings" })} />
+        <NotConfigured label="Wiki 或周报页面" onOpenSettings={() => navigate({ page: "settings", anchor: "weekly" })} />
       </section>
     );
   }

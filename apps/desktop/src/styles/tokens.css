@@ -149,13 +149,74 @@ html[data-density="comfortable"] {
   --input-h: 32px;
 }
 
-html.mac { --accent: AccentColor; }
-@supports (color: AccentColorText) {
-  html.mac { --accent-text: AccentColorText; }
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1e1f22;
+  --pane: #1e1f22;
+  --toolbar: #1e1f22;
+  --surface: #2a2b2f;
+  --surface-2: #212226;
+  --control: #1e1f23;
+  --box: rgba(255, 255, 255, 0.045);
+  --box-strong: rgba(255, 255, 255, 0.07);
+  --hairline: rgba(255, 255, 255, 0.1);
+  --row-selected: color-mix(in srgb, var(--accent) 28%, transparent);
+  --fill: rgba(255, 255, 255, 0.08);
+  --fill-strong: rgba(255, 255, 255, 0.14);
+  --hover: rgba(255, 255, 255, 0.055);
+  --active: rgba(255, 255, 255, 0.1);
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --scrim: rgba(0, 0, 0, 0.52);
+  --text: #f4f4f6;
+  --text-2: #d4d5da;
+  --muted: #a2a3ad;
+  --faint: #797b86;
+  --accent: #818cf8;
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, #fff);
+  --accent-text: #10111c;
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --sidebar: #232427;
+  --ok: #30d158;
+  --ok-soft: rgba(48, 209, 88, 0.15);
+  --info: #409cff;
+  --info-soft: rgba(10, 132, 255, 0.18);
+  --warn: #ffb340;
+  --warn-soft: rgba(255, 159, 10, 0.16);
+  --error: #ff6961;
+  --error-solid: #c92a2a;
+  --error-text: #ffffff;
+  --error-soft: rgba(255, 69, 58, 0.16);
+  --star: #f5b82e;
+  --add-bg: rgba(48, 209, 88, 0.12);
+  --del-bg: rgba(255, 69, 58, 0.14);
+  --code-bg: #141519;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.38), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.58), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --surface-edge: inset 0 1px rgba(255, 255, 255, 0.06);
+  --glass: rgba(39, 40, 44, 0.8);
+  --glass-strong: rgba(42, 43, 47, 0.96);
+  --glass-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+
+  --hl-keyword: #c678dd;
+  --hl-string: #98c379;
+  --hl-comment: #8f97a6;
+  --hl-number: #d19a66;
+  --hl-title: #61afef;
+  --hl-type: #e5c07b;
+  --hl-attr: #d19a66;
+  --hl-tag: #e06c75;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  html:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #1e1f22;
     --pane: #1e1f22;
     --toolbar: #1e1f22;
@@ -214,7 +275,11 @@ html.mac { --accent: AccentColor; }
     --hl-attr: #d19a66;
     --hl-tag: #e06c75;
   }
-  html.mac { --accent: AccentColor; }
+}
+
+html.mac { --accent: AccentColor; }
+@supports (color: AccentColorText) {
+  html.mac { --accent-text: AccentColorText; }
 }
 
 /* 强制深色表面作用域：用于独立预览窗、图片查看器等固定深底容器，确保浅色主题下内部共享组件仍高对比可读 */

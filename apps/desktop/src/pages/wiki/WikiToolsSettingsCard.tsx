@@ -3,7 +3,7 @@ import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { Bell, CheckSquare, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, WIKI_INDEX_EVENT, type WikiIndexStatus, type WikiSpace, type WikiToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
-import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, StatusBadge, SwitchRow } from "../../components/common";
 
 /** 本机 Wiki 库的状态，同步过程中随进度更新。 */
 function useWikiIndexStatus(): WikiIndexStatus | null {
@@ -131,16 +131,19 @@ export function WikiToolsSettingsCard() {
           <div className="field">
             <span>状态</span>
             <div className="settings-path-row">
+              <StatusBadge tone={status?.error ? "error" : status?.running ? "info" : status && status.count > 0 ? "ok" : "neutral"}>
+                {!status ? "读取中" : status.running ? "同步中" : status.error ? "同步失败" : status.count > 0 ? "已索引" : "尚未同步"}
+              </StatusBadge>
               <span className={`small grow ${status?.error ? "error-text" : "muted"}`}>
                 {!status
                   ? "读取中…"
                   : status.running
-                    ? `正在同步${status.progress ? `：${status.progress.done}/${status.progress.total}` : "…"} · 已有 ${status.count} 个页面`
+                    ? `${status.progress ? `${status.progress.done}/${status.progress.total}` : "…"} · 已有 ${status.count} 个页面`
                     : status.error
-                      ? `同步失败：${status.error}`
+                      ? status.error
                       : status.count > 0
                         ? `${status.count} 个页面 · ${status.spaces.length} 个空间${status.lastSync ? ` · ${formatTime(status.lastSync)} 同步` : ""}`
-                        : "尚未同步"}
+                        : "等待首次同步"}
               </span>
               <button type="button" className="btn" disabled={status?.running} onClick={() => void syncNow()}>
                 <RefreshCw size={14} className={status?.running ? "spin" : ""} />

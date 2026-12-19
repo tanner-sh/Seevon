@@ -208,7 +208,7 @@ export function GitlabPage() {
   if (!ready) {
     return (
       <section className="page">
-        <NotConfigured label="GitLab" onOpenSettings={() => navigate({ page: "settings" })} />
+        <NotConfigured label="GitLab" onOpenSettings={() => navigate({ page: "settings", anchor: "gitlab" })} />
       </section>
     );
   }

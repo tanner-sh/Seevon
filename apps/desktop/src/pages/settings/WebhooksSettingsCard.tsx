@@ -14,7 +14,7 @@ import {
   type WebhookSettingsConfig,
   type WebhookTestResult,
 } from "../../api";
-import { ErrorBox, Modal, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
+import { Badge, ErrorBox, Modal, SettingsCardSkeleton, SettingsDisclosure, SettingsRow, SettingsSectionHeader, SwitchRow, type SemanticTone } from "../../components/common";
 import { Time } from "../../components/Time";
 
 const POLL_INTERVAL_OPTIONS: { seconds: number; label: string }[] = [
@@ -470,23 +470,26 @@ export function WebhooksSettingsCard() {
         onChange={(enabled) => void saveGlobalSettings({ ...settings, enabled })}
       />
 
-      <div className="field">
-        <span>检查间隔</span>
-        <div className="segmented" role="group" aria-label="检查间隔">
-          {POLL_INTERVAL_OPTIONS.map((opt) => (
-            <button
-              key={opt.seconds}
-              type="button"
-              disabled={busy || !settings.enabled}
-              aria-pressed={settings.pollIntervalSeconds === opt.seconds}
-              className={settings.pollIntervalSeconds === opt.seconds ? "active" : ""}
-              onClick={() => void saveGlobalSettings({ ...settings, pollIntervalSeconds: opt.seconds })}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <SettingsRow
+        title="检查间隔"
+        description="后台增量轮询间隔；修改后立即生效"
+        control={
+          <div className="segmented" role="group" aria-label="检查间隔">
+            {POLL_INTERVAL_OPTIONS.map((opt) => (
+              <button
+                key={opt.seconds}
+                type="button"
+                disabled={busy || !settings.enabled}
+                aria-pressed={settings.pollIntervalSeconds === opt.seconds}
+                className={settings.pollIntervalSeconds === opt.seconds ? "active" : ""}
+                onClick={() => void saveGlobalSettings({ ...settings, pollIntervalSeconds: opt.seconds })}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        }
+      />
 
       {/* 端点列表 */}
       <div className="card-section">
@@ -502,26 +505,26 @@ export function WebhooksSettingsCard() {
               return (
                 <li key={ep.id}>
                   <div className="audit-line settings-webhook-line">
-                    <span className={`tone-chip ${ep.enabled ? "ok" : ""}`}>
+                    <Badge size="sm" tone={ep.enabled ? "ok" : "neutral"}>
                       {ep.enabled ? "启用中" : "已暂停"}
-                    </span>
+                    </Badge>
                     <strong className="settings-webhook-name">{ep.name}</strong>
-                    <span className="tone-chip info">{FORMAT_SHORT_LABELS[ep.payloadFormat]}</span>
-                    {ep.hasSigningSecret && <span className="tone-chip">已配密钥</span>}
-                    {ep.localAction.autoCreateTodo && <span className="tone-chip">自动转待办</span>}
+                    <Badge size="sm" tone="info">{FORMAT_SHORT_LABELS[ep.payloadFormat]}</Badge>
+                    {ep.hasSigningSecret && <Badge size="sm">已配密钥</Badge>}
+                    {ep.localAction.autoCreateTodo && <Badge size="sm">自动转待办</Badge>}
                     {__SEEVON_INTELLIGENCE__ && ep.localAction.autoCreateTask && (
-                      <span className="tone-chip info">自动建任务 ({ep.localAction.autoTaskMode ?? "plan"})</span>
+                      <Badge size="sm" tone="info">自动建任务 ({ep.localAction.autoTaskMode ?? "plan"})</Badge>
                     )}
                     {ep.consecutiveFailures > 0 && (
-                      <span className="tone-chip error" title={ep.lastError ?? undefined}>
-                        连续失败 {ep.consecutiveFailures} 次
+                      <span title={ep.lastError ?? undefined}>
+                        <Badge size="sm" tone="error">连续失败 {ep.consecutiveFailures} 次</Badge>
                       </span>
                     )}
                     <span className="grow" />
                     <div className="row-actions">
                       <button
                         type="button"
-                        className="btn subtle"
+                        className="btn subtle small-btn"
                         disabled={testingId === ep.id || busy}
                         onClick={() => void runTest(ep)}
                       >
@@ -530,7 +533,7 @@ export function WebhooksSettingsCard() {
                       </button>
                       <button
                         type="button"
-                        className="btn subtle"
+                        className="btn subtle small-btn"
                         disabled={busy}
                         onClick={() => void toggleEndpointEnabled(ep, !ep.enabled)}
                       >
@@ -538,7 +541,7 @@ export function WebhooksSettingsCard() {
                       </button>
                       <button
                         type="button"
-                        className="btn subtle"
+                        className="btn subtle small-btn"
                         disabled={busy}
                         onClick={() => openEditor(draftFromEndpoint(ep))}
                       >
@@ -547,7 +550,7 @@ export function WebhooksSettingsCard() {
                       </button>
                       <button
                         type="button"
-                        className="btn subtle icon"
+                        className="btn subtle icon small-icon"
                         disabled={busy}
                         title={`删除 Webhook 端点 ${ep.name}`}
                         aria-label={`删除 Webhook 端点 ${ep.name}`}
@@ -565,13 +568,13 @@ export function WebhooksSettingsCard() {
                   {testRes && (
                     <div className="muted small">
                       {testRes.ok ? (
-                        <span className="tone-chip ok">
+                        <Badge size="sm" tone="ok">
                           ✓ 测试成功（HTTP {testRes.httpStatus ?? 200} · {testRes.durationMs} ms）
-                        </span>
+                        </Badge>
                       ) : (
-                        <span className="tone-chip error">
+                        <Badge size="sm" tone="error">
                           ✗ 测试失败：{testRes.error ?? "未知错误"}
-                        </span>
+                        </Badge>
                       )}
                     </div>
                   )}
@@ -584,54 +587,59 @@ export function WebhooksSettingsCard() {
 
       {/* 最近投递日志 */}
       <div className="card-section">
-        <div className="session-row">
-          <div>
-            <h3>最近投递记录</h3>
-            <p className="muted small">记录最近出站请求的 HTTP 状态码、耗时与响应摘要，支持失败重放。</p>
-          </div>
-          <button
-            type="button"
-            className="btn subtle"
-            onClick={() => {
-              setShowDeliveries((v) => !v);
-              void api.webhookDeliveriesList(null, 30).then(setDeliveries, (e) => setActionError(errorMessage(e)));
-            }}
-          >
-            <RefreshCw size={13} />
-            {showDeliveries ? "收起" : `查看最近 ${deliveries.length} 条`}
-          </button>
-        </div>
-
-        {showDeliveries && (
+        <SettingsDisclosure
+          title="最近投递记录"
+          description="记录最近出站请求的 HTTP 状态码、耗时与响应摘要，支持失败重放"
+          badge={<Badge size="sm">{deliveries.length} 条</Badge>}
+          open={showDeliveries}
+          onOpenChange={(next) => {
+            setShowDeliveries(next);
+            if (next) void api.webhookDeliveriesList(null, 30).then(setDeliveries, (e) => setActionError(errorMessage(e)));
+          }}
+          actions={
+            showDeliveries ? (
+              <button
+                type="button"
+                className="btn subtle small-btn"
+                onClick={() =>
+                  void api.webhookDeliveriesList(null, 30).then(setDeliveries, (e) => setActionError(errorMessage(e)))
+                }
+              >
+                <RefreshCw size={13} />
+                刷新
+              </button>
+            ) : undefined
+          }
+        >
           <ul className="audit-list">
             {deliveries.length === 0 ? (
               <li className="muted small">暂无投递记录。</li>
             ) : (
               deliveries.map((d) => {
-                const statusChip =
+                const statusTone: SemanticTone =
                   d.status === "delivered"
                     ? "ok"
                     : d.status === "retrying"
                       ? "warn"
                       : d.status === "failed"
                         ? "error"
-                        : "";
+                        : "neutral";
                 return (
                   <li key={d.id}>
                     <div className="audit-line">
-                      <span className={`tone-chip ${statusChip}`}>
+                      <Badge size="sm" tone={statusTone}>
                         {DELIVERY_STATUS_LABELS[d.status] ?? d.status}
-                      </span>
+                      </Badge>
                       <strong>{d.endpointName || d.endpointId}</strong>
                       <code>{d.eventType}</code>
                       <span className="ellipsis grow muted small">
                         {d.objectKey ? `[${d.objectKey}] ` : ""}
                         {d.title}
                       </span>
-                      {d.httpStatus && <span className="tone-chip">HTTP {d.httpStatus}</span>}
+                      {d.httpStatus && <Badge size="sm">HTTP {d.httpStatus}</Badge>}
                       <button
                         type="button"
-                        className="btn subtle"
+                        className="btn subtle small-btn"
                         disabled={busy}
                         title={d.status === "delivered" ? "重新发送此条已送达请求（需确认）" : "重新发送此条请求"}
                         onClick={() => void retryDelivery(d)}
@@ -650,7 +658,7 @@ export function WebhooksSettingsCard() {
               })
             )}
           </ul>
-        )}
+        </SettingsDisclosure>
       </div>
 
       {actionError && <ErrorBox message={actionError} />}

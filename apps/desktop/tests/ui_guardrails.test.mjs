@@ -63,6 +63,61 @@ function extractCssVar(block, name) {
   return match[1].trim();
 }
 
+function extractBraceBlock(css, selectorPattern) {
+  const match = css.match(selectorPattern);
+  assert.ok(match && match.index !== undefined, `未找到匹配选择器区块：${selectorPattern}`);
+  const openBrace = css.indexOf("{", match.index);
+  assert.ok(openBrace !== -1, `选择器缺少左大括号：${selectorPattern}`);
+  let depth = 0;
+  for (let i = openBrace; i < css.length; i++) {
+    if (css[i] === "{") depth++;
+    else if (css[i] === "}") {
+      depth--;
+      if (depth === 0) {
+        return {
+          start: match.index,
+          end: i + 1,
+          body: css.slice(openBrace + 1, i),
+        };
+      }
+    }
+  }
+  assert.fail(`选择器大括号未闭合：${selectorPattern}`);
+}
+
+function extractCssVarsMap(block) {
+  const vars = new Map();
+  for (const m of block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);/g)) {
+    vars.set(m[1], m[2].trim());
+  }
+  return Object.fromEntries([...vars.entries()].sort(([a], [b]) => a.localeCompare(b)));
+}
+
+function loadThemeModule(env) {
+  const src = fs.readFileSync(path.join(SRC_DIR, "lib", "theme.ts"), "utf8");
+  const stripped = src
+    .replace(/^import\s+.*?;\n/gm, "")
+    .replace(/^export\s+type\s+ThemePreference\s*=.*?;\n/gm, "")
+    .replace(/export\s+function\s+/g, "function ")
+    .replace(/\??:\s*ThemePreference\b/g, "")
+    .replace(/\??:\s*unknown\b/g, "")
+    .replace(/:\s*"light"\s*\|\s*"dark"/g, "")
+    .replace(/:\s*boolean\b/g, "")
+    .replace(/:\s*void\b/g, "")
+    .replace(/useState<[^>]+>/g, "useState")
+    .replace(/\)\s*:\s*\[[^\]]+\]\s*\{/, ") {");
+
+  const code = `
+    ${stripped}
+    ({ parseThemePreference, getThemePreference, getResolvedTheme, initTheme, setThemePreference });
+  `;
+  return vm.runInNewContext(code, {
+    ...env,
+    useEffect: () => {},
+    useState: (init) => [typeof init === "function" ? init() : init, () => {}],
+  });
+}
+
 function loadSplitFilenameFromSource() {
   const src = fs.readFileSync(path.join(SRC_DIR, "components", "common.tsx"), "utf8");
   const constMatch = src.match(/const COMPOUND_EXT = .*?;/);
@@ -153,16 +208,24 @@ test("isAmbiguousWriteError 准确区分网络/超时不明错误与确定性业
 test("WCAG AA 对比度护栏：浅色/深色主题危险按钮、代码注释与 Avatar 调色板均 ≥ 4.5:1", () => {
   const tokensCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "styles", "tokens.css"), "utf8"));
 
-  const darkMediaIndex = tokensCss.indexOf("@media (prefers-color-scheme: dark)");
-  const darkSurfaceIndex = tokensCss.indexOf(".dark-surface");
-  assert.ok(darkMediaIndex > 0 && darkSurfaceIndex > darkMediaIndex, "tokens.css 必须包含暗色媒体查询与 .dark-surface 区块");
+  const lightBlock = extractBraceBlock(tokensCss, /:root\s*\{/);
+  const explicitDarkBlock = extractBraceBlock(tokensCss, /html\[data-theme="dark"\]\s*\{/);
+  const darkMediaBlock = extractBraceBlock(tokensCss, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/);
+  const systemDarkBlock = extractBraceBlock(
+    darkMediaBlock.body,
+    /(?:html|:root):not\(\[data-theme="light"\]\)\s*\{/,
+  );
+  const darkSurfaceBlock = extractBraceBlock(tokensCss, /\.dark-surface\s*,\s*html\.viewer-window\s*\{/);
 
-  const lightBlock = tokensCss.slice(0, darkMediaIndex);
-  const darkBlock = tokensCss.slice(darkMediaIndex, darkSurfaceIndex);
+  assert.ok(
+    darkSurfaceBlock.start > explicitDarkBlock.end && darkSurfaceBlock.start > darkMediaBlock.end,
+    ".dark-surface / html.viewer-window 必须位于深色主题区块之后",
+  );
 
   for (const [label, block] of [
-    ["浅色主题", lightBlock],
-    ["深色主题", darkBlock],
+    ["浅色主题 (:root)", lightBlock.body],
+    ['手动深色主题 (html[data-theme="dark"])', explicitDarkBlock.body],
+    ["跟随系统深色主题 (@media prefers-color-scheme: dark)", systemDarkBlock.body],
   ]) {
     const errorSolid = extractCssVar(block, "--error-solid");
     const errorText = extractCssVar(block, "--error-text");
@@ -175,6 +238,12 @@ test("WCAG AA 对比度护栏：浅色/深色主题危险按钮、代码注释�
     assert.ok(commentRatio >= 4.5, `${label} --hl-comment(${hlComment}) / --code-bg(${codeBg}) 对比度 ${commentRatio.toFixed(2)} < 4.5`);
   }
 
+  const darkSurfaceErrRatio = contrastRatio(
+    extractCssVar(darkSurfaceBlock.body, "--error-solid"),
+    extractCssVar(darkSurfaceBlock.body, "--error-text"),
+  );
+  assert.ok(darkSurfaceErrRatio >= 4.5, `.dark-surface 危险按钮对比度 ${darkSurfaceErrRatio.toFixed(2)} < 4.5`);
+
   const commonSrc = fs.readFileSync(path.join(SRC_DIR, "components", "common.tsx"), "utf8");
   const paletteMatch = commonSrc.match(/const AVATAR_COLORS = \[([^\]]+)\];/);
   assert.ok(paletteMatch, "common.tsx 必须定义 AVATAR_COLORS");
@@ -184,6 +253,149 @@ test("WCAG AA 对比度护栏：浅色/深色主题危险按钮、代码注释�
     const ratio = contrastRatio(hex, "#ffffff");
     assert.ok(ratio >= 4.5, `Avatar 背景色 ${hex} 配 #ffffff 对比度 ${ratio.toFixed(2)} < 4.5`);
   }
+});
+
+test("tokens.css 手动主题与跟随系统深色令牌完全一致，且保留 macOS AccentColor 与 viewer-window 优先级", () => {
+  const tokensCss = stripCssComments(fs.readFileSync(path.join(SRC_DIR, "styles", "tokens.css"), "utf8"));
+
+  const explicitLightBlock = extractBraceBlock(tokensCss, /html\[data-theme="light"\]\s*\{/);
+  const explicitDarkBlock = extractBraceBlock(tokensCss, /html\[data-theme="dark"\]\s*\{/);
+  const darkMediaBlock = extractBraceBlock(tokensCss, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{/);
+  const systemDarkBlock = extractBraceBlock(
+    darkMediaBlock.body,
+    /(?:html|:root):not\(\[data-theme="light"\]\)\s*\{/,
+  );
+
+  assert.match(explicitLightBlock.body, /color-scheme\s*:\s*light\s*;/, 'html[data-theme="light"] 必须声明 color-scheme: light');
+  assert.match(explicitDarkBlock.body, /color-scheme\s*:\s*dark\s*;/, 'html[data-theme="dark"] 必须声明 color-scheme: dark');
+  assert.match(systemDarkBlock.body, /color-scheme\s*:\s*dark\s*;/, "系统暗色区块必须声明 color-scheme: dark");
+
+  const explicitDarkVars = extractCssVarsMap(explicitDarkBlock.body);
+  const systemDarkVars = extractCssVarsMap(systemDarkBlock.body);
+  assert.ok(Object.keys(explicitDarkVars).length >= 45, "深色主题令牌数量异常偏少");
+  assert.deepEqual(
+    explicitDarkVars,
+    systemDarkVars,
+    'html[data-theme="dark"] 与 @media (prefers-color-scheme: dark) 深色令牌必须完全一致',
+  );
+
+  const macAccentBlock = extractBraceBlock(tokensCss, /html\.mac\s*\{/);
+  assert.ok(
+    macAccentBlock.start > explicitDarkBlock.end && macAccentBlock.start > darkMediaBlock.end,
+    "html.mac 必须位于深色主题区块之后，避免暗色令牌覆盖系统 AccentColor",
+  );
+});
+
+test("theme.ts 主题偏好读写、解析、跨窗口同步与 Tauri 原生外观同步", () => {
+  function createHarness({ systemDark = false, tauri = true, hash = "", throwStorage = false } = {}) {
+    const store = new Map();
+    const dataset = {};
+    const classSet = new Set(hash === "#viewer" ? ["viewer-window"] : []);
+    const listeners = new Map();
+    const dispatched = [];
+    const nativeCalls = [];
+
+    const windowObj = {
+      matchMedia: (query) => ({ matches: query.includes("dark") ? systemDark : false }),
+      addEventListener: (type, fn) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent: (ev) => {
+        dispatched.push(ev.type);
+        for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      },
+    };
+    const localStorageObj = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => {
+        if (throwStorage) throw new Error("storage blocked");
+        store.set(k, String(v));
+      },
+    };
+
+    const mod = loadThemeModule({
+      Event: class FakeEvent {
+        constructor(type) {
+          this.type = type;
+        }
+      },
+      window: windowObj,
+      document: {
+        documentElement: {
+          dataset,
+          classList: { contains: (c) => classSet.has(c) },
+        },
+      },
+      location: { hash },
+      localStorage: localStorageObj,
+      isTauri: () => tauri,
+      getCurrentWindow: () => ({
+        setTheme: (val) => {
+          nativeCalls.push(val);
+          return Promise.resolve();
+        },
+      }),
+    });
+
+    return { mod, store, dataset, listeners, dispatched, nativeCalls, windowObj };
+  }
+
+  // 1. 默认跟随系统 + 显式切换 + 回到系统
+  const h1 = createHarness({ systemDark: true, tauri: true });
+  assert.equal(h1.mod.getThemePreference(), "system");
+  assert.equal(h1.mod.getResolvedTheme(), "dark");
+  h1.mod.initTheme();
+  h1.mod.initTheme(); // 幂等，不重复注册 storage 监听
+  assert.equal(h1.listeners.get("storage").length, 1);
+  assert.equal("theme" in h1.dataset, false);
+  assert.deepEqual(h1.nativeCalls, [null, null]);
+
+  h1.mod.setThemePreference("light");
+  assert.equal(h1.store.get("seevon.theme"), "light");
+  assert.equal(h1.dataset.theme, "light");
+  assert.equal(h1.mod.getResolvedTheme(), "light");
+  assert.equal(h1.nativeCalls.at(-1), "light");
+
+  h1.mod.setThemePreference("dark");
+  assert.equal(h1.dataset.theme, "dark");
+  assert.equal(h1.mod.getResolvedTheme(), "dark");
+  assert.equal(h1.nativeCalls.at(-1), "dark");
+
+  h1.mod.setThemePreference("system");
+  assert.equal("theme" in h1.dataset, false);
+  assert.equal(h1.nativeCalls.at(-1), null);
+
+  // 2. 非法值回退与跨窗口 storage 同步
+  h1.store.set("seevon.theme", "invalid-value");
+  assert.equal(h1.mod.getThemePreference(), "system");
+
+  h1.store.set("seevon.theme", "dark");
+  const prevEvents = h1.dispatched.length;
+  h1.windowObj.dispatchEvent({ type: "storage", key: "other.key" });
+  assert.equal(h1.dispatched.length, prevEvents + 1); // 仅 storage 自身，未触发 seevon-theme
+  h1.windowObj.dispatchEvent({ type: "storage", key: "seevon.theme" });
+  assert.equal(h1.dataset.theme, "dark");
+  assert.equal(h1.dispatched.at(-1), "seevon-theme");
+
+  // 3. #viewer 窗口与非 Tauri 环境不调用原生 setTheme
+  const hViewer = createHarness({ tauri: true, hash: "#viewer" });
+  hViewer.mod.initTheme();
+  hViewer.mod.setThemePreference("light");
+  assert.deepEqual(hViewer.nativeCalls, []);
+
+  const hWeb = createHarness({ tauri: false, systemDark: false });
+  hWeb.mod.initTheme();
+  assert.equal(hWeb.mod.getResolvedTheme(), "light");
+  hWeb.mod.setThemePreference("dark");
+  assert.equal(hWeb.dataset.theme, "dark");
+  assert.deepEqual(hWeb.nativeCalls, []);
+
+  // 4. localStorage 不可用时内存兜底
+  const hBlocked = createHarness({ tauri: false, throwStorage: true });
+  hBlocked.mod.setThemePreference("dark");
+  assert.equal(hBlocked.mod.getThemePreference(), "dark");
+  assert.equal(hBlocked.dataset.theme, "dark");
 });
 
 // ============ 2. 静态架构与合规护栏 ============

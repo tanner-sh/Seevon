@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { api, type DetailWindowTarget } from "./api";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { initDensity } from "./lib/density";
+import { initTheme } from "./lib/theme";
 import "./styles.css";
 
 // macOS 上窗口透明，侧边栏显示系统材质
@@ -16,6 +17,7 @@ const detail = readDetail(location.hash);
 if (capture) document.documentElement.classList.add("capture-window");
 if (detail) document.documentElement.classList.add("detail-window");
 if (viewer) document.documentElement.classList.add("viewer-window");
+initTheme();
 
 function readDetail(hash: string): DetailWindowTarget | undefined {
   if (!hash.startsWith("#detail=")) return;

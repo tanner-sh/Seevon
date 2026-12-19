@@ -197,7 +197,7 @@ export function HomePage() {
                 全部 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={issues} offLabel="Jira" onRetry={reloadIssues} onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={issues} offLabel="Jira" onRetry={reloadIssues} onSettings={() => navigate({ page: "settings", anchor: "jira" })}>
               {(data) =>
                 data.issues.length === 0 ? (
                   <p className="muted">没有未解决的问题</p>
@@ -324,7 +324,7 @@ export function HomePage() {
                 去填写 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={weekly} offLabel="Confluence 周报页面" onRetry={reloadWeekly} onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={weekly} offLabel="Confluence 周报页面" onRetry={reloadWeekly} onSettings={() => navigate({ page: "settings", anchor: "weekly" })}>
               {(data: WeeklyView) => <WeeklyStatus view={data} />}
             </CardBody>
           </div>
@@ -338,7 +338,7 @@ export function HomePage() {
                 全部 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={wikiRecent} offLabel="Confluence" onRetry={reloadWikiRecent} onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={wikiRecent} offLabel="Confluence" onRetry={reloadWikiRecent} onSettings={() => navigate({ page: "settings", anchor: "confluence" })}>
               {(data: WikiRecent[]) =>
                 data.length === 0 ? (
                   <p className="muted">还没有查看过页面</p>
@@ -369,7 +369,7 @@ export function HomePage() {
                 全部 <ArrowRight size={14} />
               </button>
             </div>
-            <CardBody state={projects} offLabel="GitLab" onRetry={reloadProjects} onSettings={() => navigate({ page: "settings" })}>
+            <CardBody state={projects} offLabel="GitLab" onRetry={reloadProjects} onSettings={() => navigate({ page: "settings", anchor: "gitlab" })}>
               {(data) => (
                 <ul className="home-list">
                   {data.slice(0, 6).map((p: Project) => (
@@ -433,7 +433,7 @@ export function HomePage() {
                 ? "个人工作空间与自主任务可独立运行；如需接入 Jira、Confluence 或 GitLab 作为可选上下文与交付目标，可随时在设置中连接。"
                 : "个人工作空间可独立运行；如需接入 Jira、Confluence 或 GitLab，可随时在设置中连接。"}
             </span>
-            <button type="button" className="btn" onClick={() => navigate({ page: "settings" })}>
+            <button type="button" className="btn" onClick={() => navigate({ page: "settings", anchor: "jira" })}>
               连接企业系统
             </button>
           </div>

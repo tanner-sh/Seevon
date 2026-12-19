@@ -2,7 +2,7 @@ import { Time } from "../../components/Time";
 import { useCallback, useEffect, useState } from "react";
 import { Blocks, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
 import { api, errorMessage, SETTINGS_CHANGED_EVENT, type AuditLogEntry, type CliMcpStatus, type McpAccessConfig, type Service } from "../../api";
-import { CodeSnippet, ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
+import { Badge, CodeSnippet, ErrorBox, SettingsCardSkeleton, SettingsDisclosure, SettingsRow, SettingsSectionHeader, StatusBadge, SwitchRow } from "../../components/common";
 
 const WRITE_SERVICES: { service: Service; title: string; description: string }[] = [
   { service: "jira", title: "允许写入 Jira", description: "建单、流转、评论、记工时" },
@@ -126,15 +126,30 @@ export function CliMcpSettingsCard() {
 
   return (
     <div className="card">
-      <SettingsSectionHeader icon={<Terminal size={16} />} title="命令行与 MCP" description={cardDescription} />
+      <SettingsSectionHeader
+        icon={<Terminal size={16} />}
+        title="命令行与 MCP"
+        description={cardDescription}
+        actions={
+          <StatusBadge tone={status.ipcOnline ? "ok" : "neutral"}>
+            {status.ipcOnline ? "桌面协同在线" : "未启动"}
+          </StatusBadge>
+        }
+      />
 
-      <div className="field">
-        <span>桌面协同</span>
-        <span className="session-state">
-          <span className={`dot ${status.ipcOnline ? "ok" : ""}`} />
-          {status.ipcOnline ? "在线：命令行和 MCP 的调用会通过桌面端执行，界面实时刷新；桌面端关闭时自动改为直连本机数据" : "未启动"}
-        </span>
-      </div>
+      <SettingsRow
+        title="桌面协同"
+        description={
+          status.ipcOnline
+            ? "命令行和 MCP 的调用会通过桌面端执行，界面实时刷新；桌面端关闭时自动改为直连本机数据"
+            : "桌面端 IPC 尚未就绪，命令行和 MCP 将自动改为直连本机数据"
+        }
+        control={
+          <StatusBadge tone={status.ipcOnline ? "ok" : "neutral"}>
+            {status.ipcOnline ? "在线" : "未启动"}
+          </StatusBadge>
+        }
+      />
 
       <div className="field">
         <span>命令行工具</span>
@@ -206,31 +221,40 @@ export function CliMcpSettingsCard() {
       </div>
 
       <div className="card-section">
-        <h3>接入外部 Agent</h3>
-        <CodeSnippet label="Claude Code" code={status.claudeCodeCommand} />
-        <CodeSnippet label="Codex（~/.codex/config.toml）" code={status.codexTomlSnippet} />
-        <CodeSnippet label="通用 MCP 配置（Cursor、Antigravity 等）" code={status.mcpJsonSnippet} />
+        <SettingsDisclosure
+          title="接入外部 Agent"
+          description="复制对应客户端配置片段（Claude Code、Codex、Cursor / Antigravity 等）"
+          badge={<Badge size="sm">3 份配置</Badge>}
+        >
+          <CodeSnippet label="Claude Code" code={status.claudeCodeCommand} />
+          <CodeSnippet label="Codex（~/.codex/config.toml）" code={status.codexTomlSnippet} />
+          <CodeSnippet label="通用 MCP 配置（Cursor、Antigravity 等）" code={status.mcpJsonSnippet} />
+        </SettingsDisclosure>
       </div>
 
       <div className="card-section">
-        <div className="session-row">
-          <div>
-            <h3>审计记录</h3>
-            <p className="muted small">命令行和 MCP 发起的写操作都会记录在本机，包括被拦截的操作。</p>
-          </div>
-          <button
-            type="button"
-            className="btn subtle"
-            onClick={() => {
-              setShowLogs((v) => !v);
-              void api.auditLogs(20).then(setLogs, (e) => setActionError(errorMessage(e)));
-            }}
-          >
-            <RefreshCw size={13} />
-            {showLogs ? "收起" : `查看最近 ${logs.length} 条`}
-          </button>
-        </div>
-        {showLogs && (
+        <SettingsDisclosure
+          title="审计记录"
+          description="命令行和 MCP 发起的写操作都会记录在本机，包括被拦截的操作"
+          badge={<Badge size="sm">{logs.length} 条</Badge>}
+          open={showLogs}
+          onOpenChange={(next) => {
+            setShowLogs(next);
+            if (next) void api.auditLogs(20).then(setLogs, (e) => setActionError(errorMessage(e)));
+          }}
+          actions={
+            showLogs ? (
+              <button
+                type="button"
+                className="btn subtle small-btn"
+                onClick={() => void api.auditLogs(20).then(setLogs, (e) => setActionError(errorMessage(e)))}
+              >
+                <RefreshCw size={13} />
+                刷新
+              </button>
+            ) : undefined
+          }
+        >
           <ul className="audit-list">
             {logs.length === 0 ? (
               <li className="muted small">暂无写操作记录。</li>
@@ -238,10 +262,10 @@ export function CliMcpSettingsCard() {
               logs.map((item) => (
                 <li key={item.id}>
                   <div className="audit-line">
-                    <span className="tone-chip">{item.channel.toUpperCase()}</span>
+                    <Badge size="sm">{item.channel.toUpperCase()}</Badge>
                     <code>{item.action}</code>
                     <span className="ellipsis grow muted small">{item.resource}</span>
-                    <span className={`tone-chip ${item.allowed ? "ok" : "error"}`}>{item.allowed ? "已放行" : "已拦截"}</span>
+                    <Badge size="sm" tone={item.allowed ? "ok" : "error"}>{item.allowed ? "已放行" : "已拦截"}</Badge>
                   </div>
                   <div className="muted small">
                     <Time value={item.at} /> · {item.actor}
@@ -252,7 +276,7 @@ export function CliMcpSettingsCard() {
               ))
             )}
           </ul>
-        )}
+        </SettingsDisclosure>
       </div>
 
       {actionError && <ErrorBox message={actionError} />}

@@ -3,7 +3,7 @@ import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import { BellRing, Database, RefreshCw } from "lucide-react";
 import { api, errorMessage, type FieldInfo, type JiraToolsSettings } from "../../api";
 import { formatTime } from "../../lib/format";
-import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsRow, SettingsSectionHeader, StatusBadge, SwitchRow } from "../../components/common";
 import { checkReminders, useReminders } from "../../lib/reminders";
 import { useIndexStatus } from "./IndexStatus";
 import { ManageTemplatesDialog } from "./templates";
@@ -110,16 +110,19 @@ export function JiraToolsSettingsCard() {
           <div className="field">
             <span>状态</span>
             <div className="settings-path-row">
+              <StatusBadge tone={status?.error ? "error" : status?.running ? "info" : status && status.count > 0 ? "ok" : "neutral"}>
+                {!status ? "读取中" : status.running ? "同步中" : status.error ? "同步失败" : status.count > 0 ? "已索引" : "尚未同步"}
+              </StatusBadge>
               <span className={`small grow ${status?.error ? "error-text" : "muted"}`}>
                 {!status
                   ? "读取中…"
                   : status.running
-                    ? `正在同步${status.progress ? `：${status.progress.scope} ${status.progress.done}/${status.progress.total}（第 ${status.progress.finished + 1}/${status.progress.scopes} 个范围）` : "…"} · 已有 ${status.count} 个问题`
+                    ? `${status.progress ? `${status.progress.scope} ${status.progress.done}/${status.progress.total}（第 ${status.progress.finished + 1}/${status.progress.scopes} 个范围）` : "…"} · 已有 ${status.count} 个问题`
                     : status.error
-                      ? `同步失败：${status.error}`
+                      ? status.error
                       : status.count > 0
                         ? `${status.count} 个问题 · ${status.projects.length} 个项目${status.lastSync ? ` · ${formatTime(status.lastSync)} 同步` : ""}`
-                        : "尚未同步"}
+                        : "等待首次同步"}
               </span>
               <button type="button" className="btn" disabled={status?.running} onClick={() => void syncNow()}>
                 <RefreshCw size={14} className={status?.running ? "spin" : ""} />
@@ -174,61 +177,83 @@ export function JiraToolsSettingsCard() {
           <h3>到期提醒</h3>
         </div>
         <p className="settings-subnote">我的未解决问题快到期、已逾期或长时间没有更新时，在列表和首页标出；每天上午第一次检查时发一条系统通知。</p>
-        <label className="field">
-          <span>到期字段</span>
-          <select value={settings.dueField} disabled={busy} onChange={(e) => void update({ dueField: e.target.value })}>
-            <option value="">自动识别{!settings.dueField && reminders ? `（当前：${reminders.dueField?.name ?? "未识别到"}）` : ""}</option>
-            <option value="duedate">到期日（duedate）</option>
-            {dateFields
-              .filter((f) => f.id !== "duedate")
-              .map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
+        <SettingsRow
+          title="到期字段"
+          control={
+            <select
+              className="settings-select-auto"
+              aria-label="到期字段"
+              value={settings.dueField}
+              disabled={busy}
+              onChange={(e) => void update({ dueField: e.target.value })}
+            >
+              <option value="">自动识别{!settings.dueField && reminders ? `（当前：${reminders.dueField?.name ?? "未识别到"}）` : ""}</option>
+              <option value="duedate">到期日（duedate）</option>
+              {dateFields
+                .filter((f) => f.id !== "duedate")
+                .map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+            </select>
+          }
+        />
+        <SettingsRow
+          title="提前提醒"
+          control={
+            <select
+              className="settings-select-auto"
+              aria-label="提前提醒"
+              value={settings.dueSoonDays}
+              disabled={busy}
+              onChange={(e) => void update({ dueSoonDays: Number(e.target.value) })}
+            >
+              {[0, 1, 2, 3, 5, 7].map((d) => (
+                <option key={d} value={d}>
+                  {d === 0 ? "只提醒当天和逾期" : `到期前 ${d} 天`}
                 </option>
               ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>提前提醒</span>
-          <select value={settings.dueSoonDays} disabled={busy} onChange={(e) => void update({ dueSoonDays: Number(e.target.value) })}>
-            {[0, 1, 2, 3, 5, 7].map((d) => (
-              <option key={d} value={d}>
-                {d === 0 ? "只提醒当天和逾期" : `到期前 ${d} 天`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>停滞提醒</span>
-          <select value={settings.staleDays} disabled={busy} onChange={(e) => void update({ staleDays: Number(e.target.value) })}>
-            {[0, 3, 5, 7, 14, 30].map((d) => (
-              <option key={d} value={d}>
-                {d === 0 ? "不提醒" : `${d} 天没有更新`}
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="card-section">
-          <SwitchRow
-            title="发送系统通知"
-            description="逾期和今天到期的问题每天提醒一次；当天新出现的再单独通知"
-            checked={settings.remind}
-            disabled={busy}
-            onChange={(checked) => void update({ remind: checked })}
-          />
-        </div>
+            </select>
+          }
+        />
+        <SettingsRow
+          title="停滞提醒"
+          control={
+            <select
+              className="settings-select-auto"
+              aria-label="停滞提醒"
+              value={settings.staleDays}
+              disabled={busy}
+              onChange={(e) => void update({ staleDays: Number(e.target.value) })}
+            >
+              {[0, 3, 5, 7, 14, 30].map((d) => (
+                <option key={d} value={d}>
+                  {d === 0 ? "不提醒" : `${d} 天没有更新`}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <SwitchRow
+          title="发送系统通知"
+          description="逾期和今天到期的问题每天提醒一次；当天新出现的再单独通知"
+          checked={settings.remind}
+          disabled={busy}
+          onChange={(checked) => void update({ remind: checked })}
+        />
       </div>
 
       <div className="card-section">
-        <div className="session-row">
-          <div>
-            <h3>评论与流转模板</h3>
-            <p className="muted small">常用的回复和流转（连同要填的字段）存为模板，一键填好。模板随工作空间同步。</p>
-          </div>
-          <button type="button" className="btn" onClick={() => setManaging(true)}>
-            管理模板
-          </button>
-        </div>
+        <SettingsRow
+          title="评论与流转模板"
+          description="常用的回复和流转（连同要填的字段）存为模板，一键填好。模板随工作空间同步。"
+          control={
+            <button type="button" className="btn" onClick={() => setManaging(true)}>
+              管理模板
+            </button>
+          }
+        />
       </div>
       {actionError && <ErrorBox message={actionError} />}
       {managing && <ManageTemplatesDialog onClose={() => setManaging(false)} />}

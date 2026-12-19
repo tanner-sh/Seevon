@@ -5,7 +5,7 @@ import { api, errorMessage, SETTINGS_CHANGED_EVENT, TASKS_EVENT, type WorkspaceS
 import { refreshAttention } from "../../lib/attention";
 import { formatSize, formatTime } from "../../lib/format";
 import { workspaceChanged } from "../../lib/workspace";
-import { ErrorBox, SettingsCardSkeleton, SettingsSectionHeader, SwitchRow } from "../../components/common";
+import { ErrorBox, SettingsCardSkeleton, SettingsRow, SettingsSectionHeader, StatusBadge, SwitchRow } from "../../components/common";
 import { toast } from "../../components/Toast";
 
 /** 设置页中的工作空间设置：同步文件夹、Jira 问题自动加入待办、本地数据库备份与恢复。修改后立即生效。 */
@@ -153,12 +153,15 @@ export function WorkspaceSettingsCard() {
         <div className="field">
           <span>同步状态</span>
           <div className="settings-path-row">
+            <StatusBadge tone={settings.lastError ? "error" : last ? "ok" : "neutral"}>
+              {settings.lastError ? "同步失败" : last ? "已同步" : "尚未同步"}
+            </StatusBadge>
             <span className={`small grow ${settings.lastError ? "error-text" : "muted"}`}>
               {settings.lastError
-                ? `同步失败：${settings.lastError}`
+                ? settings.lastError
                 : last
-                  ? `${formatTime(new Date(last.finishedAt).toISOString())} 同步完成 · 其他设备 ${last.devices} 台${last.conflicts ? ` · ${last.conflicts} 个冲突副本` : ""}`
-                  : "尚未同步"}
+                  ? `${formatTime(new Date(last.finishedAt).toISOString())} · 其他设备 ${last.devices} 台${last.conflicts ? ` · ${last.conflicts} 个冲突副本` : ""}`
+                  : "等待首次同步"}
             </span>
             <button type="button" className="btn" disabled={busy} onClick={() => void syncNow()}>
               <RefreshCw size={14} className={busy ? "spin" : ""} />
@@ -167,26 +170,27 @@ export function WorkspaceSettingsCard() {
           </div>
         </div>
       )}
-      <div className="field settings-field-top">
-        <span>快速记录</span>
-        <div className="grow">
-          <ShortcutField
-            value={settings.captureShortcut}
-            disabled={busy}
-            onChange={async (shortcut) => {
-              setActionError(null);
-              try {
-                setSettings(await api.wsSaveCaptureShortcut(shortcut));
-              } catch (e) {
-                setActionError(errorMessage(e));
-              }
-            }}
-          />
-          <p className="muted small">在任何应用中按下快捷键，即可记录待办或笔记。</p>
-          {settings.captureError && <ErrorBox message={settings.captureError} compact />}
-        </div>
-      </div>
+
       <div className="card-section">
+        <SettingsRow
+          title="快速记录"
+          description="在任何应用中按下快捷键，即可记录待办或笔记"
+          control={
+            <ShortcutField
+              value={settings.captureShortcut}
+              disabled={busy}
+              onChange={async (shortcut) => {
+                setActionError(null);
+                try {
+                  setSettings(await api.wsSaveCaptureShortcut(shortcut));
+                } catch (e) {
+                  setActionError(errorMessage(e));
+                }
+              }}
+            />
+          }
+        />
+        {settings.captureError && <ErrorBox message={settings.captureError} compact />}
         <SwitchRow
           title="自动加入 Jira 问题"
           description="把分配给我的未解决 Jira 问题加入待办，问题解决后自动完成"
@@ -194,27 +198,24 @@ export function WorkspaceSettingsCard() {
           disabled={busy}
           onChange={(checked) => void update(settings.syncDir, checked)}
         />
-      </div>
-
-      <div className="card-section">
-        <div className="session-row">
-          <div>
-            <h3>本地数据备份与恢复</h3>
-            <p className="muted small">
-              {__SEEVON_INTELLIGENCE__
-                ? "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库、任务与附件资产）导出归档；从备份恢复前会自动生成快照。"
-                : "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库与附件资产）导出归档；从备份恢复前会自动生成快照。"}
-            </p>
-          </div>
-          <div className="row-actions">
-            <button type="button" className="btn" disabled={busy} onClick={() => void exportBackup()}>
-              <DatabaseBackup size={14} /> 导出备份…
-            </button>
-            <button type="button" className="btn" disabled={busy} onClick={() => void restoreBackup()}>
-              <ArchiveRestore size={14} /> 从备份恢复…
-            </button>
-          </div>
-        </div>
+        <SettingsRow
+          title="本地数据备份与恢复"
+          description={
+            __SEEVON_INTELLIGENCE__
+              ? "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库、任务与附件资产）导出归档；从备份恢复前会自动生成快照。"
+              : "将完整的本地工作空间 SQLite 数据库（含待办、笔记、知识库与附件资产）导出归档；从备份恢复前会自动生成快照。"
+          }
+          control={
+            <div className="row-actions">
+              <button type="button" className="btn" disabled={busy} onClick={() => void exportBackup()}>
+                <DatabaseBackup size={14} /> 导出备份…
+              </button>
+              <button type="button" className="btn" disabled={busy} onClick={() => void restoreBackup()}>
+                <ArchiveRestore size={14} /> 从备份恢复…
+              </button>
+            </div>
+          }
+        />
       </div>
 
       {actionError && <ErrorBox message={actionError} />}

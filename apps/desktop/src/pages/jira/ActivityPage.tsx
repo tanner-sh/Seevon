@@ -94,7 +94,7 @@ export function ActivityPage() {
   if (!ready) {
     return (
       <section className="page">
-        <NotConfigured label="Jira 或 Wiki" onOpenSettings={() => navigate({ page: "settings" })} />
+        <NotConfigured label="Jira 或 Wiki" onOpenSettings={() => navigate({ page: "settings", anchor: "jira" })} />
       </section>
     );
   }

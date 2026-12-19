@@ -86,7 +86,7 @@ export function WikiPage() {
   if (!isReady("confluence")) {
     return (
       <section className="page">
-        <NotConfigured label="Wiki" onOpenSettings={() => navigate({ page: "settings" })} />
+        <NotConfigured label="Wiki" onOpenSettings={() => navigate({ page: "settings", anchor: "confluence" })} />
       </section>
     );
   }

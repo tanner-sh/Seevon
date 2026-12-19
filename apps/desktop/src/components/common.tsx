@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, AlertTriangle, Check, Copy, KeyRound, Loader2, PlugZap, RotateCw, WifiOff, X } from "lucide-react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { AlertCircle, AlertTriangle, Check, ChevronRight, Copy, KeyRound, Loader2, PlugZap, RotateCw, WifiOff, X } from "lucide-react";
 import { api, errorMessage, isNetworkError, type JiraStatus, type Service } from "../api";
 import { assetUrl, systemPath } from "../lib/asset";
 import { copyText } from "../lib/clipboard";
@@ -338,6 +338,96 @@ export function ExternalWriteError({
           <RotateCw size={13} />
           {verifyLabel}
         </button>
+      )}
+    </div>
+  );
+}
+
+/** 设置行：左侧标题与说明，右侧控件（分段控件、下拉、按钮组或状态标签），与 SwitchRow 视觉对齐。 */
+export function SettingsRow({
+  title,
+  description,
+  control,
+  align = "center",
+  className,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  control: ReactNode;
+  align?: "center" | "top";
+  className?: string;
+}) {
+  const classes = ["settings-row", align === "top" && "align-top", className].filter(Boolean).join(" ");
+  return (
+    <div className={classes}>
+      <div className="settings-row-text">
+        <span className="switch-row-title">{title}</span>
+        {description && <span className="muted small">{description}</span>}
+      </div>
+      <div className="settings-row-control">{control}</div>
+    </div>
+  );
+}
+
+/** 可折叠的次级设置区块（如接入代码片段、审计记录、投递日志），默认收起以降低页面视觉噪音。 */
+export function SettingsDisclosure({
+  icon,
+  title,
+  description,
+  badge,
+  actions,
+  defaultOpen = false,
+  open,
+  onOpenChange,
+  children,
+  className,
+}: {
+  icon?: ReactNode;
+  title: ReactNode;
+  description?: ReactNode;
+  badge?: ReactNode;
+  actions?: ReactNode;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [innerOpen, setInnerOpen] = useState(defaultOpen);
+  const bodyId = useId();
+  const isControlled = open !== undefined;
+  const isOpen = isControlled ? open : innerOpen;
+  const toggle = () => {
+    const next = !isOpen;
+    if (!isControlled) setInnerOpen(next);
+    onOpenChange?.(next);
+  };
+  return (
+    <div className={className ? `settings-disclosure ${className}` : "settings-disclosure"}>
+      <div className="settings-disclosure-head">
+        <button
+          type="button"
+          className="settings-disclosure-trigger"
+          aria-expanded={isOpen}
+          aria-controls={bodyId}
+          onClick={toggle}
+        >
+          <ChevronRight size={14} className={`settings-disclosure-chevron${isOpen ? " open" : ""}`} aria-hidden />
+          <span className="settings-disclosure-meta">
+            <span className="settings-disclosure-title">
+              {icon && <span className="settings-disclosure-icon" aria-hidden>{icon}</span>}
+              <span>{title}</span>
+              {badge}
+            </span>
+            {description && <span className="muted small">{description}</span>}
+          </span>
+        </button>
+        {actions && <div className="row-actions">{actions}</div>}
+      </div>
+      {isOpen && (
+        <div id={bodyId} className="settings-disclosure-body">
+          {children}
+        </div>
       )}
     </div>
   );

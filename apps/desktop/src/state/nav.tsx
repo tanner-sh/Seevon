@@ -61,6 +61,7 @@ export interface NavTarget {
 interface NavContextValue {
   current: NavTarget;
   navigate: (target: NavTarget) => void;
+  registerLeaveGuard: (guard: () => boolean | Promise<boolean>) => () => void;
 }
 
 const NavContext = createContext<NavContextValue | null>(null);
@@ -80,22 +81,77 @@ function initialTarget(): NavTarget {
 
 export function NavProvider({ children, initial, onNavigate }: { children: ReactNode; initial?: NavTarget; onNavigate?: (target: NavTarget) => void }) {
   const [current, setCurrent] = useState<NavTarget>(() => initial ?? initialTarget());
-  const navigate = useCallback((target: NavTarget) => {
-    const resolved = !__SEEVON_INTELLIGENCE__ && !PAGE_IDS.includes(target.page) ? { page: "home" as const } : target;
-    if (onNavigate) {
-      onNavigate(resolved);
-      return;
-    }
-    setCurrent(resolved);
-    try {
-      localStorage.setItem(STORAGE_KEY, resolved.page);
-    } catch {
-      // 本地存储不可用时仍可在当前窗口跳转。
-    }
-  }, [onNavigate]);
-  const value = useMemo(() => ({ current, navigate }), [current, navigate]);
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  const guardsRef = useRef(new Set<() => boolean | Promise<boolean>>());
+  const pendingGuardRef = useRef(false);
+
+  const registerLeaveGuard = useCallback((guard: () => boolean | Promise<boolean>) => {
+    guardsRef.current.add(guard);
+    return () => {
+      guardsRef.current.delete(guard);
+    };
+  }, []);
+
+  const commitNavigate = useCallback(
+    (resolved: NavTarget) => {
+      if (onNavigate) {
+        onNavigate(resolved);
+        return;
+      }
+      setCurrent(resolved);
+      try {
+        localStorage.setItem(STORAGE_KEY, resolved.page);
+      } catch {
+        // 本地存储不可用时仍可在当前窗口跳转。
+      }
+    },
+    [onNavigate],
+  );
+
+  const navigate = useCallback(
+    (target: NavTarget) => {
+      const resolved = !__SEEVON_INTELLIGENCE__ && !PAGE_IDS.includes(target.page) ? { page: "home" as const } : target;
+      const leavingPage = resolved.page !== currentRef.current.page;
+      if (!leavingPage || guardsRef.current.size === 0) {
+        commitNavigate(resolved);
+        return;
+      }
+      if (pendingGuardRef.current) return;
+      const guards = [...guardsRef.current];
+      pendingGuardRef.current = true;
+      void (async () => {
+        try {
+          for (const guard of guards) {
+            const allowed = await guard();
+            if (!allowed) return;
+          }
+          commitNavigate(resolved);
+        } finally {
+          pendingGuardRef.current = false;
+        }
+      })();
+    },
+    [commitNavigate],
+  );
+
+  const value = useMemo<NavContextValue>(
+    () => ({ current, navigate, registerLeaveGuard }),
+    [current, navigate, registerLeaveGuard],
+  );
 
   return <NavContext.Provider value={value}>{children}</NavContext.Provider>;
+}
+
+/** 离开当前页面前执行确认拦截；仅当 `active` 为 true 时生效。 */
+export function useNavLeaveGuard(active: boolean, confirmLeave: () => boolean | Promise<boolean>) {
+  const { registerLeaveGuard } = useNav();
+  const confirmRef = useRef(confirmLeave);
+  confirmRef.current = confirmLeave;
+  useEffect(() => {
+    if (!active) return;
+    return registerLeaveGuard(() => confirmRef.current());
+  }, [active, registerLeaveGuard]);
 }
 
 export const PageActiveContext = createContext(true);

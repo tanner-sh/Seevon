@@ -262,13 +262,16 @@ button.ui-chip:hover:not(:disabled) { background: var(--hover); border-color: va
 .list-empty { padding: 16px 14px; font-size: 13px; line-height: 1.6; text-align: center; }
 
 /* 分段控件 */
-.segmented { display: inline-flex; flex-wrap: wrap; align-self: flex-start; gap: 2px; padding: 2px; border-radius: 9px; background: var(--fill); }
+.segmented { display: inline-flex; flex-wrap: wrap; align-self: flex-start; justify-self: start; gap: 2px; padding: 2px; border-radius: 9px; background: var(--fill); }
 .list-toolbar > .segmented { align-self: stretch; flex-wrap: nowrap; }
 .list-toolbar > .segmented button { flex: 1; padding: 0 8px; }
 .segmented button { height: calc(var(--ctl-h) - 4px); display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background 160ms var(--ease), color 120ms; }
 .segmented button:hover { color: var(--text); }
 .segmented button.active { background: var(--surface); color: var(--text); box-shadow: var(--surface-edge), var(--shadow-sm); }
-@media (prefers-color-scheme: dark) { .segmented button.active { background: var(--fill-strong); } }
+html[data-theme="dark"] .segmented button.active { background: var(--fill-strong); }
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .segmented button.active { background: var(--fill-strong); }
+}
 .segmented.small-seg { padding: 2px; }
 .segmented.small-seg button { height: calc(var(--ctl-sm-h) - 2px); padding: 0 8px; font-size: 12px; }
 
