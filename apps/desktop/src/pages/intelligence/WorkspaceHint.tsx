@@ -8,7 +8,8 @@ export function useWorkspacePreview(input: string) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ path: string; preview?: WorkspacePreview; error?: string }>();
   useEffect(() => {
-    if (!path) { setResult(undefined); return; }
+    setResult(undefined);
+    if (!path) return;
     let active = true;
     const timer = setTimeout(() => {
       api.taskWorkspacePreview(path).then(
@@ -68,17 +69,10 @@ export function WorkspaceHint({ state, mode, onSelect, onGroup }: Props) {
       {repo && <span>{repoName(repo.root)} · {repoStatus(repo)}</span>}
       {issue ? <span className="error-text">{issue}</span> :
         mode === "in_place_local" ? <strong className="warn-text">执行时将直接修改原仓库。</strong> :
-        <span>{repo.root !== preview.path ? "将检出完整仓库，从所选子目录执行并核验修改范围。" : ""}
+        <span className="workspace-scope">{repo.root !== preview.path ? "隔离副本可读取完整仓库，从所选子目录执行并核验修改范围，原目录不变。" : "读取已提交版本，在隔离副本工作，原目录不变。"}
           {repo.dirty ? "未提交的改动不会进入独立工作树。" : ""}</span>}
     </>}
     {preview.warnings.map((msg,i) => <span key={i}>{msg}</span>)}
     <button type="button" className="btn subtle small-btn" onClick={retry}>重新检查</button>
   </div>;
-}
-
-export function requireWorkspace(state: ReturnType<typeof useWorkspacePreview>, mode: CheckoutMode) {
-  if (!state.path || mode === "scratch_workspace") return;
-  if (!state.preview) throw new Error(state.error || "正在检查目录，请稍后再提交");
-  const issue = workspaceIssue(state.preview, mode);
-  if (issue) throw new Error(issue);
 }

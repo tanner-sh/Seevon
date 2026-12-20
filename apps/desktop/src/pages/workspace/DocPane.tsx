@@ -236,9 +236,8 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
         <DelegateTaskGate
           seed={{
             title: doc.title || "未命名文档",
-            objective: doc.content.trim() || doc.title || "",
+            objective: doc.title || "",
             source: { kind: "doc_delegation", refId: doc.id, refTitle: doc.title || doc.id },
-            contextRefs: [`ws://doc/${doc.id}`],
           }}
           onClose={() => setDelegating(false)}
         />
@@ -249,7 +248,6 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
             title: delegatingSelection.split("\n")[0].trim().slice(0, 120) || doc.title || "未命名文档",
             objective: delegatingSelection,
             source: { kind: "doc_delegation", refId: doc.id, refTitle: doc.title || doc.id },
-            contextRefs: [`ws://doc/${doc.id}`],
           }}
           onClose={() => setDelegatingSelection(null)}
         />

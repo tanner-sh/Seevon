@@ -318,6 +318,8 @@ impl IntelligenceRuntime {
 
     pub async fn workbench_view(&self, task_id: &str) -> Result<TaskWorkbenchView> {
         let ctx = self.upgrade_ctx()?;
+        // 先取运行状态。只有执行器完成节点收尾并退出后读取的快照才能标为空闲。
+        let active = self.active.lock().await.get(task_id).cloned();
         let tid = task_id.to_string();
         let (agg, latest_run, node_attempts, links) = ctx
             .run_ws(move |ws| {
@@ -340,13 +342,8 @@ impl IntelligenceRuntime {
         let approvals = agg.approvals.clone();
         let latest_validation = agg.latest_validation.clone();
         let artifacts = agg.artifacts.clone();
-        let session_live = self.active.lock().await.contains_key(task_id);
-
-        let held_nodes = self
-            .active
-            .lock()
-            .await
-            .get(task_id)
+        let session_live = active.is_some();
+        let held_nodes = active
             .map(|ctl| ctl.held.lock().unwrap().iter().cloned().collect())
             .unwrap_or_default();
         Ok(TaskWorkbenchView {
@@ -1989,8 +1986,24 @@ impl IntelligenceRuntime {
         context_bundle: &str,
         ctl: &Arc<ActiveTaskControl>,
     ) -> Result<()> {
-        // 若处于 Plan 模式（或 FastThread 开启了 plan_required），先运行只读规划轮次生成内联方案提案
-        if task.status == TaskStatus::Planning && task.spec.requires_plan_approval() {
+        // 版本由已持久化的审批记录决定。Agent 可能每轮都返回 v1，或只返回文本。
+        let mut latest_plan =
+            if task.spec.requires_plan_approval() || task.status == TaskStatus::Running {
+                let id = task.id.clone();
+                ctx.run_ws(move |ws| ws.list_approvals(Some(&id)))
+                    .await?
+                    .into_iter()
+                    .filter(|a| a.subject_type == "plan")
+                    .max_by_key(|a| a.subject_version)
+            } else {
+                None
+            };
+        while task.status == TaskStatus::Planning && task.spec.requires_plan_approval() {
+            let version = latest_plan
+                .as_ref()
+                .map_or(0, |a| a.subject_version)
+                .checked_add(1)
+                .ok_or_else(|| Error::Other("方案版本已达上限".into()))?;
             let profile = resolve_profile_for_role(ctx, &task.spec, "planner").await?;
             let (mut boxed_sess, caps) = open_or_resume_agent_session(
                 ctx,
@@ -2014,7 +2027,17 @@ impl IntelligenceRuntime {
             *ctl.session.lock().unwrap() = Some(sess.clone());
             *ctl.capabilities.lock().unwrap() = Some(caps);
 
-            let plan_prompt = build_initial_turn_prompt(task, context_bundle, true);
+            let mut plan_prompt = build_initial_turn_prompt(task, context_bundle, true);
+            if let Some(previous) = latest_plan
+                .as_ref()
+                .filter(|a| a.status == ApprovalStatus::Rejected)
+            {
+                plan_prompt.push_str(&format!(
+                    "\n请按退回意见修订方案并重新提交审批。仅规划，不执行。\n上版方案（仅供参考）\n{}\n退回意见\n{}\n",
+                    previous.payload_json.as_deref().unwrap_or_default(),
+                    previous.decision_note.as_deref().unwrap_or("请重新检查方案"),
+                ));
+            }
             let turn_seq = next_turn_seq(ctx, &task.id).await?;
             verify_run_lease(ctx, wf_run).await?;
             let (summary, maybe_proposed, _) = drive_single_agent_turn(
@@ -2038,17 +2061,19 @@ impl IntelligenceRuntime {
                 return Ok(());
             }
 
-            let proposed = maybe_proposed.unwrap_or_else(|| ProposedPlan {
-                version: 1,
+            let mut proposed = maybe_proposed.unwrap_or_else(|| ProposedPlan {
+                version,
                 summary: if summary.trim().is_empty() {
                     format!("针对「{}」的执行方案提案", task.title)
                 } else {
                     summary
                 },
-                steps: vec!["实施核心改动".into(), "运行 D-10 独立验收".into()],
+                steps: vec![],
                 affected_paths: task.spec.execution.allowed_paths.clone(),
                 acceptance_criteria: task.spec.acceptance_criteria.clone(),
             });
+            proposed.version = version;
+            let approval_id = uuid::Uuid::new_v4().to_string();
             *task = exec_cmd(
                 ctx,
                 &task.id,
@@ -2056,7 +2081,7 @@ impl IntelligenceRuntime {
                 TaskCommand::ProposePlan {
                     expected_revision: None,
                     proposed,
-                    approval_id: Some(uuid::Uuid::new_v4().to_string()),
+                    approval_id: Some(approval_id.clone()),
                 },
             )
             .await?;
@@ -2065,11 +2090,20 @@ impl IntelligenceRuntime {
             if check_early_stop(ctx, &task.id, ctl).await? {
                 return Ok(());
             }
-            *task = reload_task(ctx, &task.id).await?;
-            if task.status != TaskStatus::Running {
+            let state = load_aggregate(ctx, &task.id).await?;
+            *task = state
+                .task
+                .ok_or_else(|| Error::Other("任务不存在".into()))?;
+            latest_plan = state.approvals.into_iter().find(|a| a.id == approval_id);
+            let decision = latest_plan.as_ref().map(|a| &a.status);
+            if task.status == TaskStatus::Planning && decision == Some(&ApprovalStatus::Rejected) {
+                continue;
+            }
+            if task.status != TaskStatus::Running || decision != Some(&ApprovalStatus::Approved) {
                 return Ok(());
             }
-        } else if task.status == TaskStatus::Planning {
+        }
+        if task.status == TaskStatus::Planning {
             *task = exec_cmd(
                 ctx,
                 &task.id,
@@ -2150,22 +2184,33 @@ impl IntelligenceRuntime {
                 }
 
                 // 决定本轮输入：优先消费已排队的持久化追问（QueuedFollowup），否则若是首轮则发送初始目标提示词
-                let (turn_prompt, turn_annotations) =
-                    match pop_next_queued_followup(ctx, &task.id, &wf_run.id).await? {
-                        Some(fu) => (fu.message, fu.line_annotations),
-                        None => {
-                            let cur_turn_seq = current_turn_seq(ctx, &task.id).await?;
-                            if cur_turn_seq == 0 {
-                                (
-                                    build_initial_turn_prompt(task, context_bundle, false),
-                                    Vec::new(),
-                                )
-                            } else {
-                                // 没有更多排队追问：跳出轮次循环，进入 D-10 独立验收！
-                                break;
+                let (turn_prompt, turn_annotations) = match pop_next_queued_followup(
+                    ctx, &task.id, &wf_run.id,
+                )
+                .await?
+                {
+                    Some(fu) => (fu.message, fu.line_annotations),
+                    None => {
+                        let cur_turn_seq = current_turn_seq(ctx, &task.id).await?;
+                        if cur_turn_seq == 0 {
+                            let mut prompt = build_initial_turn_prompt(task, context_bundle, false);
+                            if let Some(plan) = latest_plan
+                                .as_ref()
+                                .filter(|a| a.status == ApprovalStatus::Approved)
+                                .and_then(|a| a.payload_json.as_deref())
+                            {
+                                prompt.push_str(
+                                    "\n请按已批准方案实施。方案不扩大工作区权限或授权外部写入。\n",
+                                );
+                                prompt.push_str(plan);
                             }
+                            (prompt, Vec::new())
+                        } else {
+                            // 没有更多排队追问：跳出轮次循环，进入 D-10 独立验收！
+                            break;
                         }
-                    };
+                    }
+                };
 
                 let turn_seq = next_turn_seq(ctx, &task.id).await?;
                 wf_run.active_turn_seq = turn_seq;
@@ -3536,7 +3581,16 @@ async fn settle_interrupted(
             a.status = "unknown".into();
             a.finished_at = Some(chrono::Utc::now().timestamp_millis());
             a.error = Some("执行停止，未确认原进程退出或产物完整性。保留工作区。".into());
-            save_node_attempt(ctx, &a).await?;
+            if let Err(error) = save_node_attempt(ctx, &a).await {
+                // 子节点可在读取快照后自行结束。核对该次执行的终态，保留其结果并继续收尾其他节点。
+                let current = load_aggregate(ctx, &a.task_id).await?;
+                if !current.workflow.iter().any(|event| {
+                    matches!(event, Change::Attempt { record }
+                        if record.id == a.id && record.run_id == a.run_id && record.finished_at.is_some())
+                }) {
+                    return Err(error);
+                }
+            }
             found = true;
         }
     }
@@ -3657,6 +3711,8 @@ async fn check_early_stop(
     }
     let cur = reload_task(ctx, task_id).await?;
     if cur.status == TaskStatus::Cancelling {
+        // 持久化的取消请求可能比本机控制信号先到，退出时仍须结清本轮节点。
+        ctl.cancel_requested.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = exec_cmd(
             ctx,
             task_id,

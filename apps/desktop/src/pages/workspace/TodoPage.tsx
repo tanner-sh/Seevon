@@ -376,7 +376,7 @@ export function TodoPage() {
         <DelegateTaskGate
           seed={{
             title: delegating.title,
-            objective: [delegating.title, delegating.notes].filter(Boolean).join("\n\n"),
+            objective: delegating.title,
             source: { kind: "todo_delegation", refId: delegating.id, refTitle: delegating.title },
           }}
           onClose={() => setDelegating(null)}
@@ -940,7 +940,7 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
         <DelegateTaskGate
           seed={{
             title: draft.title,
-            objective: [draft.title, draft.notes].filter(Boolean).join("\n\n"),
+            objective: draft.title,
             source: { kind: "todo_delegation", refId: todo.id, refTitle: draft.title },
           }}
           onClose={() => setDelegating(false)}

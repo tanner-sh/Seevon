@@ -2941,3 +2941,135 @@ for line in sys.stdin:
         wb.task.revision
     );
 }
+
+#[tokio::test]
+async fn fast_plan_rejection_revises_read_only_then_builds_only_the_approved_version() {
+    use seevon_domain::ApprovalStatus;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_home(tmp.path().join("home"));
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    let mut config = ctx.config();
+    config.intelligence.enabled = true;
+    ctx.update_config(config).unwrap();
+    ctx.mark_as_daemon_host();
+    let (repo, _) = init_repo_with_bare_origin(tmp.path()).await;
+    let mock = make_executable_python(
+        tmp.path(),
+        "local-planner",
+        r#"
+import json,sys,pathlib
+for line in sys.stdin:
+    if json.loads(line).get("type") != "user":
+        continue
+    prompt = json.dumps(json.loads(line),ensure_ascii=False)
+    if "只读方案规划模式" in prompt:
+        try:
+            pathlib.Path("unexpected.txt").write_text("not allowed")
+        except OSError:
+            pass
+        else:
+            raise RuntimeError("planning was writable")
+        answer = "revised plan" if "cover retry" in prompt else "first plan"
+    else:
+        assert "revised plan" in prompt
+        pathlib.Path("approved.txt").write_text("implemented")
+        answer = "implemented"
+    print(json.dumps({"type":"assistant","session_id":"local","message":{"content":[{"type":"text","text":answer}]}}),flush=True)
+    print(json.dumps({"type":"result","subtype":"success","session_id":"local","is_error":False}),flush=True)
+"#,
+    );
+    let desktop = CallerInfo::desktop();
+    let profile = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({"input":{
+            "name":"local planner","providerType":"claude_code","executablePath":mock,"enabled":true
+        }}),
+    )
+    .await
+    .unwrap();
+    let spec = TaskSpec {
+        objective: "Implement greeting".into(),
+        track: ExecutionTrack::FastThread,
+        workflow_id: "fast-thread-v1".into(),
+        interaction_mode: InteractionMode::Plan,
+        default_profile_id: Some(profile["id"].as_str().unwrap().into()),
+        approval: TaskApprovalPolicy {
+            plan_required: true,
+            delivery_required: true,
+        },
+        execution: TaskExecutionConfig {
+            workspace_path: Some(repo.to_string_lossy().into()),
+            ..Default::default()
+        },
+        deliverables: vec![DeliverableKind::Patch],
+        ..Default::default()
+    };
+    let task = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({"input":{"title":"Plan","submit":true,"spec":spec}}),
+    )
+    .await
+    .unwrap();
+    let id = task["id"].as_str().unwrap();
+    for version in [1, 2] {
+        wait_for_status(&ctx, id, &[TaskStatus::AwaitingApproval]).await;
+        let view = ctx.intelligence().workbench_view(id).await.unwrap();
+        let plan = view.aggregate.proposed_plan.unwrap();
+        assert_eq!(plan.version, version);
+        assert!(plan.summary.contains(if version == 1 {
+            "first plan"
+        } else {
+            "revised plan"
+        }));
+        assert!(view.checkpoints.is_empty());
+        let approval = view
+            .approvals
+            .iter()
+            .find(|a| a.status == ApprovalStatus::Pending)
+            .unwrap();
+        assert_eq!(approval.subject_type, "plan");
+        assert_eq!(approval.subject_version, version);
+        if version == 2 {
+            assert!(
+                ctx.intelligence()
+                    .decide_approval(&desktop, id, approval.id.clone(), Some(1), true, None, None,)
+                    .await
+                    .is_err()
+            );
+        }
+        ctx.intelligence()
+            .decide_approval(
+                &desktop,
+                id,
+                approval.id.clone(),
+                Some(version),
+                version == 2,
+                (version == 1).then(|| "cover retry".into()),
+                Some(view.task.revision),
+            )
+            .await
+            .unwrap();
+    }
+    wait_for_status(&ctx, id, &[TaskStatus::AwaitingApproval]).await;
+    let view = ctx.intelligence().workbench_view(id).await.unwrap();
+    assert_eq!(view.task.spec.interaction_mode, InteractionMode::Build);
+    assert_eq!(view.checkpoints.len(), 1);
+    assert!(view.checkpoints[0].summary.contains("implemented"));
+    assert!(
+        view.approvals
+            .iter()
+            .any(|a| a.subject_type == "delivery" && a.status == ApprovalStatus::Pending)
+    );
+    assert!(!repo.join("approved.txt").exists());
+}

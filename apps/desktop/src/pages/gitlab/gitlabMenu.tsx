@@ -44,12 +44,12 @@ export async function createMrNote(mr: MergeRequest): Promise<Doc> {
 /** 构造合并请求委托给 Seevon 执行的预填信息。 */
 export function buildMrDelegateSeed(mr: MergeRequest): DelegateSeed {
   const mrRefKey = mrRefKeyOf(mr);
-  const desc = mr.description.trim();
   return {
     title: `${mrRefKey} ${mr.title}`,
-    objective: [`${mrRefKey}: ${mr.title}（${mr.sourceBranch} → ${mr.targetBranch}）`, desc].filter(Boolean).join("\n\n"),
+    objective: `审查 ${mr.title}（${mr.sourceBranch} → ${mr.targetBranch}）`,
+    workflowId: "code-review-v1",
+    track: "fast_thread",
     source: { kind: "gitlab", refId: mrRefKey, refTitle: mr.title },
-    contextRefs: [`gitlab:${mrRefKey}`],
   };
 }
 

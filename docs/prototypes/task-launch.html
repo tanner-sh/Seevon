@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-density="compact">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务委托 · Seevon 智能工作原型</title>
+<link rel="icon" href="../../apps/desktop/src-tauri/icons/app-icon.png">
+<link rel="stylesheet" href="../../apps/desktop/src/styles/tokens.css">
+<link rel="stylesheet" href="../../apps/desktop/src/styles/base.css">
+<link rel="stylesheet" href="../../apps/desktop/src/styles/primitives.css">
+<link rel="stylesheet" href="../../apps/desktop/src/pages/intelligence/intelligence.css">
+<style>
+[hidden] { display: none !important }
+body { height: auto; background: var(--surface-2); min-height: 100dvh; display: flex; flex-direction: column }
+.bar, .brand, .rail, .summary, .hint, .line { display: flex; align-items: center; gap: 9px }
+.bar { background: var(--toolbar); border-bottom: 1px solid var(--hairline); justify-content: space-between; padding: 13px var(--page-pad-x); flex-wrap: wrap }
+.brand { gap: 10px }
+.brand b { font-size: 16px; letter-spacing: -.02em }
+.brand img { border-radius: var(--radius-sm) }
+.divider { height: 15px; border-left: 1px solid var(--border-strong); margin: 0 3px }
+.version { background: var(--fill); border-radius: 5px; padding: 1px 6px; color: var(--muted); font-size: 11.5px }
+.rail { flex-wrap: wrap }
+main { width: min(886px, 94%); margin: auto; display: grid; grid-template-columns: 204px minmax(0,1fr); gap: 42px; align-items: start; padding: 40px 0 }
+aside { padding-top: 5px }
+aside h1 { font-size: 12px; color: var(--muted); margin: 0 10px 10px; font-weight: 500 }
+nav { display: grid; gap: 4px }
+nav button { border: 1px solid transparent; display: flex; gap: 11px; align-items: center; padding: 10px 12px; text-align: left; background: transparent; border-radius: var(--radius); cursor: pointer }
+nav button:hover { background: var(--hover) }
+nav button[aria-pressed=true] { background: var(--surface); border-color: var(--border); box-shadow: var(--shadow-sm); color: var(--accent) }
+nav svg { color: var(--muted) }
+nav button[aria-pressed=true] svg { color: var(--accent) }
+nav b { font-size: 13.5px; font-weight: 550 }
+nav small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted) }
+.stage { min-width: 0 }
+.stage .delegate-dialog { width: 100%; max-height: none; background: var(--surface); box-shadow: var(--shadow); border-radius: var(--radius-lg); border: 1px solid var(--border); animation: none }
+.stage .modal-body { display: grid; gap: var(--box-gap); overflow: visible; grid-template-columns: minmax(0,1fr) }
+.stage .modal-footer { flex-wrap: wrap; border-radius: 0 0 var(--radius-lg) var(--radius-lg) }
+.modal-header h2 { min-width: 0 }
+#sceneNote { margin: 16px 8px; align-items: baseline; line-height: 1.7; color: var(--muted); font-size: 12.5px }
+#sceneNote svg { align-self: flex-start; margin-top: 3px }
+.fast-composer { border-color: var(--border-strong); padding: var(--box-pad); gap: var(--box-gap) }
+.fast-composer:has(textarea:focus) { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft) }
+.fast-composer-input { font-size: 15px; line-height: 1.65; min-height: calc(var(--row-h) * 2.6); max-height: 32vh; overflow-y: auto; resize: vertical }
+.fast-composer-bar { gap: 8px }
+.composer-pill { max-width: 100%; font-size: 12.5px; font-weight: 500; height: var(--ctl-h); gap: 6px; border-radius: var(--radius-sm) }
+.fast-composer-bar .btn { margin-left: auto }
+.picker { position: relative; max-width: 100%; min-width: 0 }
+.picker select { position: absolute; inset: 0; height: 100%; width: 100%; opacity: 0; cursor: pointer }
+.picker:focus-within { outline: 3px solid var(--accent-ring); outline-offset: 1px }
+#areaName { max-width: 230px }
+.summary { align-items: flex-start; padding: 1px 3px; font-size: 12.5px; color: var(--text-2); line-height: 1.65 }
+.summary svg { color: var(--muted); margin-top: 3px }
+.summary div { overflow-wrap: anywhere }
+.summary + .summary { margin-top: 3px; color: var(--muted) }
+#modeChoice { background: transparent; border: 1px solid transparent; font-weight: 550; padding: 0 6px; margin-left: -7px }
+#modeChoice:hover { background: var(--hover) }
+#modeChoice svg { margin: 0; color: var(--text-2) }
+#summaryBox { display: grid; gap: 6px; padding: 2px 0 }
+.hint { align-items: flex-start; gap: 7px }
+.card { min-width: 0 }
+.card .field { grid-template-columns: minmax(85px,1fr) minmax(0,2fr); font-size: 12.5px; gap: 10px }
+.field + .field { padding-top: var(--box-gap); border-top: 1px solid var(--hairline) }
+#defaultRole, #teamFields { display: grid; gap: var(--box-gap) }
+.card .field select, .card .field input { min-width: 0 }
+#more h3, #references h3 { font-size: 13px; margin-bottom: 2px }
+#references button { padding: 7px; min-height: var(--row-h); color: var(--text-2) }
+#references .btn { flex-shrink: 0 }
+#references .line { justify-content: space-between; flex-wrap: wrap }
+#chips:empty { display: none }
+#alert:empty { display: none }
+#alert span { flex: 1 1 170px }
+.line { flex-wrap: wrap }
+.line b { font-weight: 550 }
+.btn.primary kbd { color: inherit; background: transparent; padding: 0; opacity: .85 }
+#headline { font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; white-space: pre-wrap; max-height: 24vh; overflow-y: auto }
+#journey { display: grid; gap: 0; padding: 0; list-style: none }
+#journey li { display: flex; align-items: baseline; gap: 12px; min-height: var(--row-h); padding: var(--item-py) 0 }
+#journey li + li { border-top: 1px solid var(--hairline) }
+#journey .task-status { flex: none }
+#journey span:last-child { overflow-wrap: anywhere }
+#result .card { overflow-wrap: anywhere; line-height: 1.65 }
+#result .notice { line-height: 1.65 }
+#result details { overflow-wrap: anywhere; color: var(--text-2) }
+summary { cursor: pointer; font-weight: 500 }
+summary:focus-visible { outline: 2px solid var(--accent-ring) }
+details p { margin-top: 6px }
+.bottom { color: var(--muted); font-size: 12px; justify-content: center; padding: 14px var(--page-pad-x); text-align: center }
+dialog { border: none; background: var(--surface); color: var(--text); padding: var(--page-pad-y) var(--page-pad-x); width: min(396px,92%); border-radius: var(--radius-lg); box-shadow: var(--shadow) }
+dialog::backdrop { background: var(--scrim) }
+dialog p { margin: 12px 0 18px; line-height: 1.7 }
+dialog .line { justify-content: flex-end }
+@media (max-width: 810px) {
+  main { grid-template-columns: minmax(0,1fr); gap: 16px; width: min(620px,94%); margin: 0 auto auto; padding: 18px 0 }
+  nav { grid-template-columns: repeat(3,minmax(0,1fr)) }
+  nav small, aside h1 { display: none }
+  nav button { gap: 6px; justify-content: center; padding: 8px 2px }
+  nav b { font-size: 12.5px }
+}
+@media (max-width: 520px) {
+  .bar { padding: 11px 14px }
+  .brand b { font-size: 14px }
+  .brand { gap: 6px }
+  .version { display: none }
+  .bar .segmented button { padding: 0 7px }
+  .rail { gap: 4px }
+  .stage .delegate-dialog { --dialog-padding: 13px }
+  .stage .modal-header { padding-block: 12px }
+  .fast-composer-bar { gap: 6px }
+  .fast-composer-bar .btn { padding-inline: 2px }
+  .fast-composer { padding: 9px }
+  #areaName { max-width: 92px }
+  .stage .modal-footer { gap: 6px }
+  .stage .modal-footer .btn { padding-inline: 8px }
+  .stage .modal-footer .btn kbd, nav svg { display: none }
+  .card .field { grid-template-columns: 1fr; gap: 4px }
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><img src="../../apps/desktop/src-tauri/icons/app-icon.png" width="27" height="27" alt=""><b>Seevon</b><span class="divider"></span><h2>任务委托</h2><span class="version">交互原型 v1</span></div>
+  <div class="rail">
+    <div class="segmented small-seg" role="group" aria-label="显示密度">
+      <button data-density="compact" class="active" aria-pressed="true">紧凑</button>
+      <button data-density="comfortable" aria-pressed="false">标准</button>
+    </div>
+    <button class="btn subtle icon" id="theme" aria-label="切换到深色主题"></button>
+  </div>
+</header>
+<main>
+  <aside>
+    <h1>试用场景</h1>
+    <nav id="examples" aria-label="试用场景"></nav>
+  </aside>
+  <div class="stage">
+    <section class="modal delegate-dialog" id="form" aria-labelledby="formTitle">
+      <header class="modal-header">
+        <h2><span class="modal-title-icon" data-icon="spark"></span><span id="formTitle">交给 Seevon 执行</span></h2>
+        <button class="btn icon subtle" id="close" aria-label="关闭委托" data-icon="close"></button>
+      </header>
+      <div class="modal-body">
+        <div class="fast-composer">
+          <div class="composer-chips" id="chips"></div>
+          <textarea id="goal" class="fast-composer-input" rows="3" aria-label="任务目标" required placeholder="想让 Seevon 做什么？输入 @ 引用资料"></textarea>
+          <div class="fast-composer-bar">
+            <label class="composer-pill picker"><span data-icon="folder"></span><span class="ellipsis" id="areaName"></span><span data-icon="down"></span>
+              <select id="area" aria-label="工作区">
+                <option value="repo">atlas · 隔离副本</option>
+                <option value="sub">atlas/apps/web · 子目录</option>
+                <option value="empty">空沙箱 · 不带入项目</option>
+                <option value="local">atlas · 直接修改原目录</option>
+                <option value="bad">atlas-old · 模拟目录失效</option>
+              </select>
+            </label>
+            <button class="composer-pill" id="add" aria-controls="references" aria-expanded="false"><span data-icon="at"></span>引用</button>
+            <button class="btn subtle" id="settings" aria-controls="more" aria-expanded="false"><span data-icon="settings"></span>更多设置</button>
+          </div>
+        </div>
+        <section class="card" id="references" hidden>
+          <div class="line"><h3>添加引用</h3><button class="btn subtle icon" id="endPick" data-icon="close" aria-label="关闭引用"></button></div>
+          <input type="search" aria-label="搜索引用" id="search" placeholder="搜索待办、文档或 Jira 工单">
+          <div id="matches"></div>
+        </section>
+        <div id="summaryBox">
+          <div class="line">
+            <label class="composer-pill picker" id="modeChoice"><span data-icon="route"></span><span id="modeName"></span><span data-icon="down"></span>
+              <select id="mode" aria-label="执行方式">
+                <option value="auto">自动判断</option>
+                <option value="build">直接执行</option>
+                <option value="read">只读调研</option>
+                <option value="plan">先出方案</option>
+                <option value="team">多角色协作</option>
+              </select>
+            </label>
+            <span class="small muted" id="agentName"></span>
+          </div>
+          <div aria-live="polite">
+            <div class="summary"><span data-icon="branch"></span><div id="scope"></div></div>
+            <div class="summary"><span data-icon="shield"></span><div id="policy"></div></div>
+          </div>
+        </div>
+        <div id="alert" role="alert"></div>
+        <section class="card" id="more" aria-label="更多设置" hidden>
+          <h3>执行与权限</h3>
+          <div id="defaultRole">
+            <label class="field"><span>任务标题</span><input id="title" placeholder="根据目标自动生成"></label>
+            <label class="field"><span>执行 Agent</span><select id="agent"><option>自动选择</option><option>Codex</option><option>Claude Code</option></select></label>
+            <label class="field"><span>本次权限</span><select id="permission"><option value="auto">受控全自动</option><option value="edit">自动编辑</option><option value="ask">逐步审批</option></select></label>
+          </div>
+          <div id="teamFields" class="card-section" hidden>
+            <h3>按需分工 · 单仓库</h3>
+            <label class="field"><span>并发上限</span><select id="parallel"><option value="2">2 个节点</option><option value="1">1 个节点</option></select></label>
+            <label class="field"><span>审查 Agent</span><select id="reviewer"><option>自动选择</option><option>Codex</option><option>Claude Code</option></select></label>
+          </div>
+          <div class="card-section">
+            <h3>验收与交付</h3>
+            <label class="field"><span>验收要求</span><textarea id="criteria" rows="2" placeholder="例如，已有快捷键仍然可用"></textarea></label>
+            <label class="field"><span>交付方式</span><select id="delivery"><option value="default">沿用本次默认规则</option><option value="confirm">交付前由我确认</option></select></label>
+            <p class="muted small">仅用于本次委托。写回原目录或对外发布需单独授权。</p>
+          </div>
+        </section>
+      </div>
+      <footer class="modal-footer">
+        <button class="btn subtle footer-start" id="save">存为草稿</button>
+        <button class="btn primary" id="start" aria-describedby="scope policy alert"><span id="action"></span><kbd>⌘ ↵</kbd></button>
+      </footer>
+    </section>
+    <section class="modal delegate-dialog" id="result" hidden aria-labelledby="step">
+      <header class="modal-header"><h2 tabindex="-1" id="step"></h2><span class="version">模拟进度</span></header>
+      <div class="modal-body">
+        <p id="headline"></p>
+        <div class="card" id="record"></div>
+        <ul id="journey"></ul>
+        <details id="snapshot"><summary>查看本次委托</summary><p id="facts"></p></details>
+      </div>
+      <footer class="modal-footer" id="controls"></footer>
+    </section>
+    <div class="hint" id="sceneNote"><span data-icon="info"></span><span id="guide"></span></div>
+    <div class="line">
+      <button id="reset" class="btn subtle small-btn"><span data-icon="reset"></span>重置本场景</button>
+      <button id="blank" class="btn subtle small-btn">从空白开始</button>
+    </div>
+  </div>
+</main>
+<footer class="line bottom">智能工作 Beta · 本地模拟，仅在当前页面保留输入，不调用 Agent 或修改文件</footer>
+<dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+  <h2 id="confirmTitle"></h2><p id="confirmText"></p>
+  <form method="dialog" class="line"><button value="no" class="btn" autofocus>取消</button><button value="yes" id="accept" class="btn danger"></button></form>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const paths = {
+  spark: 'M10 3 8 9l-6 2 6 2 2 7 2-7 6-2-6-2Z M19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5',
+  issue: 'M4 4h16v16H4Z M8 9h8m-8 5h4',
+  read: 'M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0Zm-2 5 6 6',
+  team: 'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2M17 4a4 4 0 0 1 0 8m2 3a4 4 0 0 1 3 4v2',
+  local: 'm4 16 13-13 4 4-13 13-5 1Zm10-10 4 4m-5 11h8',
+  folder: 'M3 5h6l2 2h10v12H3ZM3 10h18',
+  down: 'm6 9 6 6 6-6',
+  close: 'M6 6l12 12M18 6 6 18',
+  at: 'M16 12a4 4 0 1 0-8 0 4 4 0 0 0 8 0Zm0-4v6a3 3 0 0 0 6 0v-2a10 10 0 1 0-4 8',
+  settings: 'M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z',
+  route: 'M4 12h16m-6-6 6 6-6 6',
+  branch: 'M6 3v13m3 2c7 0 9-4 9-8M9 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-13a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+  shield: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM9 12l2 2 4-4',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM12 11v5m0-9v.6',
+  reset: 'M3 11a9 9 0 1 1 2 7M3 4v7h7',
+  moon: 'M20.9 13.4A9 9 0 1 1 10.6 3a8 8 0 0 0 10.3 10.4Z',
+  sun: 'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5'
+};
+function icon(name, size = 15) {
+  return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+paths[name]+'"/></svg>';
+}
+document.querySelectorAll('[data-icon]').forEach(el => {
+  el.style.display = 'inline-flex';
+  el.innerHTML = icon(el.dataset.icon, el.dataset.icon === 'spark' ? 19 : 15);
+});
+$('theme').innerHTML = icon('moon', 17);
+$('theme').onclick = () => {
+  const night = document.documentElement.dataset.theme === 'light';
+  document.documentElement.dataset.theme = night ? 'dark' : 'light';
+  $('theme').innerHTML = icon(night ? 'sun' : 'moon', 17);
+  $('theme').ariaLabel = night ? '切换到浅色主题' : '切换到深色主题';
+};
+const densities = document.querySelectorAll('button[data-density]');
+densities.forEach(btn => btn.onclick = () => {
+  document.documentElement.dataset.density = btn.dataset.density;
+  densities.forEach(item => {
+    item.classList.toggle('active', item === btn);
+    item.setAttribute('aria-pressed', item === btn);
+  });
+});
+
+const samples = {
+  quick: {
+    label: '一句话委托', caption: '修改一处文案', icon: 'spark',
+    goal: '把登录页的「确定」改成「登录」，补一条界面测试。',
+    guide: '试着把目标改成「为什么登录会超时？」。留意执行方式和启动按钮的变化。'
+  },
+  issue: {
+    label: '从 Jira 发起', caption: '带入来源，先看方案', icon: 'issue',
+    goal: '修复工单列表翻页后丢失已选项的问题。', source: 'Jira · DEMO-42', mode: 'plan',
+    guide: '本例预选「先出方案」。试试存为草稿再继续，查看来源和确认规则是否保留。'
+  },
+  read: {
+    label: '只读调研', caption: '查清原因，不改文件', icon: 'read',
+    goal: '分析登录超时的原因，列出相关代码位置。', mode: 'read', area: 'sub',
+    guide: '手动选择的只读模式会保留。即使在目标里加上「并修复」，也不会自动获得写入权限。'
+  },
+  team: {
+    label: '多角色协作', caption: '分工、审查与验收', icon: 'team',
+    goal: '给工单列表增加 CSV 导出，同时补齐接口和页面测试。', mode: 'team',
+    guide: '展开更多设置可调整并发与审查人。生成方案后，试试模拟审查未通过。'
+  },
+  local: {
+    label: '原目录修改', caption: '确认对原文件的影响', icon: 'local',
+    goal: '调整首页标题的留白。', area: 'local', mode: 'build',
+    guide: '试着用快捷键启动，再取消确认。也可以从工作区菜单改为隔离副本。'
+  },
+  blocked: {
+    label: '目录异常', caption: '保留输入，重新检查', icon: 'folder',
+    goal: '修复设置页保存后重复弹出提示的问题。', area: 'bad',
+    guide: '重新检查会模拟目录恢复。也可直接改选其他工作区，目标和引用会保留。'
+  },
+};
+const library = ['待办 · 补齐登录回归用例','文档 · 界面文案规范','笔记 · 选中状态讨论','Jira · DEMO-42'];
+const areas = {repo:'atlas', sub:'atlas/apps/web', empty:'空沙箱', local:'atlas · 原目录', bad:'atlas-old', restored:'atlas-old'};
+const modes = {build:'直接执行', plan:'先出方案', read:'只读调研', team:'多角色协作'};
+const fields = ['goal','area','mode','title','agent','permission','parallel','reviewer','criteria','delivery'];
+const memory = new Map();
+let scene, state, mention;
+function seed(key) {
+  const item = samples[key];
+  return {
+    goal: item.goal, mode: item.mode || 'auto', area: item.area || 'repo', refs: [],
+    permission: 'auto', title: '', agent: '自动选择', reviewer: '自动选择',
+    parallel: '2', criteria: '', delivery: 'default', phase: 'edit', revision: 1, attempt: 1, feedback: ''
+  };
+}
+function button(label, run, style = '') {
+  const node = document.createElement('button');
+  node.className = 'btn ' + style;
+  node.textContent = label;
+  node.onclick = run;
+  return node;
+}
+function showExample(key) {
+  scene = key;
+  if (!memory.has(key)) memory.set(key, seed(key));
+  state = memory.get(key);
+  $('blank').hidden = key === 'blank';
+  $('guide').textContent = samples[key].guide;
+  document.querySelectorAll('nav button').forEach(btn => btn.setAttribute('aria-pressed', btn.id === key));
+  render();
+}
+for (const [key, item] of Object.entries(samples)) {
+  const btn = button('', () => {
+    history.replaceState(null, '', '#' + key);
+    showExample(key);
+  });
+  btn.id = key;
+  btn.className = '';
+  btn.innerHTML = icon(item.icon,18) + '<span><b>'+item.label+'</b><small>'+item.caption+'</small></span>';
+  $('examples').append(btn);
+}
+samples.blank = {goal: '', guide: '输入一个目标，或用 @ 选择参考资料。切换到其他场景后，点「从空白开始」可回到这份输入。'};
+$('blank').onclick = () => {
+  history.replaceState(null, '', '#blank');
+  showExample('blank');
+};
+
+// 本地规则仅用来演示建议。手选优先，不从引用正文推断操作。
+function effective() {
+  const {mode, area, goal, permission, delivery} = state;
+  const asks = /分析|解释|调研|梳理|为什么|如何|什么|怎么|哪里|哪些|看看|[?？]$|^(why|what|how|explain)\b/i;
+  const writes = /改成|改为|修改|修复|增加|实现|删除|更新|构建|提交|生成|开发|优化|新增|调整|重构|替换|写入|\b(fix|change|write)\b/i;
+  const question = asks.test(goal.trim()) && !writes.test(goal.replace(/(不要|无需|不需要|禁止|不用)(直接)?(修改|改动|更新|提交|写入|创建)/g,''));
+  const type = mode === 'auto' ? (question ? 'read' : 'build') : mode;
+  const read = type === 'read', team = type === 'team', plan = type === 'plan' || team;
+  const local = area === 'local', empty = area === 'empty', bad = area === 'bad';
+  const repo = areas[area].split(/[ /]/)[0];
+  const access = local ? 'ask' : permission;
+  const confirm = local || team || Boolean(samples[scene].source) || delivery === 'confirm' || (!read && access !== 'auto');
+  const output = read ? '回答和验收报告' : empty ? '摘要' : '补丁和报告';
+  const problem = bad ? '无法访问 atlas-old，启动已暂停。请重新检查或改选工作区。'
+    : read && local ? '只读调研不能直接使用原目录。请选择隔离副本或空沙箱。'
+    : team && (local || empty) ? '按需分工需要单个 Git 仓库的隔离副本。' : '';
+  return {type, read, team, plan, local, empty, bad, repo, access, confirm, output, problem};
+}
+function sync() {
+  const e = effective();
+  $('areaName').textContent = areas[state.area];
+  $('area').querySelector('[value=bad]').textContent = state.area === 'restored' ? 'atlas-old · 隔离副本' : 'atlas-old · 模拟目录失效';
+  $('modeName').textContent = (state.mode === 'auto' ? '自动 · ' : '') + modes[e.type];
+  $('agentName').textContent = state.agent === '自动选择' ? '自动选择 Agent' : state.agent;
+  $('permission').value = e.access;
+  $('permission').disabled = e.local;
+  $('delivery').disabled = Boolean(e.local || e.team);
+  $('delivery').value = $('delivery').disabled ? 'confirm' : state.delivery;
+  $('teamFields').hidden = !e.team;
+  $('scope').textContent = e.bad ? '未能确定项目版本，未授权写入。'
+    : e.empty ? '空沙箱不读取项目文件，仍可参考已关联资料。'
+    : e.local ? '直接使用 atlas 原仓库，执行中的修改立即生效。'
+    : state.area === 'sub' ? '读取完整 atlas 仓库（main · 2f86c3a），从隔离副本的 apps/web 启动。'
+    : '读取 '+e.repo+' 已提交版本（main · 2f86c3a），在隔离副本'+(e.read?'调研':'工作')+'，原目录不变。';
+  const auth = {auto:'受控全自动', edit:'自动编辑', ask:'逐步审批'}[e.access];
+  const before = e.read ? '只读，不生成补丁' : e.plan ? '批准方案后才执行' : auth;
+  const after = e.confirm ? '验收后由我确认交付' : '验收后自动归档'+e.output;
+  $('policy').textContent = e.problem ? '请先解决工作区问题。' : [before, e.plan || e.read ? auth : '', after].filter(Boolean).join(' · ');
+  const warning = $('alert');
+  warning.replaceChildren();
+  if (state.checking || e.problem || e.local || e.team || state.area === 'sub') {
+    warning.className = 'notice small ' + (state.checking ? 'offline' : e.problem ? 'error' : e.team && state.area !== 'sub' ? 'info' : 'warn');
+    const text = document.createElement('span');
+    text.textContent = state.checking ? '正在重新检查 atlas-old…' : e.problem || [
+      e.local && '仅支持仓库根目录。交付前确认无法撤销已发生的修改。',
+      state.area === 'sub' && '隔离副本不含未提交的改动。原目录不变，验收时会核对修改范围。',
+      e.team && '按需分工 · 最多 '+state.parallel+' 个并发节点。审查与独立验收都须通过。'
+    ].filter(Boolean).join(' ');
+    warning.append(text);
+    if (e.bad && !state.checking) {
+      warning.append(button('重新检查', recheck));
+    } else if (e.problem || e.local) {
+      warning.append(button('改用隔离副本', () => {
+        $('area').value = state.area = 'repo';
+        sync();
+        $('area').focus();
+      }));
+    }
+  }
+  $('action').textContent = e.local ? '确认原目录修改…' : e.read ? '开始调研' : e.plan ? '生成方案' : '启动';
+  $('start').disabled = !state.goal.trim() || !!e.problem || !!state.checking;
+  $('save').disabled = $('start').disabled;
+  $('save').textContent = state.saved ? '保存草稿' : '存为草稿';
+  $('formTitle').textContent = state.saved ? '编辑任务草稿' : '交给 Seevon 执行';
+}
+function recheck() {
+  const target = state;
+  const request = Symbol();
+  target.checking = request;
+  sync();
+  setTimeout(() => {
+    if (target.checking !== request) return;
+    target.checking = false;
+    if (target.area === 'bad') target.area = 'restored';
+    if (target === state) sync();
+  }, 600);
+}
+function showChips() {
+  const chips = $('chips');
+  chips.replaceChildren();
+  const source = samples[scene].source;
+  if (source) {
+    const tag = document.createElement('span');
+    tag.className = 'ui-chip active';
+    tag.textContent = '来源 · ' + source;
+    chips.append(tag);
+  }
+  for (const name of state.refs) {
+    const tag = document.createElement('span');
+    tag.className = 'composer-chip';
+    const remove = button('×', () => {
+      state.refs = state.refs.filter(ref => ref !== name);
+      showChips();
+      $('goal').focus();
+    });
+    remove.className = 'ui-chip-remove';
+    remove.ariaLabel = '移除' + name;
+    tag.append(name, remove);
+    chips.append(tag);
+  }
+  if (!$('references').hidden) showMatches();
+}
+function showMatches() {
+  const results = $('matches');
+  results.replaceChildren();
+  const query = $('search').value.trim().toLowerCase();
+  library.filter(name => name !== samples[scene].source && !state.refs.includes(name) && name.toLowerCase().includes(query))
+    .forEach(name => {
+      const row = button(name, () => {
+        state.refs.push(name);
+        const input = $('goal');
+        if (mention != null && input.value[mention] === '@') {
+          input.setRangeText('', mention, mention + 1, 'end');
+          state.goal = input.value;
+        }
+        showChips();
+        togglePicker(false);
+        sync();
+      });
+      row.className = 'composer-picker-row';
+      results.append(row);
+    });
+  if (!results.children.length) results.textContent = '没有匹配的引用';
+}
+function togglePicker(open, at = null) {
+  mention = at;
+  $('references').hidden = !open;
+  $('add').setAttribute('aria-expanded', open);
+  $('search').value = '';
+  if (open) showMatches();
+  (open ? $('search') : $('goal')).focus();
+}
+function toggleMore(open) {
+  $('more').hidden = !open;
+  $('settings').setAttribute('aria-expanded', open);
+  $('settings').classList.toggle('active', open);
+  $('settings').lastChild.textContent = open ? '收起设置' : '更多设置';
+}
+$('add').onclick = () => togglePicker($('references').hidden);
+$('endPick').onclick = () => togglePicker(false);
+$('search').oninput = showMatches;
+$('search').onkeydown = event => {
+  if (event.isComposing) return;
+  event.stopPropagation();
+  if (event.key === 'Escape') { event.preventDefault(); togglePicker(false); }
+  if (event.key === 'Enter') $('matches').firstElementChild?.click();
+  if (event.key === 'ArrowDown') $('matches').firstElementChild?.focus();
+};
+for (const id of fields) {
+  $(id).addEventListener($(id).matches('select') ? 'change' : 'input', event => {
+    const input = event.target;
+    state[id] = input.value;
+    if (id === 'area') state.checking = false;
+    sync();
+    if (id === 'goal' && !event.isComposing) {
+      const cursor = input.selectionStart;
+      if (event.data === '@' && /(^|\s)@$/.test(input.value.slice(0, cursor))) togglePicker(true, cursor - 1);
+      else if (!$('references').hidden) togglePicker(false);
+    }
+  });
+}
+$('settings').onclick = () => toggleMore($('more').hidden);
+function ask(title, text, label, onAccept) {
+  const dialog = $('confirm');
+  $('confirmTitle').textContent = title;
+  $('confirmText').textContent = text;
+  $('accept').textContent = label;
+  dialog.returnValue = 'no';
+  dialog.onclose = () => { if (dialog.returnValue === 'yes') onAccept(); };
+  dialog.showModal();
+}
+function move(phase) {
+  state.phase = phase;
+  render();
+}
+function copyFields(from) {
+  return Object.fromEntries([...fields,'refs'].map(id => [id, structuredClone(from[id])]));
+}
+$('close').onclick = () => {
+  const baseline = state.saved || copyFields(seed(scene));
+  const leave = () => {
+    state.checking = false;
+    Object.assign(state, structuredClone(baseline));
+    move(state.saved ? 'saved' : 'closed');
+  };
+  if (JSON.stringify(baseline) === JSON.stringify(copyFields(state))) leave();
+  else ask('放弃本次修改？','将丢失未保存的内容。已经保存的草稿会保留。','放弃并关闭', leave);
+};
+$('reset').onclick = () => ask('重置当前示例？','将清除本场景的输入、模拟进度与草稿。其他场景会保留。','重置示例', () => {
+  memory.delete(scene);
+  showExample(scene);
+});
+$('save').onclick = () => {
+  state.saved = copyFields(state);
+  move('saved');
+};
+$('start').onclick = () => {
+  if ($('start').disabled || state.phase !== 'edit') return;
+  const e = effective();
+  const begin = () => {
+    state.attempt = state.revision = 1;
+    state.feedback = '';
+    state.note = '';
+    move(e.plan ? 'plan' : 'run');
+  };
+  if (e.local) ask('允许修改 atlas 原目录？','任务将在当前仓库根目录逐步审批执行，写入立即生效。停止或取消交付不会自动撤销这些改动。','确认并启动', begin);
+  else begin();
+};
+$('form').onkeydown = event => {
+  if (event.isComposing || $('confirm').open) return;
+  if (event.key === 'Escape') {
+    if (!$('references').hidden) togglePicker(false);
+    else if (!$('more').hidden) { toggleMore(false); $('settings').focus(); }
+    else $('close').click();
+  }
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && $('references').hidden) {
+    event.preventDefault();
+    $('start').click();
+  }
+};
+
+// 进度由评审人手动推进，不使用计时器伪造 Agent 结果。
+function render() {
+  const phase = state.phase;
+  const editing = phase === 'edit';
+  $('form').hidden = !editing;
+  $('result').hidden = editing;
+  for (const id of fields) $(id).value = id === 'area' && state.area === 'restored' ? 'bad' : state[id];
+  sync();
+  if (editing) {
+    toggleMore(false);
+    togglePicker(false);
+    showChips();
+    return;
+  }
+  const e = effective();
+  const actions = $('controls'), list = $('journey');
+  actions.replaceChildren();
+  list.replaceChildren();
+  $('snapshot').open = false;
+  $('snapshot').hidden = phase === 'closed';
+  $('headline').hidden = phase === 'closed';
+  $('headline').textContent = state.title.trim() || state.goal;
+  $('facts').textContent = [state.title.trim() && state.goal, samples[scene].source, ...state.refs,
+    areas[state.area], modes[e.type], $('scope').textContent, $('policy').textContent,
+    state.agent === '自动选择' ? '自动选择 Agent' : state.agent, state.criteria && '验收要求 · '+state.criteria,
+    e.team && '审查 Agent · '+state.reviewer].filter(Boolean).join(' · ');
+  function show(title, message, tone = '') {
+    $('step').textContent = title;
+    $('record').className = tone ? 'notice '+tone : 'card';
+    $('record').textContent = message;
+  }
+  function next(label, phase, style = 'primary') {
+    actions.append(button(label, typeof phase === 'function' ? phase : () => move(phase), style));
+  }
+  function row(label, note, tone = 'ok') {
+    const li = document.createElement('li');
+    const status = document.createElement('span');
+    status.className = 'task-status tone-'+tone;
+    status.textContent = label;
+    const text = document.createElement('span');
+    text.textContent = note;
+    li.append(status, text);
+    list.append(li);
+  }
+  const edit = () => next('返回编辑', 'edit', 'subtle footer-start');
+  const check = state.criteria.trim() || (e.read ? '核对回答非空、工作区零改动' : e.empty ? '核对摘要与任务要求' : '检查改动范围并运行项目测试');
+  const version = '候选 v'+state.attempt;
+  const target = state.area === 'sub' ? 'atlas/apps/web' : areas[state.area];
+  if (phase === 'closed') {
+    show('委托已关闭','没有启动任务。');
+    next('重新打开', 'edit');
+  } else if (phase === 'saved') {
+    show('草稿已保存','仅在本页保留。尚未启动任务，可以继续调整设置。');
+    next('继续编辑', 'edit');
+  } else if (phase === 'plan') {
+    show('待确认方案 · v'+state.revision, '只读规划已结束，尚未修改文件。批准仅对当前方案生效。');
+    row('改动范围',target + (e.team ? ' · 开发和测试分工，最多 '+state.parallel+' 个节点并行' : ' · 单会话执行'), 'info');
+    if (state.goal === samples[scene].goal && state.area === 'repo') {
+      if (scene === 'issue') row('拟执行','在 apps/web 的工单列表按 ID 保留勾选状态，补充跨页选择测试。','info');
+      if (scene === 'team' && e.team) {
+        row('接口','在 services/api 实现导出，补充接口测试。','info');
+        row('页面','在 apps/web 添加导出入口和交互测试，集成后提交审查。','info');
+      }
+    }
+    if (state.feedback) row('补充要求',state.feedback,'info');
+    row('验收',check,'info');
+    edit();
+    next('退回重拟', 'revise', '');
+    next('批准方案并执行', 'run');
+  } else if (phase === 'revise') {
+    show('调整方案 v'+state.revision,'提出要修改的范围或验收要求。新方案仍需你批准。');
+    const input = document.createElement('textarea');
+    input.rows = 3;
+    input.ariaLabel = '方案修改意见';
+    input.placeholder = '例如，只修改列表页，保留原有接口。';
+    input.value = state.note || '';
+    $('record').append(input);
+    next('取消','plan','');
+    next('模拟重新规划', () => {
+      state.feedback = [state.feedback, input.value.trim()].filter(Boolean).join(' / ');
+      state.note = '';
+      state.revision++;
+      move('plan');
+    });
+    input.oninput = () => {
+      state.note = input.value;
+      actions.lastElementChild.disabled = !input.value.trim();
+    };
+    input.oninput();
+    input.focus();
+    return;
+  } else if (phase === 'run') {
+    show(e.read ? '正在只读调研' : '执行中',e.local ? '在原目录逐步审批执行，已写入的修改立即生效。' :
+      e.read ? '仅收集资料与整理回答，不执行构建。' : e.empty ? '正在空沙箱中整理结果。' : '修改在隔离副本中进行，原目录保持不变。');
+    if (e.plan) row('已批准','方案 v'+state.revision);
+    row('进行中',version+' · '+modes[e.type]+' · '+target,'active');
+    next('停止任务', 'stop', 'subtle footer-start');
+    if (e.team) next('模拟审查未通过','rejected','');
+    next('模拟执行结束','verify');
+  } else if (phase === 'stop') {
+    show('已停止',e.local ? '原目录可能已有修改，请检查差异。停止不会自动撤销修改。' : '本次任务未交付，原目录未改变。','warn');
+    next('返回示例', 'edit');
+  } else if (phase === 'rejected' || phase === 'failed') {
+    const rejected = phase === 'rejected';
+    show(rejected ? '审查要求修改' : '独立验收未通过',version+' 暂不可交付。'+(rejected ? '审查意见尚未解决，需返工并重新审查。' : '保留本次结果，请核对验收项并修正。'),'warn');
+    row(rejected ? '待处理' : '未通过',rejected ? '缺少空数据时的处理说明。' : check, 'error');
+    next('停止任务', 'stop', 'subtle footer-start');
+    next('模拟返工并重新检查', () => { state.attempt++; move('run'); });
+  } else if (phase === 'verify') {
+    show('执行已结束，等待独立验收', '尚未交付。只有符合本次验收要求的版本才能继续。');
+    row('执行结束',version);
+    if (e.team) row('审查通过',version+' · '+state.reviewer);
+    row('待验收',check,'warn');
+    next('模拟验收失败', 'failed', '');
+    next('模拟验收通过', e.confirm ? 'approve' : 'done');
+  } else {
+    const done = phase === 'done';
+    show(done ? '已归档到本地' : '待确认交付',done ? '本地回执 · '+version+' · '+e.output+'已保存到任务成果。' :
+      '确认后仅保存本地'+e.output+'。本次不会发布到外部系统。',done ? 'ok' : '');
+    row('验收通过',version+' · '+check);
+    row('原目录',e.local ? '执行时已直接修改，请核对变更。' : '未写回原目录。',e.local ? 'warn' : 'info');
+    if (samples[scene].source) row('来源','未向 DEMO-42 回写评论。','info');
+    if (done) next('返回示例','edit');
+    else next('确认本地交付','done');
+  }
+  $('step').focus();
+}
+function fromHash() {
+  const key = location.hash.slice(1);
+  showExample(Object.hasOwn(samples,key) ? key : 'quick');
+}
+window.addEventListener('hashchange', fromHash);
+fromHash();
+</script>
+</body>
+</html>

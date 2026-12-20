@@ -20,10 +20,10 @@ export function taskPermissions(
   return { permissionMode, mustConfirm, autoArchive };
 }
 
-export async function confirmTaskStart(checkout: CheckoutMode) {
+export async function confirmTaskStart(checkout: CheckoutMode, path?: string | null) {
   if (checkout !== "in_place_local") return true;
   const { confirm } = await import("@tauri-apps/plugin-dialog");
-  return confirm("任务会直接修改原目录中的文件，变更会立即生效。继续启动吗？", {
+  return confirm(`任务会直接修改「${path || "原目录"}」中的文件，写入立即生效，停止任务不会自动撤销。继续启动吗？`, {
     title: "确认原目录修改",
     kind: "warning",
     okLabel: "启动",

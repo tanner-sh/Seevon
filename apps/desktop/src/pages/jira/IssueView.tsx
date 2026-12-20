@@ -580,7 +580,7 @@ export function IssueView({ issueKey, preview, onChanged }: { issueKey: string; 
       )}
       {intelligenceEnabled && delegating && (
         <DelegateTaskGate
-          seed={buildIssueDelegateSeed(issue, baseUrl)}
+          seed={buildIssueDelegateSeed(issue)}
           onClose={() => setDelegating(false)}
         />
       )}

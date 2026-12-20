@@ -13,7 +13,6 @@ import { useTemplates, type JiraTemplate } from "../../lib/templates";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { DelegateTaskGate, type DelegateSeed } from "../../components/DelegateTaskGate";
-import { htmlToMarkdown } from "../workspace/editor/convert";
 import { addIssueTodo, createIssueNote } from "../workspace/issueActions";
 import { issueToPage } from "../workspace/kbImport";
 import { AssigneePicker } from "./fieldForm";
@@ -21,16 +20,11 @@ import { projectKeyOf } from "./jql";
 import { TransitionDialog } from "./TransitionDialog";
 
 /** 由 Jira 问题构造“交给 Seevon 执行”委托预填信息（PRD §5.1）。 */
-export function buildIssueDelegateSeed(
-  issue: { key: string; summary: string; descriptionHtml?: string | null },
-  jiraBase: string,
-): DelegateSeed {
-  const desc = issue.descriptionHtml ? htmlToMarkdown(issue.descriptionHtml, jiraBase).trim() : "";
+export function buildIssueDelegateSeed(issue: { key: string; summary: string }): DelegateSeed {
   return {
     title: `${issue.key} ${issue.summary}`,
-    objective: desc ? `${issue.key}: ${issue.summary}\n\n${desc}` : `${issue.key}: ${issue.summary}`,
+    objective: issue.summary,
     source: { kind: "jira", refId: issue.key, refTitle: issue.summary },
-    contextRefs: [`jira:${issue.key}`],
   };
 }
 
@@ -159,12 +153,7 @@ export function useIssueMenu(onUpdated?: (issue: IssueDetail) => void) {
         label: "交给 Seevon 执行",
         icon: <Sparkles size={14} />,
         onSelect: guarded(async () => {
-          const detail = await api.jiraIssue(key).catch(async () => ({
-            key,
-            summary: await summary(),
-            descriptionHtml: null,
-          }));
-          setDelegating(buildIssueDelegateSeed(detail, jiraBase));
+          setDelegating(buildIssueDelegateSeed({ key, summary: await summary() }));
         }),
       },
       "separator",

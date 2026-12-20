@@ -125,9 +125,6 @@ export const NODE_ATTEMPT_STATUS_LABELS: Record<string, string> = {
   unknown: "状态待核实",
 };
 
-export const TASK_QUEUE_HINT =
-  "支持交互快轨（Fast Thread）与多角色治理工作流：默认在独立 Git Worktree 沙箱中执行，须通过平台独立验收后方可交付。";
-
 /** 校验最新验收结果是否通过所有必选检查且与当前候选哈希完全一致（PRD §12 / VAL-01）。 */
 export function isValidationPassed(result: ValidationResult | null | undefined): boolean {
   if (!result) return false;

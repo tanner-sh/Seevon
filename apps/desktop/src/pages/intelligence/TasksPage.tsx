@@ -4,14 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GitBranch, Layers, Plus, Search, Sparkles } from "lucide-react";
 import { api, errorMessage, TASKS_EVENT, type AgentProfile, type Task } from "../../api";
 import { ErrorBox, Modal, Skeleton } from "../../components/common";
-import type { DelegateSeed } from "../../components/DelegateTaskGate";
 import { ResizableSplit } from "../../components/ResizableSplit";
 import { toast } from "../../components/Toast";
 import { useNav } from "../../state/nav";
 import { DelegateTaskDialog } from "./DelegateTaskDialog";
-import { FastThreadComposer } from "./FastThreadComposer";
 import { CreateTaskGroupDialog, TaskGroupsPanel } from "./TaskGroupsPanel";
-import { STATUS_LABEL, TASK_QUEUE_HINT, TRACK_LABELS } from "./taskPresentation";
+import { STATUS_LABEL, TRACK_LABELS } from "./taskPresentation";
 import { TaskStatusPill } from "./TaskStatusPill";
 import { TaskWorkbench } from "./TaskWorkbench";
 
@@ -26,7 +24,9 @@ export function TasksPage() {
   const [selectedId, setSelectedId] = useState<string | null>(current.taskId ?? null);
   const [filter, setFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "attention" | "done">("all");
-  const [editor, setEditor] = useState<{ draft?: Task; seed?: DelegateSeed } | null>(null);
+  const [editor, setEditor] = useState<Task | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [launchSlot, setLaunchSlot] = useState<HTMLDivElement | null>(null);
   const [showGroups, setShowGroups] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [deleting, setDeleting] = useState<Task | null>(null);
@@ -79,6 +79,8 @@ export function TasksPage() {
     });
   }, [tasks, filter, statusFilter]);
 
+  const compact = !!selected || showGroups;
+  const launcher = <div className="task-launch-slot" ref={setLaunchSlot} />;
   return (
     <ResizableSplit
       paneKey="tasks"
@@ -138,25 +140,17 @@ export function TasksPage() {
                 </button>
                 <button
                   type="button"
-                  className="btn primary icon"
-                  title="高级委托配置弹窗"
+                  className="btn icon"
+                  title="放大任务输入框"
                   aria-label="新建自主任务"
-                  onClick={() => setEditor({})}
+                  onClick={() => setExpanded(true)}
                 >
                   <Plus size={16} />
                 </button>
               </div>
             </div>
 
-            <FastThreadComposer
-              compact
-              onCreated={(task) => {
-                setShowGroups(!!task.spec.groupId);
-                setSelectedId(task.id);
-                void load();
-              }}
-              onOpenAdvanced={(seed) => setEditor({ seed })}
-            />
+            {compact && launcher}
 
             <div className="input-icon">
               <Search size={14} />
@@ -204,7 +198,7 @@ export function TasksPage() {
             })}
             {tasks && visible.length === 0 && (
               <li className="muted list-empty">
-                当前筛选下没有自主任务。可在上方输入框直接按 ⌘Enter 启动快轨会话，或在待办、文档、Jira、GitLab MR 中点击“交给 Seevon 执行”。
+                {tasks.length ? "当前筛选下没有自主任务。" : "还没有任务。也可从待办、文档或工单发起委托。"}
               </li>
             )}
           </ul>
@@ -225,7 +219,7 @@ export function TasksPage() {
           key={selected.id}
           taskId={selected.id}
           profiles={profiles}
-          onEditDraft={(draft) => setEditor({ draft })}
+          onEditDraft={setEditor}
           onDeleteTask={(target) => setDeleting(target)}
           onTaskMutated={() => void load()}
         />
@@ -234,27 +228,26 @@ export function TasksPage() {
           <div className="detail-body empty-center task-empty">
             <Sparkles size={28} className="muted" />
             <h2>自主执行工作台</h2>
-            <p className="muted small">{TASK_QUEUE_HINT}</p>
-            <div className="tasks-empty-composer">
-              <FastThreadComposer
-                onCreated={(task) => {
-                  setShowGroups(!!task.spec.groupId);
-                  setSelectedId(task.id);
-                  void load();
-                }}
-                onOpenAdvanced={(seed) => setEditor({ seed })}
-              />
-            </div>
+            <div className="tasks-empty-composer">{launcher}</div>
           </div>
         </section>
       )}
 
+      <DelegateTaskDialog
+        inline={{ element: launchSlot, compact, expanded, expand: () => setExpanded(true) }}
+        onClose={() => setExpanded(false)}
+        onSaved={task => {
+          setShowGroups(!!task.spec.groupId);
+          setSelectedId(task.id);
+          void load();
+        }}
+      />
+
       {editor && (
         <DelegateTaskDialog
-          draft={editor.draft}
-          seed={editor.seed}
+          draft={editor}
           onClose={() => setEditor(null)}
-          onSaved={(task) => {
+          onSaved={task => {
             setSelectedId(task.id);
             void load();
           }}

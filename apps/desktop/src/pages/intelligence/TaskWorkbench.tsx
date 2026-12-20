@@ -738,7 +738,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   const released=research && delivered && checkoutMode==="isolated_worktree" && !!latestRun && !latestRun.worktreePath;
   const hasWorkspace = !released && Boolean(latestRun?.worktreePath || task.spec.execution.workspacePath);
   const localArchive = track === "fast_thread" && !task.spec.deliverables.includes("merge_request");
-  const showDeliverableStrip = !(delivered && noChanges) && (!research || task.status === "DELIVERING" || (task.status === "VERIFYING" && !sessionLive)) && (Boolean(candidateHash) ||
+  const planning = task.status === "PLANNING" || pendingApprovals.some(a => a.subjectType === "plan");
+  const showDeliverableStrip = !planning && !(delivered && noChanges) && (!research || task.status === "DELIVERING" || (task.status === "VERIFYING" && !sessionLive)) && (Boolean(candidateHash) ||
     ["VERIFYING", "AWAITING_APPROVAL", "DELIVERING", "DELIVERED"].includes(task.status));
   const agentName=profiles.find(p=>p.id===activeProfileId)?.name;
   const elapsed=latestRun ? Math.max(0,Math.round((latestRun.updatedAt-latestRun.startedAt)/1000)) : 0;
@@ -858,23 +859,9 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
 
           <div className="row-actions">
             {task.status === "DRAFT" && (
-              <>
-                <button type="button" className="btn small-btn" disabled={acting} onClick={() => onEditDraft(task)}>
-                  <Pencil size={13} /> 编辑草稿
-                </button>
-                <button
-                  type="button"
-                  className="btn primary small-btn"
-                  disabled={acting}
-                  onClick={async () => {
-                    if (await confirmTaskStart(checkoutMode)) {
-                      void runAction(() => api.taskSubmit(task.id, task.revision), "已提交并开始执行");
-                    }
-                  }}
-                >
-                  <Play size={13} /> 提交执行
-                </button>
-              </>
+              <button type="button" className="btn primary small-btn" disabled={acting} onClick={() => onEditDraft(task)}>
+                <Pencil size={13} /> 编辑草稿
+              </button>
             )}
 
             {track === "fast_thread" && (task.status === "RUNNING" || task.status === "PLANNING") && (sessionLive || aggregate.activeTurnId) && (
@@ -917,7 +904,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 className={`btn${hasBlockingCard ? "" : " primary"} small-btn`}
                 disabled={acting}
                 onClick={async () => {
-                  if (await confirmTaskStart(checkoutMode)) {
+                  if (await confirmTaskStart(checkoutMode, task.spec.execution.workspacePath)) {
                     void runAction(() => api.taskRetry(task.id, task.revision), "已重新启动任务");
                   }
                 }}
@@ -1315,31 +1302,11 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 <span>
                   {task.status === "VERIFYING"
                     ? "正在独立核对工作区和验收条件…"
+                    : task.status === "PLANNING" ? "正在生成方案，等待确认前不会实施改动。"
+                    : checkoutMode === "in_place_local" ? "正在原目录执行，文件修改立即生效。"
                     : "Agent 正在隔离工作区执行中，你可以随时输入补充指令实时引导或排队追问…"}
                 </span>
               </div>
-            )}
-
-            {/* 内联：只读规划 ProposedPlan 卡片 */}
-            {aggregate.proposedPlan && (task.status === "AWAITING_APPROVAL" || task.status === "PLANNING" || interactionMode === "plan") && (
-              <ProposedPlanCard
-                plan={aggregate.proposedPlan}
-                acting={acting}
-                onExecutePlan={() =>
-                  void runAction(async () => {
-                    const planApproval = pendingApprovals.find((a) => a.subjectType === "plan");
-                    if (planApproval) {
-                      await api.taskDecideApproval(task.id, planApproval.id, true, "批准方案并开始构建", planApproval.subjectVersion, null);
-                    }
-                    if (interactionMode === "plan") {
-                      await api.taskSwitchModes(task.id, "build", permissionMode, null);
-                    }
-                    if (task.status === "RUNNING" || task.status === "PLANNING") {
-                      await api.taskSteer(task.id, "技术方案已确认，请切换到构建模式按步骤实施。", []);
-                    }
-                  }, "已确认方案并进入构建实施")
-                }
-              />
             )}
 
             {track==="governed_workflow" && <PlanSummary view={workbench} openFlow={openFlow} />}
@@ -1348,6 +1315,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               <InlineApprovalCard
                 key={approval.id}
                 approval={approval}
+                plan={approval.subjectType === "plan" && compact ? aggregate.proposedPlan : null}
                 localArchive={localArchive}
                 note={approvalNotes[approval.id] ?? ""}
                 onNoteChange={(val) => setApprovalNotes((prev) => ({ ...prev, [approval.id]: val }))}
@@ -1365,7 +1333,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                         approved,
                         approvalNotes[approval.id]?.trim() || null,
                         approval.subjectVersion,
-                        null,
+                        approval.subjectType === "plan" ? task.revision : null,
                       ),
                     approved ? "已批准并恢复执行" : "已驳回审批请求",
                   )
@@ -1395,7 +1363,7 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
           </div>
 
           {/* 底部常驻：排队追问托盘 + Diff 行批注托盘 + 实时引导/跨 Agent 切换输入栏 */}
-          {((!FINISHED.has(task.status) && !["CANCELLING","DELIVERING"].includes(task.status)) || continueAnswer) && <footer className="workbench-composer">
+          {((!FINISHED.has(task.status) && !["DRAFT","CANCELLING","DELIVERING"].includes(task.status) && !planning) || continueAnswer) && <footer className="workbench-composer">
             {continueAnswer && <div className="small muted">追问会将上轮问答带入新的只读任务，保留原交付记录。</div>}
             {activeFollowups.length > 0 && (
               <div className="followup-tray">
@@ -2174,46 +2142,20 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
   );
 }
 
-function ProposedPlanCard({
-  plan,
-  acting,
-  onExecutePlan,
-}: {
-  plan: ProposedPlan;
-  acting: boolean;
-  onExecutePlan: () => void;
-}) {
-  return (
-    <div className="inline-action-card plan-card">
-      <div className="inline-card-header">
-        <GitBranch size={15} />
-        <strong>结构化实施计划（v{plan.version}）</strong>
-        <span className="spacer" />
-        <button type="button" className="btn primary small-btn" disabled={acting} onClick={onExecutePlan}>
-          <Check size={13} /> 批准方案并开始构建
-        </button>
-      </div>
-      <p className="small pre-wrap">{plan.summary}</p>
-      {plan.steps.length > 0 && (
-        <ol className="small task-bullets">
-          {plan.steps.map((s, idx) => (
-            <li key={idx}>{s}</li>
-          ))}
-        </ol>
-      )}
-      {plan.affectedPaths.length > 0 && (
-        <div className="composer-chips">
-          {plan.affectedPaths.map((path) => (
-            <code key={path} className="pill small">{path}</code>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+function ProposedPlanDetails({ plan }: { plan: ProposedPlan }) {
+  return <>
+    <p className="small pre-wrap">{plan.summary}</p>
+    {!!plan.steps.length && <ol className="small task-bullets">
+      {plan.steps.map((step, i) => <li key={i}>{step}</li>)}
+    </ol>}
+    <div className="small">预计改动 · {plan.affectedPaths.join("、") || "未列出具体路径，可退回补充"}</div>
+    <div className="small">验收 · {plan.acceptanceCriteria.join("、") || "按项目规则独立验收"}</div>
+  </>;
 }
 
 function InlineApprovalCard({
   localArchive,
+  plan,
   approval,
   note,
   onNoteChange,
@@ -2221,6 +2163,7 @@ function InlineApprovalCard({
   onDecide,
 }: {
   localArchive: boolean;
+  plan?: ProposedPlan | null;
   approval: Approval;
   note: string;
   onNoteChange: (val: string) => void;
@@ -2234,22 +2177,25 @@ function InlineApprovalCard({
         <strong>{APPROVAL_SUBJECT_LABELS[approval.subjectType] ?? approval.subjectType}</strong>
         <span className="pill small">v{approval.subjectVersion}</span>
       </div>
-      <p className="small pre-wrap">{approval.requestedAction}</p>
-      {approval.payloadJson && (
-        <pre className="validation-excerpt">{approval.payloadJson}</pre>
-      )}
+      {plan && plan.version === approval.subjectVersion ? <ProposedPlanDetails plan={plan} /> : <>
+        <p className="small pre-wrap">{approval.requestedAction}</p>
+        {approval.payloadJson && <pre className="validation-excerpt">{approval.payloadJson}</pre>}
+      </>}
+      {approval.subjectType === "plan" && <small className="muted">本次只批准执行此版方案。交付按任务设置处理，外部写入另行确认。</small>}
       <div className="row-actions">
         <input
           className="grow"
           value={note}
-          placeholder="审批意见（可选，驳回时将作为反馈注入 Agent）…"
+          aria-label="审批意见"
+          placeholder={approval.subjectType === "plan" ? "填写需要修改的地方…" : "审批意见（可选）…"}
           onChange={(e) => onNoteChange(e.target.value)}
         />
         <button type="button" className="btn small-btn" disabled={acting} onClick={() => onDecide(false)}>
-          驳回
+          {approval.subjectType === "plan" ? "退回修改" : "驳回"}
         </button>
-        <button type="button" className="btn primary small-btn" disabled={acting} onClick={() => onDecide(true)}>
-          <Check size={13} /> {localArchive && approval.subjectType==="delivery"?"确认并归档":"批准继续"}
+        <button type="button" className="btn primary small-btn" disabled={acting || (!!plan && plan.version !== approval.subjectVersion)} onClick={() => onDecide(true)}>
+          <Check size={13} /> {approval.subjectType === "plan" ? "批准方案并执行"
+            : localArchive && approval.subjectType === "delivery" ? "确认并归档" : "批准继续"}
         </button>
       </div>
     </div>

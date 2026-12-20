@@ -144,7 +144,7 @@ export function TodayTodos({ onEmptyChange }: { onEmptyChange?: (empty: boolean)
         <DelegateTaskGate
           seed={{
             title: delegating.title,
-            objective: [delegating.title, delegating.notes].filter(Boolean).join("\n\n"),
+            objective: delegating.title,
             source: { kind: "todo_delegation", refId: delegating.id, refTitle: delegating.title },
           }}
           onClose={() => setDelegating(null)}
