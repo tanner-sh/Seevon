@@ -105,7 +105,17 @@ async fn apply_once(
     ctx.run_ws(move |ws| ws.set_meta(&key, "done")).await
 }
 
-pub(super) fn lock_delivery(ctx: &AppContext, task_id: &str) -> Result<std::fs::File> {
+#[must_use]
+pub(super) struct DeliveryLock(std::fs::File);
+
+impl Drop for DeliveryLock {
+    fn drop(&mut self) {
+        // 并行启动的子进程可能暂时持有同一文件描述符的副本，不能只依赖最后一次关闭。
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn lock_delivery(ctx: &AppContext, task_id: &str) -> Result<DeliveryLock> {
     // 串行化同一任务的跨进程交付，包含远程 MR 检查与最终回执落库。
     let lock_dir = ctx.paths.artifacts_dir();
     std::fs::create_dir_all(&lock_dir)?;
@@ -115,10 +125,17 @@ pub(super) fn lock_delivery(ctx: &AppContext, task_id: &str) -> Result<std::fs::
         .read(true)
         .write(true)
         .open(lock_dir.join(format!(".{}.lock", sha256_hex(task_id.as_bytes()))))?;
-    delivery_lock
-        .try_lock()
-        .map_err(|_| Error::Conflict("该任务正在交付，请等待当前操作完成".into()))?;
-    Ok(delivery_lock)
+    try_lock_delivery(delivery_lock)
+}
+
+fn try_lock_delivery(file: std::fs::File) -> Result<DeliveryLock> {
+    match file.try_lock() {
+        Ok(()) => Ok(DeliveryLock(file)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(Error::Conflict("该任务正在交付，请等待当前操作完成".into()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
 }
 
 // 调用者持有跨进程交付锁。只回退状态，不重放任何可能已成功的写入。
@@ -1183,6 +1200,27 @@ fn truncate_summary(s: &str, max_chars: usize) -> String {
     match single.char_indices().nth(max_chars) {
         Some((idx, _)) => format!("{}…", &single[..idx]),
         None => single,
+    }
+}
+
+#[cfg(test)]
+mod delivery_lock_tests {
+    use super::*;
+
+    #[test]
+    fn delivery_lock_releases_even_with_a_duplicate_handle() {
+        let lock = tempfile::NamedTempFile::new().unwrap();
+        let acquire = || try_lock_delivery(lock.reopen().unwrap());
+        let held = acquire().unwrap();
+        // 模拟并行启动子进程时尚未关闭的文件描述符副本。
+        let duplicate = held.0.try_clone().unwrap();
+        assert!(matches!(acquire(), Err(Error::Conflict(_))));
+        drop(held);
+        let next = acquire().unwrap();
+        drop(duplicate);
+        assert!(matches!(acquire(), Err(Error::Conflict(_))));
+        drop(next);
+        drop(acquire().unwrap());
     }
 }
 
