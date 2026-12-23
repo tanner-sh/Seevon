@@ -345,13 +345,6 @@ impl CheckpointStore {
                 let target_seq = turn_seq.or_else(|| checkpoints.last().copied());
                 match target_seq {
                     Some(seq) => {
-                        let curr_ref = Self::checkpoint_ref_name(task_id, seq);
-                        let curr_tree = git_stdout(
-                            &ws.root_path,
-                            &["rev-parse", &format!("{curr_ref}^{{tree}}")],
-                        )
-                        .await
-                        .unwrap_or_else(|_| base_tree.clone());
                         let prev_seq = checkpoints.iter().copied().filter(|&s| s < seq).max();
                         let prev_tree = match prev_seq {
                             Some(ps) => {
@@ -364,6 +357,29 @@ impl CheckpointStore {
                                 .unwrap_or_else(|_| base_tree.clone())
                             }
                             None => base_tree.clone(),
+                        };
+                        let curr_ref = Self::checkpoint_ref_name(task_id, seq);
+                        let curr_tree = match git_stdout(
+                            &ws.root_path,
+                            &["rev-parse", &format!("{curr_ref}^{{tree}}")],
+                        )
+                        .await
+                        {
+                            Ok(tree) => tree,
+                            Err(_) => {
+                                let next_in_progress =
+                                    checkpoints.last().copied().unwrap_or(0) + 1;
+                                if seq == next_in_progress {
+                                    let (live_tree, _, _) = self
+                                        .write_git_working_tree_via_temp_index(&ws.root_path)
+                                        .await?;
+                                    live_tree
+                                } else {
+                                    return Err(Error::Other(format!(
+                                        "未找到 Turn #{seq} 检查点"
+                                    )));
+                                }
+                            }
                         };
                         (prev_tree, curr_tree, Some(seq))
                     }
@@ -413,7 +429,7 @@ impl CheckpointStore {
             ],
         )
         .await?;
-        let raw_patch = String::from_utf8_lossy(&raw_out.stdout).into_owned();
+        let raw_patch = crate::encoding::decode_diff_display(&raw_out.stdout);
         let files = parse_unified_diff(&raw_patch);
         let total_additions = files.iter().map(|f| f.additions).sum();
         let total_deletions = files.iter().map(|f| f.deletions).sum();
@@ -430,12 +446,12 @@ impl CheckpointStore {
         })
     }
 
-    /// 导出从 `base_commit` 到当前候选树的标准可应用补丁文件。
-    pub async fn export_verified_patch(
+    /// 导出从 `base_commit` 到当前候选树的原始字节级可应用补丁（保留 GBK/GB18030 与二进制原始字节）。
+    pub async fn export_verified_patch_bytes(
         &self,
         ws: &PreparedWorkspace,
         expected_candidate_hash: &str,
-    ) -> Result<String> {
+    ) -> Result<Vec<u8>> {
         let (live_tree, _) = self.snapshot_workspace_tree_hash(ws).await?;
         if live_tree != expected_candidate_hash {
             return Err(Error::PolicyDenied(format!(
@@ -463,12 +479,34 @@ impl CheckpointStore {
             ],
         )
         .await?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out.stdout)
+    }
+
+    /// 导出从 `base_commit` 到当前候选树的文本展示补丁（非 UTF-8 内容按 GB18030 解码供阅读；落盘/应用请优先使用 `export_verified_patch_bytes`）。
+    pub async fn export_verified_patch(
+        &self,
+        ws: &PreparedWorkspace,
+        expected_candidate_hash: &str,
+    ) -> Result<String> {
+        let bytes = self
+            .export_verified_patch_bytes(ws, expected_candidate_hash)
+            .await?;
+        Ok(crate::encoding::decode_diff_display(&bytes))
     }
 
     /// 先执行 `git apply --check` 预检再安全将补丁应用至目标仓库（PRD §12 / DL-01）。
     pub async fn apply_patch_to_repo(&self, target_repo: &Path, patch_content: &str) -> Result<()> {
-        self.prepare_patch(target_repo, patch_content)
+        self.apply_patch_bytes_to_repo(target_repo, patch_content.as_bytes())
+            .await
+    }
+
+    /// 以原始字节方式执行 `git apply --check` 并应用补丁，避免非 UTF-8 仓库在转换过程中损毁字节。
+    pub async fn apply_patch_bytes_to_repo(
+        &self,
+        target_repo: &Path,
+        patch_bytes: &[u8],
+    ) -> Result<()> {
+        self.prepare_patch_bytes(target_repo, patch_bytes)
             .await?
             .check()
             .await?
@@ -481,7 +519,16 @@ impl CheckpointStore {
         target_repo: &Path,
         patch_content: &str,
     ) -> Result<PreparedPatch> {
-        if patch_content.trim().is_empty() {
+        self.prepare_patch_bytes(target_repo, patch_content.as_bytes())
+            .await
+    }
+
+    pub async fn prepare_patch_bytes(
+        &self,
+        target_repo: &Path,
+        patch_bytes: &[u8],
+    ) -> Result<PreparedPatch> {
+        if patch_bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Err(Error::Other("补丁内容为空，无需应用".into()));
         }
         tokio::fs::create_dir_all(&self.paths.cache_dir).await?;
@@ -492,7 +539,7 @@ impl CheckpointStore {
                 .cache_dir
                 .join(format!("apply-{}.patch", Uuid::new_v4().simple())),
         };
-        tokio::fs::write(&patch.path, patch_content.as_bytes()).await?;
+        tokio::fs::write(&patch.path, patch_bytes).await?;
         Ok(patch)
     }
 

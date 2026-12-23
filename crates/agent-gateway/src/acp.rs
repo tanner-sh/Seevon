@@ -113,6 +113,14 @@ struct PendingAcpPermission {
     reject_option: String,
 }
 
+#[derive(Default)]
+struct CachedAcpToolCall {
+    kind: Option<String>,
+    title: Option<String>,
+    raw_input: Option<Value>,
+    locations: Option<Value>,
+}
+
 type PendingRpc = Arc<StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
 
 struct RpcGuard(PendingRpc, String);
@@ -231,7 +239,8 @@ impl AcpSession {
         let reader_gate = gate.clone();
 
         tokio::spawn(async move {
-            let mut tools = HashMap::<String, String>::new();
+            let mut tools = HashMap::<String, CachedAcpToolCall>::new();
+            let mut file_encodings = HashMap::<PathBuf, seevon_execution::TextEncoding>::new();
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
@@ -271,15 +280,53 @@ impl AcpSession {
                         "session/request_permission" => {
                             let (allow_once, allow_always, reject_opt) =
                                 extract_acp_permission_options(&params);
-                            let title = params
-                                .pointer("/toolCall/title")
+                            let mut merged_tool_call = params
+                                .get("toolCall")
+                                .filter(|v| v.is_object())
+                                .cloned()
+                                .unwrap_or_else(|| json!({}));
+                            if let Some(tc_id) = merged_tool_call
+                                .get("toolCallId")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                                && let Some(cached) = tools.get(tc_id)
+                                && let Some(obj) = merged_tool_call.as_object_mut()
+                            {
+                                if obj.get("kind").and_then(Value::as_str).is_none()
+                                    && let Some(ref k) = cached.kind
+                                {
+                                    obj.insert("kind".into(), json!(k));
+                                }
+                                if obj.get("title").and_then(Value::as_str).is_none()
+                                    && let Some(ref t) = cached.title
+                                {
+                                    obj.insert("title".into(), json!(t));
+                                }
+                                if !obj.get("rawInput").is_some_and(Value::is_object)
+                                    && let Some(ref ri) = cached.raw_input
+                                {
+                                    obj.insert("rawInput".into(), ri.clone());
+                                }
+                                if !obj.get("locations").is_some_and(Value::is_array)
+                                    && let Some(ref locs) = cached.locations
+                                {
+                                    obj.insert("locations".into(), locs.clone());
+                                }
+                            }
+                            let title = merged_tool_call
+                                .get("title")
                                 .or_else(|| params.get("title"))
                                 .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
                                 .unwrap_or("ACP 工具权限确认");
-                            let kind = params
-                                .pointer("/toolCall/kind")
+                            let kind = merged_tool_call
+                                .get("kind")
                                 .and_then(Value::as_str)
                                 .unwrap_or("tool");
+                            let mut enriched_params = params.clone();
+                            if let Some(obj) = enriched_params.as_object_mut() {
+                                obj.insert("toolCall".into(), merged_tool_call.clone());
+                            }
 
                             let once_offered =
                                 params["options"].as_array().is_some_and(|options| {
@@ -290,8 +337,8 @@ impl AcpSession {
                                     })
                                 });
                             if once_offered
-                                && params["toolCall"]["rawInput"].is_object()
-                                && reader_gate.allows(kind, &params["toolCall"])
+                                && merged_tool_call["rawInput"].is_object()
+                                && reader_gate.allows(kind, &merged_tool_call)
                             {
                                 let _ = write_acp_line(
                                     &reader_stdin,
@@ -322,7 +369,7 @@ impl AcpSession {
                                         request_id: req_key,
                                         tool_name: kind.to_string(),
                                         summary: reader_redactor.redact(title),
-                                        raw_params: params,
+                                        raw_params: enriched_params,
                                     })
                                     .await;
                             }
@@ -333,9 +380,14 @@ impl AcpSession {
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
                             match resolve_jailed_workspace_path(&ws_root, path_str, false) {
-                                Ok(full_path) => {
-                                    match tokio::fs::read_to_string(&full_path).await {
-                                        Ok(content) => {
+                                Ok(full_path) => match tokio::fs::read(&full_path).await {
+                                    Ok(bytes) => {
+                                        if let Some((content, enc)) =
+                                            seevon_execution::decode_source_text(&bytes)
+                                        {
+                                            if file_encodings.len() < 1024 {
+                                                file_encodings.insert(full_path, enc);
+                                            }
                                             let _ = write_acp_line(
                                                 &reader_stdin,
                                                 &json!({
@@ -345,18 +397,26 @@ impl AcpSession {
                                                 }),
                                             )
                                             .await;
-                                        }
-                                        Err(e) => {
+                                        } else {
                                             let _ = write_acp_error(
                                                 &reader_stdin,
                                                 raw_id,
                                                 -32001,
-                                                &e.to_string(),
+                                                "文件为二进制或不支持的文本编码",
                                             )
                                             .await;
                                         }
                                     }
-                                }
+                                    Err(e) => {
+                                        let _ = write_acp_error(
+                                            &reader_stdin,
+                                            raw_id,
+                                            -32001,
+                                            &e.to_string(),
+                                        )
+                                        .await;
+                                    }
+                                },
                                 Err(msg) => {
                                     let _ =
                                         write_acp_error(&reader_stdin, raw_id, -32002, &msg).await;
@@ -387,7 +447,22 @@ impl AcpSession {
                                     if let Some(parent) = full_path.parent() {
                                         let _ = tokio::fs::create_dir_all(parent).await;
                                     }
-                                    match tokio::fs::write(&full_path, content).await {
+                                    let enc = if let Some(&known) = file_encodings.get(&full_path) {
+                                        known
+                                    } else if let Ok(existing) = tokio::fs::read(&full_path).await
+                                        && let Some((_, detected)) =
+                                            seevon_execution::decode_source_text(&existing)
+                                    {
+                                        if file_encodings.len() < 1024 {
+                                            file_encodings.insert(full_path.clone(), detected);
+                                        }
+                                        detected
+                                    } else {
+                                        seevon_execution::TextEncoding::Utf8
+                                    };
+                                    let encoded =
+                                        seevon_execution::encode_source_text(content, enc);
+                                    match tokio::fs::write(&full_path, encoded).await {
                                         Ok(()) => {
                                             let _ = write_acp_line(
                                                 &reader_stdin,
@@ -495,10 +570,25 @@ impl AcpSession {
                                         | "other"
                                 )
                             });
+                            let title_opt = update
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            let raw_input_opt = update
+                                .get("rawInput")
+                                .filter(|v| v.is_object())
+                                .cloned();
+                            let locations_opt = update
+                                .get("locations")
+                                .filter(|v| v.is_array())
+                                .cloned();
                             if matches!(update["status"].as_str(), Some("completed" | "failed")) {
                                 let prior = tools.remove(id);
-                                let tool = kind.or(prior.as_deref()).unwrap_or("other");
-                                let summary = match tool {
+                                let tool = kind
+                                    .or_else(|| prior.as_ref().and_then(|p| p.kind.as_deref()))
+                                    .unwrap_or("other");
+                                let verb = match tool {
                                     "read" => "读取文件",
                                     "edit" => "编辑文件",
                                     "delete" => "删除文件",
@@ -511,20 +601,44 @@ impl AcpSession {
                                     "other" => "工具调用",
                                     _ => "工具调用",
                                 };
+                                let detail = title_opt
+                                    .or_else(|| prior.as_ref().and_then(|p| p.title.as_deref()));
+                                let summary = match detail {
+                                    Some(d) => {
+                                        let redacted = reader_redactor.redact(d);
+                                        let trimmed = match redacted.char_indices().nth(120) {
+                                            Some((idx, _)) => format!("{}…", &redacted[..idx]),
+                                            None => redacted,
+                                        };
+                                        format!("{verb}：{trimmed}")
+                                    }
+                                    None => verb.into(),
+                                };
                                 let _ = reader_ev
                                     .send(SessionEvent::ToolCompleted {
                                         turn_id: cur_tid,
                                         tool_name: tool.into(),
-                                        summary: summary.into(),
+                                        summary,
                                         ok: update["status"] == "completed",
                                     })
                                     .await;
-                            } else if let Some(kind) = kind
-                                && !id.is_empty()
+                            } else if !id.is_empty()
                                 && id.len() < 256
-                                && tools.len() < 512
+                                && (tools.contains_key(id) || tools.len() < 512)
                             {
-                                tools.insert(id.into(), kind.into());
+                                let entry = tools.entry(id.into()).or_default();
+                                if let Some(k) = kind {
+                                    entry.kind = Some(k.into());
+                                }
+                                if let Some(t) = title_opt {
+                                    entry.title = Some(t.into());
+                                }
+                                if let Some(ri) = raw_input_opt {
+                                    entry.raw_input = Some(ri);
+                                }
+                                if let Some(locs) = locations_opt {
+                                    entry.locations = Some(locs);
+                                }
                             }
                         }
                         "plan" => {
@@ -580,29 +694,72 @@ impl AcpSession {
         };
 
         // 1. ACP initialize 协议版本与能力协商
-        sess.rpc_call_bounded(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {
-                        "readTextFile": true,
-                        "writeTextFile": !read_only,
+        let init_resp = sess
+            .rpc_call_bounded(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": {
+                        "fs": {
+                            "readTextFile": true,
+                            "writeTextFile": !read_only,
+                        },
+                        "terminal": false,
                     },
-                    "terminal": false,
-                },
-                "clientInfo": {
-                    "name": "seevon",
-                    "title": "Seevon",
-                    "version": env!("CARGO_PKG_VERSION"),
-                }
-            }),
-            ACP_HANDSHAKE_TIMEOUT,
-        )
-        .await?;
+                    "clientInfo": {
+                        "name": "seevon",
+                        "title": "Seevon",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    }
+                }),
+                ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await?;
+
+        // 若提供了隔离 BYOK API Key 且 Agent 声明了对应认证方法，先显式完成 ACP `authenticate`。
+        let has_byok_key = req
+            .api_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
+        if has_byok_key
+            && matches!(
+                provider,
+                ProviderType::Antigravity | ProviderType::GeminiCli
+            )
+            && init_resp
+                .get("authMethods")
+                .and_then(Value::as_array)
+                .is_some_and(|methods| {
+                    methods
+                        .iter()
+                        .any(|m| m.get("id").and_then(Value::as_str) == Some("gemini-api-key"))
+                })
+        {
+            sess.rpc_call_bounded(
+                "authenticate",
+                json!({ "methodId": "gemini-api-key" }),
+                ACP_HANDSHAKE_TIMEOUT,
+            )
+            .await?;
+        }
 
         // 2. 创建或恢复 ACP 会话（`session/new` / `session/load`）
         let cwd_str = req.workspace_root.to_string_lossy().to_string();
+        let map_auth_err = |err: GatewayError| -> GatewayError {
+            if provider == ProviderType::Antigravity
+                && !has_byok_key
+                && matches!(
+                    SandboxPolicy::available_os_sandbox_backend(),
+                    Some("macos-seatbelt")
+                )
+                && matches!(&err, GatewayError::Protocol(msg) if msg.contains("Authentication required"))
+            {
+                return GatewayError::Protocol(
+                    "Antigravity 鉴权失败：macOS 安全沙箱禁止读取系统钥匙串（~/Library/Keychains），无法复用本机 OAuth 登录态；请在 Agent Profile 中配置独立的 Gemini API Key（BYOK），或切换至其他已就绪的 Agent。".into(),
+                );
+            }
+            err
+        };
         let (session_id, settings) = match load_session_id {
             Some(existing_sid) => {
                 let settings = sess
@@ -615,7 +772,8 @@ impl AcpSession {
                         }),
                         ACP_HANDSHAKE_TIMEOUT,
                     )
-                    .await?;
+                    .await
+                    .map_err(map_auth_err)?;
                 (existing_sid, settings)
             }
             None => {
@@ -628,7 +786,8 @@ impl AcpSession {
                         }),
                         ACP_HANDSHAKE_TIMEOUT,
                     )
-                    .await?;
+                    .await
+                    .map_err(map_auth_err)?;
                 let sid = res
                     .get("sessionId")
                     .and_then(Value::as_str)

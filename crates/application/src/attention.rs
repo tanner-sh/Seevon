@@ -110,6 +110,20 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
                                     .unwrap_or_else(|| request.node_id.clone());
                                 waiting.push((title, request.created_at));
                             }
+                            if waiting.is_empty() && t.status == TaskStatus::AwaitingApproval {
+                                for ap in agg.approvals.iter().filter(|a| {
+                                    a.status == seevon_domain::ApprovalStatus::Pending
+                                }) {
+                                    let label = match ap.subject_type.as_str() {
+                                        "tool_permission" => "工具权限审批",
+                                        "delivery" => "交付确认",
+                                        "plan" => "方案审批",
+                                        "worktree_hook" => "目录钩子授权",
+                                        _ => "待审批事项",
+                                    };
+                                    waiting.push((label.to_string(), ap.created_at));
+                                }
+                            }
                         }
                         Ok::<_, Error>((t, waiting))
                     })
@@ -149,6 +163,26 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
             TaskStatus::Failed => "执行失败，需重试或人工接管",
             _ => "需要关注",
         };
+        let earliest_at = waiting
+            .iter()
+            .map(|(_, ts)| *ts)
+            .min()
+            .unwrap_or(task.updated_at);
+        let now_ms = Local::now().timestamp_millis();
+        let wait_suffix = if matches!(
+            task.status,
+            TaskStatus::AwaitingApproval | TaskStatus::NeedsInput
+        ) && now_ms > earliest_at + 60_000
+        {
+            let mins = (now_ms - earliest_at) / 60_000;
+            if mins >= 60 {
+                format!(" · 已等待 {} 小时", mins / 60)
+            } else {
+                format!(" · 已等待 {mins} 分钟")
+            }
+        } else {
+            String::new()
+        };
         items.push(AttentionItem {
             id: format!("task:{}", task.id),
             source: "task".into(),
@@ -156,14 +190,10 @@ pub async fn today_attention(ctx: &AppContext) -> Result<AttentionView> {
             key: Some(task.id),
             title: task.title,
             reason: waiting.first().map_or_else(
-                || reason.to_string(),
-                |(name, _)| format!("{name} · {} 项待处理 · {reason}", waiting.len()),
+                || format!("{reason}{wait_suffix}"),
+                |(name, _)| format!("{name} · {} 项待处理 · {reason}{wait_suffix}", waiting.len()),
             ),
-            at: waiting
-                .iter()
-                .map(|(_, ts)| *ts)
-                .min()
-                .unwrap_or(task.updated_at),
+            at: earliest_at,
             project_id: None,
             project_path: None,
             mr_iid: None,

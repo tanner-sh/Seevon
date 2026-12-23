@@ -481,6 +481,42 @@ impl IntelligenceRuntime {
     pub async fn create_task(self: &Arc<Self>, mut input: CreateTaskInput) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
         apply_default_intelligence_settings(&ctx, &mut input.spec);
+        if input.spec.source.kind == seevon_domain::TaskSourceKind::Jira
+            && input
+                .spec
+                .source
+                .ref_title
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && let Some(key) = input
+                .spec
+                .source
+                .ref_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        {
+            let key_q = key.clone();
+            if let Ok(hits) = ctx
+                .run_issue_index(move |idx| {
+                    idx.search(
+                        &seevon_jira::index::IndexQuery {
+                            text: key_q,
+                            limit: 5,
+                            ..Default::default()
+                        },
+                        "",
+                    )
+                })
+                .await
+                && let Some(hit) = hits
+                    .into_iter()
+                    .find(|h| h.issue.key.eq_ignore_ascii_case(&key))
+            {
+                input.spec.source.ref_title = Some(hit.issue.summary);
+            }
+        }
         if input.submit {
             check_task_workspace(&input.spec, true).await?;
         }
@@ -828,28 +864,76 @@ impl IntelligenceRuntime {
         }
         let live_ctl = self.active.lock().await.get(task_id).cloned();
         let mut interrupted_turn = "active-turn".to_string();
+        let tid_pending = task_id.to_string();
+        let pending_tool_approvals: Vec<Approval> = ctx
+            .run_ws(move |ws| {
+                Ok(ws
+                    .list_approvals(Some(&tid_pending))?
+                    .into_iter()
+                    .filter(|a| {
+                        a.status == ApprovalStatus::Pending && a.subject_type == "tool_permission"
+                    })
+                    .collect())
+            })
+            .await?;
         if let Some(ctl) = live_ctl {
             ctl.pause_requested
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(tid) = ctl.current_turn_id() {
-                interrupted_turn = tid.clone();
-                if let Some(sess) = ctl.current_session() {
+            if let Some(sess) = ctl.current_session() {
+                for pending in &pending_tool_approvals {
+                    if let Some(ref req_id) = pending.subject_id {
+                        let _ = sess
+                            .respond_permission(PermissionDecision {
+                                request_id: req_id.clone(),
+                                approved: false,
+                                allow_for_session: false,
+                                note: reason.clone().or_else(|| Some("用户中断当前轮次".into())),
+                            })
+                            .await;
+                    }
+                }
+                if let Some(tid) = ctl.current_turn_id() {
+                    interrupted_turn = tid.clone();
                     let _ = sess.interrupt_turn(tid).await;
                 }
+            } else if let Some(tid) = ctl.current_turn_id() {
+                interrupted_turn = tid;
             }
             ctl.wake.notify_waiters();
         }
         let tid = task_id.to_string();
+        let reason_for_dec = reason.clone();
         let (task, envs) = ctx
             .run_ws(move |ws| {
-                ws.execute_task_command(
+                let mut all_envs = Vec::new();
+                for pending in pending_tool_approvals {
+                    if let Ok((_, dec_envs)) = ws.execute_task_command(
+                        &tid,
+                        None,
+                        TaskCommand::DecideApproval {
+                            expected_revision: None,
+                            approval_id: pending.id,
+                            subject_version: Some(pending.subject_version),
+                            approved: false,
+                            actor: "seevon-interrupt".into(),
+                            note: reason_for_dec
+                                .clone()
+                                .or_else(|| Some("用户中断当前轮次".into())),
+                        },
+                    ) {
+                        all_envs.extend(dec_envs);
+                    }
+                }
+                let (task, int_envs) = ws.execute_task_command(
                     &tid,
                     None,
                     TaskCommand::InterruptTurn {
                         turn_id: interrupted_turn,
                         reason,
                     },
-                )
+                )?;
+                all_envs.extend(int_envs);
+                Ok((task, all_envs))
             })
             .await?;
         ctx.publish_task_events(&envs);
@@ -3024,14 +3108,59 @@ async fn drive_single_agent_turn(
     )
     .await?;
 
+    struct PendingDelta {
+        turn_id: Option<String>,
+        item_id: String,
+        stream_kind: String,
+        buf: String,
+        started_at: std::time::Instant,
+    }
+    const DELTA_FLUSH_BYTES: usize = 256;
+    const DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(300);
+
+    async fn flush_pending_delta(
+        ctx: &Arc<AppContext>,
+        task_id: &str,
+        run_id: &str,
+        pending: &mut Option<PendingDelta>,
+    ) {
+        if let Some(d) = pending.take()
+            && !d.buf.is_empty()
+        {
+            let _ = exec_cmd(
+                ctx,
+                task_id,
+                Some(run_id),
+                TaskCommand::AppendAgentDelta {
+                    run_id: Some(run_id.to_string()),
+                    turn_id: d.turn_id,
+                    item_id: d.item_id,
+                    stream_kind: d.stream_kind,
+                    delta: d.buf,
+                },
+            )
+            .await;
+        }
+    }
+
     let mut accumulated_text = String::new();
     let mut proposed_plan: Option<ProposedPlan> = None;
+    let mut pending_delta: Option<PendingDelta> = None;
 
     loop {
         let idle_secs = ctl
             .idle_hibernate_seconds
             .load(std::sync::atomic::Ordering::Acquire);
-        let next_ev = if idle_secs > 0 {
+        let next_ev = if let Some(ref pd) = pending_delta {
+            let flush_wait = DELTA_FLUSH_INTERVAL.saturating_sub(pd.started_at.elapsed());
+            match tokio::time::timeout(flush_wait, events.recv()).await {
+                Ok(ev) => ev,
+                Err(_) => {
+                    flush_pending_delta(ctx, task_id, run_id, &mut pending_delta).await;
+                    continue;
+                }
+            }
+        } else if idle_secs > 0 {
             match tokio::time::timeout(Duration::from_secs(idle_secs), events.recv()).await {
                 Ok(ev) => ev,
                 Err(_) => {
@@ -3047,8 +3176,12 @@ async fn drive_single_agent_turn(
             events.recv().await
         };
         let Some(ev) = next_ev else {
+            flush_pending_delta(ctx, task_id, run_id, &mut pending_delta).await;
             break;
         };
+        if !matches!(ev, SessionEvent::MessageDelta { .. }) {
+            flush_pending_delta(ctx, task_id, run_id, &mut pending_delta).await;
+        }
         match ev {
             SessionEvent::SessionOpened { .. } | SessionEvent::TurnStarted { .. } => {}
             SessionEvent::MessageDelta {
@@ -3064,23 +3197,34 @@ async fn drive_single_agent_turn(
                 if stream_kind == "assistant" {
                     accumulated_text.push_str(&delta);
                 }
-                let _ = exec_cmd(
-                    ctx,
-                    task_id,
-                    Some(run_id),
-                    TaskCommand::AppendAgentDelta {
-                        run_id: Some(run_id.to_string()),
-                        turn_id: if ctl.node.is_some() {
-                            Some(turn_id.clone())
-                        } else {
-                            t_opt.or_else(|| Some(turn_id.clone()))
-                        },
+                let resolved_turn_id = if ctl.node.is_some() {
+                    Some(turn_id.clone())
+                } else {
+                    t_opt.or_else(|| Some(turn_id.clone()))
+                };
+                let same_bucket = pending_delta.as_ref().is_some_and(|pd| {
+                    pd.turn_id == resolved_turn_id
+                        && pd.item_id == item_id
+                        && pd.stream_kind == stream_kind
+                });
+                if !same_bucket {
+                    flush_pending_delta(ctx, task_id, run_id, &mut pending_delta).await;
+                    pending_delta = Some(PendingDelta {
+                        turn_id: resolved_turn_id,
                         item_id,
                         stream_kind,
-                        delta,
-                    },
-                )
-                .await;
+                        buf: delta,
+                        started_at: std::time::Instant::now(),
+                    });
+                } else if let Some(ref mut pd) = pending_delta {
+                    pd.buf.push_str(&delta);
+                }
+                if pending_delta.as_ref().is_some_and(|pd| {
+                    pd.buf.len() >= DELTA_FLUSH_BYTES
+                        || pd.started_at.elapsed() >= DELTA_FLUSH_INTERVAL
+                }) {
+                    flush_pending_delta(ctx, task_id, run_id, &mut pending_delta).await;
+                }
             }
             SessionEvent::PlanProposed { proposed } => {
                 if ctl.node.is_some() {

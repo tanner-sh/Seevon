@@ -101,6 +101,13 @@ impl ToolGate {
                 }
                 "description" | "timeout" | "toolCallId" | "turnId" | "threadId" | "itemId"
                 | "approvalId" | "callId" | "reason" => {}
+                "kind"
+                | "startedAtMs"
+                | "environmentId"
+                | "commandActions"
+                | "proposedExecpolicyAmendment"
+                | "availableDecisions"
+                    if tool == "command_execution" => {}
                 "run_in_background" | "dangerouslyDisableSandbox" | "escalated"
                     if value == false => {}
                 "sandbox_permissions" if value == "use_default" => {}
@@ -300,6 +307,18 @@ mod tests {
         assert!(reader.in_scope(
             "execute",
             &json!({"rawInput":{"command":"npm run typecheck"}})
+        ));
+        assert!(reader.in_scope(
+            "command_execution",
+            &json!({
+                "kind": "command",
+                "startedAtMs": 1700000000000_i64,
+                "environmentId": "local",
+                "command": ["cargo", "test", "--locked"],
+                "commandActions": [{"type": "unknown"}],
+                "proposedExecpolicyAmendment": ["cargo"],
+                "availableDecisions": ["accept", "cancel"]
+            })
         ));
         assert!(reader.in_scope(
             "command_execution",

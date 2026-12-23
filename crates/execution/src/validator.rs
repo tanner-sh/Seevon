@@ -211,6 +211,17 @@ impl IndependentValidator {
                 duration_ms: 1,
                 output_excerpt: String::new(),
             });
+        } else if !spec.is_research() && !read_only_review {
+            checks.push(ValidationCheckResult {
+                check_id: "build-test-coverage".into(),
+                passed: true,
+                required: false,
+                summary: "未配置且未自动发现标准编译或测试命令，代码逻辑待人工验证（本次仅完成安全与路径范围检查）".into(),
+                command: None,
+                exit_code: None,
+                duration_ms: 0,
+                output_excerpt: String::new(),
+            });
         }
 
         // 若执行验证过程中某个测试命令在工作区留下了脏产物，再次采样确保候选哈希精确反映验证后工作区

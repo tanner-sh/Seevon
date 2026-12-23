@@ -123,7 +123,18 @@ pub fn can_preview(filename: &str, mime: &str) -> bool {
     let ext = extension(filename);
     matches!(
         ext.as_str(),
-        "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "csv" | "tsv" | "docx" | "zip" | "jar" | "war"
+        "xlsx"
+            | "xlsm"
+            | "xlsb"
+            | "xls"
+            | "ods"
+            | "csv"
+            | "tsv"
+            | "docx"
+            | "zip"
+            | "jar"
+            | "war"
+            | "rar"
     ) || TEXT_EXTENSIONS.contains(&ext.as_str())
         || mime.starts_with("text/")
         || matches!(mime, "application/json" | "application/xml")
@@ -150,6 +161,7 @@ pub fn preview(filename: &str, mime: &str, bytes: &[u8]) -> Preview {
         }
         "docx" => docx(bytes),
         "zip" | "jar" | "war" => archive(bytes),
+        "rar" => rar_archive(bytes),
         "doc" | "ppt" | "pptx" | "pdf" => Preview::Unsupported {
             reason: "这种文件暂不支持在应用内预览".into(),
         },
@@ -376,6 +388,90 @@ fn archive(bytes: &[u8]) -> Preview {
             })
         })
         .collect();
+    Preview::Archive {
+        entries,
+        truncated: total > MAX_ENTRIES,
+    }
+}
+
+/// RAR 压缩包只读目录预览：优先复用系统自带 `bsdtar -tf`（macOS / BSD 原生支持 RAR），不向磁盘解压任何成员。
+fn rar_archive(bytes: &[u8]) -> Preview {
+    const MAX_RAR_BYTES: usize = 32 * 1024 * 1024;
+    if bytes.len() > MAX_RAR_BYTES {
+        return Preview::Unsupported {
+            reason: format!(
+                "压缩包过大（超过 {} MB），请下载后使用本地软件打开",
+                MAX_RAR_BYTES / (1024 * 1024)
+            ),
+        };
+    }
+    let bsdtar = ["/usr/bin/bsdtar", "bsdtar"]
+        .into_iter()
+        .find(|bin| {
+            std::path::Path::new(bin).is_file()
+                || (*bin == "bsdtar"
+                    && std::process::Command::new(bin)
+                        .arg("--version")
+                        .output()
+                        .is_ok_and(|o| o.status.success()))
+        });
+    let Some(bsdtar) = bsdtar else {
+        return Preview::Unsupported {
+            reason: "这种文件暂不支持在应用内预览（系统缺少 bsdtar）".into(),
+        };
+    };
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let tmp_path = std::env::temp_dir().join(format!(
+        "seevon-rar-{}-{}.rar",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let guard = TempFileGuard(tmp_path.clone());
+    if std::fs::write(&guard.0, bytes).is_err() {
+        return Preview::Unsupported {
+            reason: "无法读取压缩包".into(),
+        };
+    }
+    let Ok(out) = std::process::Command::new(bsdtar)
+        .args(["-tf"])
+        .arg(&guard.0)
+        .output()
+    else {
+        return Preview::Unsupported {
+            reason: "无法读取 RAR 压缩包".into(),
+        };
+    };
+    if !out.status.success() {
+        return Preview::Unsupported {
+            reason: "无法读取 RAR 压缩包（格式不受支持或已加密）".into(),
+        };
+    }
+    let (decoded, _, _) = decode(&out.stdout);
+    let mut entries = Vec::new();
+    let mut total = 0usize;
+    for raw_line in decoded.lines() {
+        let name = raw_line.trim();
+        if name.is_empty() {
+            continue;
+        }
+        total += 1;
+        if entries.len() < MAX_ENTRIES {
+            let dir = name.ends_with('/') || name.ends_with('\\');
+            entries.push(ArchiveEntry {
+                name: name.to_owned(),
+                size: 0,
+                dir,
+            });
+        }
+    }
     Preview::Archive {
         entries,
         truncated: total > MAX_ENTRIES,

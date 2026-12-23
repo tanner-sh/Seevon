@@ -147,11 +147,48 @@ fn enclosing_root(path: &Path) -> Result<Option<&Path>> {
 /// Used at submission too. A missing repository must never fall back to a writable folder.
 pub async fn resolve_repository(path: &Path) -> Result<(RepositoryPreview, PathBuf)> {
     let path = directory(path)?;
-    let root = enclosing_root(&path)?.ok_or_else(|| {
-        Error::Other(
+    let Some(root) = enclosing_root(&path)? else {
+        if let Ok(preview) = preview_workspace(&path).await
+            && !preview.repositories.is_empty()
+        {
+            if preview.repositories.len() == 1 {
+                let only = &preview.repositories[0].root;
+                let name = only
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("子仓库");
+                return Err(Error::Other(format!(
+                    "目录未绑定 Git 仓库。检测到唯一子仓库 {name}（{}），请直接选择该子仓库，或清空目录使用临时沙箱。",
+                    only.display()
+                )));
+            }
+            let names: Vec<String> = preview
+                .repositories
+                .iter()
+                .take(4)
+                .map(|r| {
+                    r.root
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("子仓库")
+                        .to_string()
+                })
+                .collect();
+            let suffix = if preview.repositories.len() > 4 {
+                format!(" 等 {} 个子仓库", preview.repositories.len())
+            } else {
+                String::new()
+            };
+            return Err(Error::Other(format!(
+                "目录未绑定 Git 仓库。检测到子仓库：{}{}。请选择单个子仓库、创建多仓库任务组或清空目录使用临时沙箱。",
+                names.join("、"),
+                suffix
+            )));
+        }
+        return Err(Error::Other(
             "目录未绑定 Git 仓库。请选择子仓库、创建多仓库任务组或清空目录使用临时沙箱。".into(),
-        )
-    })?;
+        ));
+    };
     let sub = path.strip_prefix(root).expect("ancestor").to_path_buf();
     if sub
         .components()

@@ -226,9 +226,21 @@ pub async fn probe_agent_profile(profile: &AgentProfile) -> ProviderProbeResult 
         false
     };
     let capabilities = capabilities_for(profile.provider_type, app_srv);
-    let ready = profile.enabled;
+    let agy_keychain_blocked = cfg!(target_os = "macos")
+        && profile.provider_type == ProviderType::Antigravity
+        && !profile.has_api_key
+        && std::env::var("GEMINI_API_KEY")
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
+        && matches!(
+            seevon_execution::SandboxPolicy::available_os_sandbox_backend(),
+            Some("macos-seatbelt")
+        );
+    let ready = profile.enabled && !agy_keychain_blocked;
     let message = if !profile.enabled {
         "该 Profile 当前处于停用状态".into()
+    } else if agy_keychain_blocked {
+        "已检测到 Antigravity，但 macOS 安全沙箱禁止读取系统钥匙串（~/Library/Keychains），无法复用本机 OAuth 登录态；请为此 Profile 配置独立的 Gemini API Key（BYOK），或改用其他已就绪的 Agent。".into()
     } else {
         format!(
             "探测通过：{}，协议 {}",

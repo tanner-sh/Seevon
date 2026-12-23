@@ -1,6 +1,7 @@
 //! Seevon 隔离执行与非 Agent 独立验收底座（无 Tauri 或本地数据库框架耦合，供本地守护进程与分布式 Runner 共享）。
 
 pub mod checkpoint;
+pub mod encoding;
 pub mod references;
 pub mod sandbox;
 pub mod validator;
@@ -11,6 +12,7 @@ pub use checkpoint::{
     CapturedCheckpoint, CheckpointStore, DiffScopeKind, MAX_CHECKPOINT_UNTRACKED_BYTES,
     TaskDiffFile, TaskDiffHunk, TaskDiffLine, TaskDiffView, parse_unified_diff,
 };
+pub use encoding::{TextEncoding, decode_diff_display, decode_source_text, encode_source_text};
 pub use sandbox::{
     BoundedCommandOutput, ProcessGroupSupervisor, SandboxPolicy, is_safe_override_env_key,
     kill_process_group_best_effort,
@@ -912,5 +914,132 @@ setup = [["echo", "setup-ok"]]
                 .unwrap();
             assert!(!ws.root_path.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn gbk_diff_decodes_cleanly_and_raw_patch_applies_losslessly_and_turn_diff_never_inverts()
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("gbk-repo");
+        init_test_repo(&repo).await;
+
+        let orig_java = "public class Demo {\n    // 导出计算结果\n    String v = obj.toString();\n}\n";
+        let orig_bytes = encode_source_text(orig_java, TextEncoding::Gb18030);
+        std::fs::write(repo.join("src/Demo.java"), &orig_bytes).unwrap();
+        run_git(&repo, &["add", "-A"]).await.unwrap();
+        run_git(&repo, &["commit", "-m", "add gbk java"])
+            .await
+            .unwrap();
+
+        let paths = AppPaths::from_home(tmp.path().join("app"));
+        let mgr = WorktreeManager::new(paths.clone());
+        let ws = mgr
+            .prepare_workspace(
+                "task-gbk",
+                CheckoutMode::IsolatedWorktree,
+                Some(&repo),
+                &HashSet::new(),
+            )
+            .await
+            .unwrap();
+
+        // Turn 1 edit preserving GB18030
+        let turn1_java =
+            "public class Demo {\n    // 导出计算结果\n    String v = obj == null ? \"\" : obj.toString();\n}\n";
+        std::fs::write(
+            ws.root_path.join("src/Demo.java"),
+            encode_source_text(turn1_java, TextEncoding::Gb18030),
+        )
+        .unwrap();
+
+        let cp = CheckpointStore::new(paths.clone());
+        let cap1 = cp
+            .capture_turn_checkpoint(&ws, "task-gbk", 1, "turn1")
+            .await
+            .unwrap();
+
+        // 1. UI diff must decode GB18030 Chinese cleanly without replacement characters.
+        let diff = cp
+            .compute_diff(&ws, "task-gbk", DiffScopeKind::Branch, None)
+            .await
+            .unwrap();
+        assert!(
+            diff.raw_patch.contains("导出计算结果"),
+            "GBK 注释应正常解码：{}",
+            diff.raw_patch
+        );
+        assert!(
+            !diff.raw_patch.contains('\u{fffd}'),
+            "GBK Diff 不应出现替换乱码字符"
+        );
+
+        // 2. Exported raw patch bytes must apply cleanly onto a fresh GBK repo clone and keep GB18030 encoding.
+        let patch_bytes = cp
+            .export_verified_patch_bytes(&ws, &cap1.checkpoint.tree_hash)
+            .await
+            .unwrap();
+        let clone_dir = tmp.path().join("gbk-target");
+        run_git(
+            tmp.path(),
+            &[
+                "clone",
+                repo.to_str().unwrap(),
+                clone_dir.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        cp.apply_patch_bytes_to_repo(&clone_dir, &patch_bytes)
+            .await
+            .unwrap();
+        let applied_bytes = std::fs::read(clone_dir.join("src/Demo.java")).unwrap();
+        let (decoded_applied, enc) = decode_source_text(&applied_bytes).unwrap();
+        assert_eq!(enc, TextEncoding::Gb18030);
+        assert_eq!(decoded_applied, turn1_java);
+
+        // 3. Requesting in-progress Turn 2 diff before Turn 2 checkpoint must compare Turn 1 -> live (not inverted!),
+        //    and requesting an out-of-range Turn 99 must return an error.
+        let turn2_java =
+            "public class Demo {\n    // 导出计算结果\n    // 二次修改\n    String v = obj == null ? \"\" : obj.toString();\n}\n";
+        std::fs::write(
+            ws.root_path.join("src/Demo.java"),
+            encode_source_text(turn2_java, TextEncoding::Gb18030),
+        )
+        .unwrap();
+        let t2_diff = cp
+            .compute_diff(&ws, "task-gbk", DiffScopeKind::Turn, Some(2))
+            .await
+            .unwrap();
+        assert_eq!(t2_diff.total_additions, 1);
+        assert_eq!(t2_diff.total_deletions, 0);
+        assert!(t2_diff.raw_patch.contains("二次修改"));
+        assert!(
+            cp.compute_diff(&ws, "task-gbk", DiffScopeKind::Turn, Some(99))
+                .await
+                .is_err()
+        );
+
+        // 4. Validator on a repo without Cargo.toml / package.json emits optional build-test-coverage note.
+        let validator = IndependentValidator::new(paths.clone());
+        let val = validator
+            .validate("task-gbk", &TaskSpec::default(), &ws, &[])
+            .await
+            .unwrap();
+        assert!(val.is_passed());
+        assert!(val.checks.iter().any(|c| {
+            c.check_id == "build-test-coverage" && !c.required && c.passed
+        }));
+
+        // 5. Single-repo container directory error message names the unique child repository.
+        let container = tmp.path().join("idea-container");
+        let child_repo = container.join("legacy-module");
+        init_test_repo(&child_repo).await;
+        let err = workspace_preview::resolve_repository(&container)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("legacy-module"), "unexpected error: {err}");
+
+        mgr.teardown_workspace(&ws, None, false).await.unwrap();
     }
 }

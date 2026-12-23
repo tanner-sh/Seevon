@@ -51,6 +51,8 @@ pub enum DeciderError {
     NotDraft,
     #[error("计划 DAG 校验失败：{0}")]
     InvalidPlan(String),
+    #[error("{0}")]
+    InvalidState(String),
     #[error("待处理的审批记录不存在或已失效：{0}")]
     ApprovalNotPending(String),
     #[error("审批版本不匹配：期望 v{expected}，提交 v{submitted}")]
@@ -1181,8 +1183,8 @@ pub fn decide(
             if task.status.is_terminal()
                 || matches!(task.status, TaskStatus::Delivering | TaskStatus::Cancelling)
             {
-                return Err(DeciderError::InvalidPlan(
-                    "本轮已结束或正在关闭，请在新任务中继续追问".into(),
+                return Err(DeciderError::InvalidState(
+                    "当前任务处于交付中或已结束，请先完成或恢复交付，或在新任务中继续追问".into(),
                 ));
             }
             let next_seq = state
@@ -2507,5 +2509,41 @@ mod tests {
             ),
             Err(DeciderError::ApprovalExpired)
         );
+    }
+
+    #[test]
+    fn queue_followup_during_delivering_uses_clear_state_error_not_plan_error() {
+        let mut agg = TaskAggregate::default();
+        let spec = TaskSpec {
+            objective: "修复导出".into(),
+            ..Default::default()
+        };
+        let evs = decide(
+            &agg,
+            &TaskCommand::CreateTask {
+                id: "t-deliv".into(),
+                title: "导出修复".into(),
+                spec,
+                submit: true,
+            },
+            100,
+        )
+        .unwrap();
+        for ev in &evs {
+            crate::apply_task_event(&mut agg, ev, 100);
+        }
+        agg.task.as_mut().unwrap().status = TaskStatus::Delivering;
+        let err = decide(
+            &agg,
+            &TaskCommand::QueueFollowup {
+                followup_id: "f1".into(),
+                message: "追问".into(),
+                line_annotations: vec![],
+            },
+            200,
+        )
+        .unwrap_err();
+        assert!(matches!(err, DeciderError::InvalidState(_)));
+        assert!(!err.to_string().contains("计划 DAG"));
     }
 }

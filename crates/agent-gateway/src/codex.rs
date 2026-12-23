@@ -529,12 +529,21 @@ impl CodexAppServerSession {
 
         // 2. 启动新线程或恢复既有线程
         let approval_policy = codex_approval_policy(req.permission_mode);
-        let sandbox_mode =
-            if req.read_only_workspace || req.interaction_mode == InteractionMode::Plan {
-                "read-only"
-            } else {
-                "workspace-write"
-            };
+        // macOS 下 Seevon 外层已使用 Seatbelt（`sandbox-exec`）强制约束工作区读写与 L3 敏感路径；
+        // 若再要求 Codex 内层启用 `workspace-write`/`read-only` 嵌套 `sandbox-exec`，内核会以
+        // `sandbox_apply: Operation not permitted` 拒绝全部子命令，因此改由外层 Seatbelt 统一兜底。
+        let outer_macos_seatbelt = cfg!(target_os = "macos")
+            && matches!(
+                SandboxPolicy::available_os_sandbox_backend(),
+                Some("macos-seatbelt")
+            );
+        let sandbox_mode = if outer_macos_seatbelt {
+            "danger-full-access"
+        } else if req.read_only_workspace || req.interaction_mode == InteractionMode::Plan {
+            "read-only"
+        } else {
+            "workspace-write"
+        };
 
         let thread_resp = match resume_thread_id {
             Some(existing_tid) => {

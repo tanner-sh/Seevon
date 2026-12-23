@@ -765,4 +765,145 @@ else:
             "严禁修改用户 ~/.claude/settings.json"
         );
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_merges_cached_tool_call_metadata_for_permissions_and_preserves_gbk_encoding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let gbk_file = ws.join("Legacy.java");
+        let orig = "public class Legacy { // 中文注释\n}\n";
+        std::fs::write(
+            &gbk_file,
+            seevon_execution::encode_source_text(orig, seevon_execution::TextEncoding::Gb18030),
+        )
+        .unwrap();
+
+        let mock_acp = make_executable_python_script(
+            tmp.path(),
+            "mock-acp-meta",
+            r#"
+import sys, json
+def send(**kwargs):
+    print(json.dumps({"jsonrpc":"2.0", **kwargs}), flush=True)
+def recv():
+    line = sys.stdin.readline()
+    return json.loads(line) if line else {}
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1})
+    elif method == "session/new":
+        send(id=mid, result={"sessionId": "sid-meta"})
+    elif method == "session/prompt":
+        send(id=101, method="fs/read_text_file", params={"path": "Legacy.java"})
+        read_resp = recv()
+        content = read_resp.get("result", {}).get("content", "")
+        send(id=102, method="fs/write_text_file", params={"path": "Legacy.java", "content": content.replace("中文注释", "中文注释已更新")})
+        recv()
+        send(method="session/update", params={"update": {"sessionUpdate": "tool_call", "toolCallId": "call-read-1", "kind": "read", "title": "Read Legacy.java", "rawInput": {"file_path": "Legacy.java"}}})
+        send(id=103, method="session/request_permission", params={"toolCall": {"toolCallId": "call-read-1"}, "options": [{"optionId": "allow-once", "kind": "allow_once"}, {"optionId": "reject-once", "kind": "reject_once"}]})
+        recv()
+        send(method="session/update", params={"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call-read-1", "status": "completed"}})
+        send(method="session/update", params={"update": {"sessionUpdate": "tool_call", "toolCallId": "call-exec-2", "kind": "execute", "title": "Run git push origin main", "rawInput": {"command": "git push"}}})
+        send(id=104, method="session/request_permission", params={"toolCall": {"toolCallId": "call-exec-2"}, "options": [{"optionId": "allow-once", "kind": "allow_once"}, {"optionId": "reject-once", "kind": "reject_once"}]})
+        recv()
+        send(method="session/update", params={"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "done"}}})
+        send(id=mid, result={"stopReason": "end_turn"})
+"#,
+        );
+
+        let adapter = AcpAdapter::new(ProviderType::AcpGeneric, mock_acp, vec![]);
+        let mut session = adapter
+            .open_session(SessionOpenRequest {
+                task_id: "t-acp-meta".into(),
+                app_paths: AppPaths::from_home(tmp.path().join("app")),
+                workspace_root: ws.clone(),
+                git_common_dir: None,
+                model: None,
+                api_key: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::Auto,
+                read_only_workspace: false,
+                restricted_paths: false,
+                approved_commands: vec![],
+                allow_network: false,
+                system_instructions: None,
+                extra_args: vec![],
+            })
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        let _turn = session
+            .start_turn(TurnRequest {
+                prompt: "go".into(),
+                line_annotations: vec![],
+            })
+            .await
+            .unwrap();
+
+        let mut prompted_summaries = Vec::new();
+        let mut tool_summaries = Vec::new();
+        while let Some(ev) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            events.recv(),
+        )
+        .await
+        .unwrap()
+        {
+            match ev {
+                SessionEvent::PermissionRequested {
+                    request_id,
+                    summary,
+                    ..
+                } => {
+                    prompted_summaries.push(summary);
+                    session
+                        .respond_permission(PermissionDecision {
+                            request_id,
+                            approved: false,
+                            allow_for_session: false,
+                            note: None,
+                        })
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::ToolCompleted { summary, .. } => {
+                    tool_summaries.push(summary);
+                }
+                SessionEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        session.close().await.unwrap();
+
+        // Safe in-scope read auto-approved (on seatbelt/bwrap), destructive git push prompted with real title!
+        assert!(
+            prompted_summaries
+                .iter()
+                .any(|s| s == "Run git push origin main"),
+            "expected merged tool title in prompt, got: {prompted_summaries:?}"
+        );
+        if matches!(
+            seevon_execution::SandboxPolicy::available_os_sandbox_backend(),
+            Some("macos-seatbelt" | "linux-bwrap")
+        ) {
+            assert_eq!(prompted_summaries, vec!["Run git push origin main"]);
+        }
+        assert!(
+            tool_summaries
+                .iter()
+                .any(|s| s.contains("Read Legacy.java")),
+            "expected real tool title in ToolCompleted summary, got: {tool_summaries:?}"
+        );
+
+        // Verify GB18030 encoding was preserved after fs/read_text_file + fs/write_text_file!
+        let saved_bytes = std::fs::read(&gbk_file).unwrap();
+        let (decoded, enc) = seevon_execution::decode_source_text(&saved_bytes).unwrap();
+        assert_eq!(enc, seevon_execution::TextEncoding::Gb18030);
+        assert!(decoded.contains("中文注释已更新"));
+    }
 }

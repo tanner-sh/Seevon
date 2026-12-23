@@ -294,9 +294,11 @@ async fn resolve_jira_context(
             .map(|h| html_to_markdown(h, jira.base_url()))
             .unwrap_or_default();
         let mut raw_body = format!(
-            "Key: {}\nSummary: {}\nStatus: {}\nPriority: {}\nDescription:\n{}",
+            "Key: {}\nSummary: {}\nType: {}\nProject: {}\nStatus: {}\nPriority: {}\n",
             issue.summary.key,
             issue.summary.summary,
+            issue.summary.issue_type.name,
+            issue.summary.project.name,
             issue.summary.status.name,
             issue
                 .summary
@@ -304,8 +306,99 @@ async fn resolve_jira_context(
                 .as_ref()
                 .map(|p| p.name.as_str())
                 .unwrap_or("-"),
-            truncate_chars(&desc, MAX_ITEM_CHARS / 2)
         );
+        let extra_fields: Vec<String> = issue
+            .fields
+            .iter()
+            .filter(|f| {
+                !f.hidden
+                    && !f.text.trim().is_empty()
+                    && !matches!(f.id.as_str(), "created" | "updated")
+            })
+            .take(12)
+            .map(|f| format!("- {}: {}", f.name, truncate_chars(f.text.trim(), 200)))
+            .collect();
+        if !extra_fields.is_empty() {
+            raw_body.push_str("Fields:\n");
+            for line in extra_fields {
+                raw_body.push_str(&line);
+                raw_body.push('\n');
+            }
+        }
+        raw_body.push_str(&format!(
+            "Description:\n{}",
+            truncate_chars(&desc, MAX_ITEM_CHARS / 2)
+        ));
+        if !issue.attachments.is_empty() {
+            raw_body.push_str("\nAttachments:\n");
+            let mut previewed = 0usize;
+            for att in &issue.attachments {
+                let size_desc = format_bytes(att.size);
+                let is_image = att.mime_type.starts_with("image/")
+                    || matches!(
+                        att.filename
+                            .rsplit_once('.')
+                            .map(|(_, e)| e.to_ascii_lowercase())
+                            .as_deref(),
+                        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+                    );
+                raw_body.push_str(&format!(
+                    "- [id={}] {} ({}, {}){}\n",
+                    att.id,
+                    att.filename,
+                    att.mime_type,
+                    size_desc,
+                    if is_image {
+                        " — 图片附件（文本快照无法直接查看画面，如排查需弹窗或界面细节请向用户核实）"
+                    } else {
+                        ""
+                    }
+                ));
+                if is_image || previewed >= 3 {
+                    continue;
+                }
+                let ext = att
+                    .filename
+                    .rsplit_once('.')
+                    .map(|(_, e)| e.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let is_archive = matches!(ext.as_str(), "zip" | "jar" | "war" | "rar");
+                let max_bytes: u64 = if is_archive {
+                    4 * 1024 * 1024
+                } else {
+                    1024 * 1024
+                };
+                if att.size == 0
+                    || att.size > max_bytes
+                    || !seevon_preview::can_preview(&att.filename, &att.mime_type)
+                {
+                    continue;
+                }
+                previewed += 1;
+                if let Ok(Ok(preview)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    crate::jira_ops::preview_attachment_with_limit(
+                        ctx,
+                        &att.content_url,
+                        &att.filename,
+                        &att.mime_type,
+                        seevon_core::Service::Jira,
+                        None,
+                        max_bytes,
+                    ),
+                )
+                .await
+                {
+                    if let Some(excerpt) = render_attachment_preview_excerpt(&att.filename, preview)
+                    {
+                        raw_body.push_str(&format!(
+                            "  Attachment Excerpt ({}):\n{}\n",
+                            att.filename, excerpt
+                        ));
+                    }
+                }
+            }
+        }
         if !issue.comments.is_empty() {
             raw_body.push_str("\nRecent Comments:\n");
             for c in issue.comments.iter().rev().take(5).rev() {
@@ -463,5 +556,103 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     match s.char_indices().nth(max_chars) {
         Some((idx, _)) => format!("{}…", &s[..idx]),
         None => s.to_string(),
+    }
+}
+
+fn format_bytes(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    } else if size >= 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn strip_html_blocks(html: &str, tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+    while let Some(rel_start) = lower[cursor..].find(&open) {
+        let start = cursor + rel_start;
+        out.push_str(&html[cursor..start]);
+        if let Some(rel_end) = lower[start..].find(&close) {
+            cursor = start + rel_end + close.len();
+        } else {
+            cursor = html.len();
+            break;
+        }
+    }
+    if cursor < html.len() {
+        out.push_str(&html[cursor..]);
+    }
+    out
+}
+
+fn render_attachment_preview_excerpt(
+    filename: &str,
+    preview: seevon_preview::Preview,
+) -> Option<String> {
+    const MAX_ATT_EXCERPT_CHARS: usize = 3_000;
+    match preview {
+        seevon_preview::Preview::Text { text, .. } => {
+            let ext = filename
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let cleaned = if matches!(ext.as_str(), "html" | "htm") {
+                let no_script = strip_html_blocks(&text, "script");
+                let no_style = strip_html_blocks(&no_script, "style");
+                html_to_markdown(&no_style, "")
+            } else {
+                text
+            };
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(truncate_chars(trimmed, MAX_ATT_EXCERPT_CHARS))
+            }
+        }
+        seevon_preview::Preview::Archive { entries, truncated } => {
+            if entries.is_empty() {
+                return None;
+            }
+            let total = entries.len();
+            let mut lines: Vec<String> = entries
+                .iter()
+                .filter(|e| !e.dir)
+                .take(30)
+                .map(|e| format!("    - {} ({})", e.name, format_bytes(e.size)))
+                .collect();
+            if total > lines.len() || truncated {
+                lines.push(format!("    - …（共列出 {total} 项）"));
+            }
+            Some(lines.join("\n"))
+        }
+        seevon_preview::Preview::Document { paragraphs, .. } => {
+            let joined = paragraphs
+                .into_iter()
+                .take(40)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let trimmed = joined.trim();
+            (!trimmed.is_empty()).then(|| truncate_chars(trimmed, MAX_ATT_EXCERPT_CHARS))
+        }
+        seevon_preview::Preview::Sheet { sheets, .. } => {
+            let sheet = sheets.first()?;
+            let rows: Vec<String> = sheet
+                .rows
+                .iter()
+                .take(25)
+                .map(|r| r.join(" | "))
+                .collect();
+            let joined = rows.join("\n");
+            (!joined.trim().is_empty())
+                .then(|| truncate_chars(&joined, MAX_ATT_EXCERPT_CHARS))
+        }
+        seevon_preview::Preview::Unsupported { .. } => None,
     }
 }

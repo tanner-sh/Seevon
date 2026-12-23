@@ -71,7 +71,7 @@ async fn apply_once(
     task_id: &str,
     hash: &str,
     target: &Path,
-    patch: &str,
+    patch: &[u8],
 ) -> Result<()> {
     let location = std::fs::canonicalize(target)?;
     let key = format!(
@@ -84,7 +84,7 @@ async fn apply_once(
         return Ok(());
     }
     // 文件系统错误和 git 预检失败都发生在持久化认领之前。
-    let prepared = store.prepare_patch(&location, patch).await?;
+    let prepared = store.prepare_patch_bytes(&location, patch).await?;
     if state.is_some() {
         // 仅当反向预检通过且正向预检失败时补记已落地的回执，不重放未知写入。
         if prepared.already_applied().await? {
@@ -430,11 +430,15 @@ async fn land_locked(
             DeliverableKind::Patch => {
                 let idem_key = format!("{task_id}:patch:{verified_hash}");
                 let existing = lookup_idempotent_artifact(ctx, task_id, &idem_key).await?;
-                let patch_text = cp_store.export_verified_patch(ws, &verified_hash).await?;
+                let patch_bytes = cp_store
+                    .export_verified_patch_bytes(ws, &verified_hash)
+                    .await?;
                 let patch_file = art_dir.join(format!("patch-{short_hash}.diff"));
-                std::fs::write(&patch_file, patch_text.as_bytes())?;
+                std::fs::write(&patch_file, &patch_bytes)?;
 
-                if input.apply_patch_to_repo && !patch_text.trim().is_empty() {
+                if input.apply_patch_to_repo
+                    && !patch_bytes.iter().all(|b| b.is_ascii_whitespace())
+                {
                     let target_repo = input
                         .target_repo_path
                         .as_deref()
@@ -458,7 +462,7 @@ async fn land_locked(
                             task_id,
                             &verified_hash,
                             &target_repo,
-                            &patch_text,
+                            &patch_bytes,
                         )
                         .await?;
                     }
@@ -468,7 +472,7 @@ async fn land_locked(
                 if let Some(art) = existing {
                     landed_artifacts.push(art);
                 } else {
-                    let line_count = patch_text.lines().count();
+                    let line_count = patch_bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()).count();
                     landed_artifacts.push(Artifact {
                         id: uuid::Uuid::new_v4().to_string(),
                         task_id: task_id.to_string(),
@@ -483,7 +487,7 @@ async fn land_locked(
                         idempotency_key: Some(idem_key),
                         receipt_json: Some(
                             json!({
-                                "patchBytes": patch_text.len(),
+                                "patchBytes": patch_bytes.len(),
                                 "appliedTarget": applied_patch_target,
                             })
                             .to_string(),
@@ -824,8 +828,10 @@ pub async fn apply_verified_task_patch(
     if task.spec.is_research() {
         return Err(Error::Conflict("只读调研没有可应用的补丁".into()));
     }
-    let patch_text = cp_store.export_verified_patch(ws, &verified_hash).await?;
-    if patch_text.trim().is_empty() {
+    let patch_bytes = cp_store
+        .export_verified_patch_bytes(ws, &verified_hash)
+        .await?;
+    if patch_bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return Err(Error::Other("当前任务无文件差异可应用".into()));
     }
     let target = target_repo_path
@@ -849,7 +855,7 @@ pub async fn apply_verified_task_patch(
             task_id,
             &verified_hash,
             &target,
-            &patch_text,
+            &patch_bytes,
         )
         .await?;
     }
@@ -1257,7 +1263,7 @@ mod patch_tests {
                 "t",
                 "h",
                 &target,
-                patch
+                patch.as_bytes()
             )
             .await
             .is_err()
@@ -1265,16 +1271,16 @@ mod patch_tests {
         assert_eq!(ctx.workspace.get_meta(&key).unwrap(), None);
         let store = CheckpointStore::new(paths);
         assert!(
-            apply_once(&ctx, &store, "t", "h", &target, "invalid")
+            apply_once(&ctx, &store, "t", "h", &target, b"invalid")
                 .await
                 .is_err()
         );
         assert_eq!(ctx.workspace.get_meta(&key).unwrap(), None);
-        apply_once(&ctx, &store, "t", "h", &target, patch)
+        apply_once(&ctx, &store, "t", "h", &target, patch.as_bytes())
             .await
             .unwrap();
         ctx.workspace.set_meta(&key, "pending").unwrap();
-        apply_once(&ctx, &store, "t", "h", &target, patch)
+        apply_once(&ctx, &store, "t", "h", &target, patch.as_bytes())
             .await
             .unwrap();
         assert_eq!(

@@ -133,11 +133,13 @@ pub enum JiraCmd {
         #[arg(long)]
         comment: Option<String>,
     },
-    /// 下载或预览附件
+    /// 下载或预览附件（支持传入完整附件 URL，或直接传入 Jira 问题键 + 附件文件名/ID）
     Attachment {
         #[arg(long)]
         preview: bool,
+        /// 附件下载 URL，或 Jira 问题键（如 PROJ-123）
         url: String,
+        /// 附件文件名（当第一参数为 Jira 问题键时，也支持传附件 ID）
         filename: String,
         #[arg(long)]
         out_dir: Option<String>,
@@ -779,15 +781,84 @@ pub async fn run_jira(
                 print_json(&b.call(c, "jira_worklogs", json!({ "key": key })).await?);
             }
         }
-        JiraCmd::Attachment { preview, url, filename, out_dir } => {
+        JiraCmd::Attachment {
+            preview,
+            url,
+            filename,
+            out_dir,
+        } => {
+            let (resolved_url, resolved_filename) =
+                if !url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with('/') {
+                    let trimmed = url.trim();
+                    let is_issue_key = trimmed
+                        .split_once('-')
+                        .is_some_and(|(proj, num)| {
+                            !proj.is_empty()
+                                && proj.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                                && !num.is_empty()
+                                && num.chars().all(|c| c.is_ascii_digit())
+                        });
+                    if is_issue_key {
+                        let issue_key = trimmed.to_ascii_uppercase();
+                        let issue = b
+                            .call(c, "jira_issue", json!({ "key": issue_key }))
+                            .await?;
+                        let matched = issue
+                            .get("attachments")
+                            .and_then(Value::as_array)
+                            .and_then(|list| {
+                                list.iter().find(|a| {
+                                    a.get("id").and_then(Value::as_str) == Some(filename.as_str())
+                                        || a.get("filename").and_then(Value::as_str)
+                                            == Some(filename.as_str())
+                                        || a.get("filename")
+                                            .and_then(Value::as_str)
+                                            .is_some_and(|n| n.eq_ignore_ascii_case(&filename))
+                                })
+                            })
+                            .ok_or_else(|| {
+                                seevon_core::Error::Other(format!(
+                                    "问题 {issue_key} 中未找到附件：{filename}"
+                                ))
+                            })?;
+                        let u = matched
+                            .get("contentUrl")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| {
+                                seevon_core::Error::Other("附件缺少 contentUrl".into())
+                            })?
+                            .to_string();
+                        let f = matched
+                            .get("filename")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&filename)
+                            .to_string();
+                        (u, f)
+                    } else {
+                        (url, filename)
+                    }
+                } else {
+                    (url, filename)
+                };
             if preview {
-                print_json(&b.call(c, "jira_preview_attachment", json!({ "url": url, "filename": filename })).await?);
+                print_json(
+                    &b.call(
+                        c,
+                        "jira_preview_attachment",
+                        json!({ "url": resolved_url, "filename": resolved_filename }),
+                    )
+                    .await?,
+                );
             } else {
                 let saved = b
-                    .call(c, "jira_download_attachment", json!({ "url": url, "filename": filename, "outDir": out_dir }))
+                    .call(
+                        c,
+                        "jira_download_attachment",
+                        json!({ "url": resolved_url, "filename": resolved_filename, "outDir": out_dir }),
+                    )
                     .await?;
                 if json_mode {
-                    print_json(&json!({ "ok": true, "path": saved, "filename": filename }));
+                    print_json(&json!({ "ok": true, "path": saved, "filename": resolved_filename }));
                 } else {
                     println!("{}", saved.as_str().unwrap_or_default());
                 }

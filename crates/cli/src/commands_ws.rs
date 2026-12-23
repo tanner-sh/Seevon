@@ -394,9 +394,19 @@ pub enum TaskCmd {
     /// 对指定 Agent Profile 执行连接与健康探测
     Probe { id: String },
     /// 查看任务审批记录
-    Approvals { task_id: Option<String> },
+    Approvals {
+        #[arg(value_name = "TASK_ID")]
+        task_id: Option<String>,
+        #[arg(long = "task-id", conflicts_with = "task_id")]
+        task_id_flag: Option<String>,
+    },
     /// 查看交付物记录
-    Artifacts { task_id: Option<String> },
+    Artifacts {
+        #[arg(value_name = "TASK_ID")]
+        task_id: Option<String>,
+        #[arg(long = "task-id", conflicts_with = "task_id")]
+        task_id_flag: Option<String>,
+    },
     /// 查询对象关联关系
     Links {
         object_type: String,
@@ -1392,6 +1402,10 @@ pub async fn run_task(
                 .await?;
             if json_mode {
                 print_json(&v)
+            } else if !reject && s(&v, "status") == "DELIVERING" {
+                println!(
+                    "✓ 已批准交付（任务状态 DELIVERING）。请运行 `seevon task deliver {id}` 完成产物落地与回执归档"
+                )
             } else {
                 println!("✓ 已提交审批决策（任务状态 {}）", s(&v, "status"))
             }
@@ -1529,14 +1543,26 @@ pub async fn run_task(
             &b.call(c, "agent_profile_probe", json!({ "id": id }))
                 .await?,
         ),
-        TaskCmd::Approvals { task_id } => print_json(
-            &b.call(c, "task_approvals", json!({ "taskId": task_id }))
-                .await?,
-        ),
-        TaskCmd::Artifacts { task_id } => print_json(
-            &b.call(c, "artifact_list", json!({ "taskId": task_id }))
-                .await?,
-        ),
+        TaskCmd::Approvals {
+            task_id,
+            task_id_flag,
+        } => {
+            let resolved = task_id.or(task_id_flag);
+            print_json(
+                &b.call(c, "task_approvals", json!({ "taskId": resolved }))
+                    .await?,
+            )
+        }
+        TaskCmd::Artifacts {
+            task_id,
+            task_id_flag,
+        } => {
+            let resolved = task_id.or(task_id_flag);
+            print_json(
+                &b.call(c, "artifact_list", json!({ "taskId": resolved }))
+                    .await?,
+            )
+        }
         TaskCmd::Links {
             object_type,
             object_id,
