@@ -74,19 +74,29 @@ impl ToolGate {
         {
             return false;
         }
-        if args
-            .get("dangerouslyDisableSandbox")
-            .or_else(|| args.get("escalated"))
-            .is_some_and(|v| v == true)
-        {
-            return false;
-        }
-        if args
-            .get("sandbox_permissions")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s != "use_default")
-        {
-            return false;
+        // On macOS, Seevon's outer Seatbelt (`macos-seatbelt`) already jails the entire agent
+        // process tree; nested `sandbox-exec` calls from agents (like `dsh` bash) fail with
+        // `sandbox_apply: Operation not permitted`, causing the agent to retry with
+        // `sandbox_permissions: "danger-full-access"` / `"require_escalated"` solely to skip
+        // its broken inner sandbox while remaining fully constrained by Seevon's outer Seatbelt.
+        if !matches!(
+            SandboxPolicy::available_os_sandbox_backend(),
+            Some("macos-seatbelt")
+        ) {
+            if args
+                .get("dangerouslyDisableSandbox")
+                .or_else(|| args.get("escalated"))
+                .is_some_and(|v| v == true)
+            {
+                return false;
+            }
+            if args
+                .get("sandbox_permissions")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s != "use_default")
+            {
+                return false;
+            }
         }
         if matches!(tool, "edit" | "Edit" | "Write") {
             return args

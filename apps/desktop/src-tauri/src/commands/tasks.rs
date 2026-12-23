@@ -294,6 +294,7 @@ pub async fn task_decide_approval(
     note: Option<String>,
     subject_version: Option<u32>,
     expected_revision: Option<u32>,
+    allow_for_session: Option<bool>,
 ) -> Result<Value> {
     desk_rpc(
         &state,
@@ -304,7 +305,8 @@ pub async fn task_decide_approval(
             "approved": approved,
             "note": note,
             "subjectVersion": subject_version,
-            "expectedRevision": expected_revision
+            "expectedRevision": expected_revision,
+            "allowForSession": allow_for_session.unwrap_or(false)
         }),
     )
     .await

@@ -342,14 +342,18 @@ impl AcpSession {
                                             && !allow_once.is_empty()
                                     })
                                 });
+                            let sandboxed_auto =
+                                reader_gate.allows_session_grant(kind, &merged_tool_call);
                             let session_granted = reader_session_grants
                                 .lock()
                                 .unwrap()
                                 .contains(kind)
-                                && reader_gate.allows_session_grant(kind, &merged_tool_call);
+                                && sandboxed_auto;
                             if once_offered
                                 && merged_tool_call["rawInput"].is_object()
-                                && (reader_gate.allows(kind, &merged_tool_call) || session_granted)
+                                && (reader_gate.allows(kind, &merged_tool_call)
+                                    || sandboxed_auto
+                                    || session_granted)
                             {
                                 let _ = write_acp_line(
                                     &reader_stdin,
