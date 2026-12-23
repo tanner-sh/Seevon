@@ -44,6 +44,66 @@ impl ToolGate {
         ) && self.in_scope(tool, input)
     }
 
+    /// Secondary check for commands explicitly granted "allow for this session" by the user
+    /// under `PermissionMode::Auto` inside an OS-sandboxed non-readonly workspace.
+    /// Still blocks obvious external network writes, privilege escalation, credential paths, and escapes.
+    pub fn allows_session_grant(&self, tool: &str, input: &Value) -> bool {
+        if !matches!(
+            SandboxPolicy::available_os_sandbox_backend(),
+            Some("macos-seatbelt" | "linux-bwrap")
+        ) {
+            return false;
+        }
+        let (interaction, mode) = self.modes();
+        if mode != PermissionMode::Auto || self.read_only || interaction == InteractionMode::Plan {
+            return false;
+        }
+        if !matches!(tool, "Bash" | "execute" | "command_execution" | "edit" | "Edit" | "Write") {
+            return false;
+        }
+        let raw = input.get("rawInput").unwrap_or(input);
+        let Some(args) = raw.as_object() else {
+            return false;
+        };
+        if let Some(cwd) = args
+            .get("cwd")
+            .or_else(|| args.get("workdir"))
+            .and_then(Value::as_str)
+            && cwd != "."
+            && Path::new(cwd) != self.root
+        {
+            return false;
+        }
+        if args
+            .get("dangerouslyDisableSandbox")
+            .or_else(|| args.get("escalated"))
+            .is_some_and(|v| v == true)
+        {
+            return false;
+        }
+        if args
+            .get("sandbox_permissions")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s != "use_default")
+        {
+            return false;
+        }
+        if matches!(tool, "edit" | "Edit" | "Write") {
+            return args
+                .get("path")
+                .or_else(|| args.get("filePath"))
+                .or_else(|| args.get("file_path"))
+                .or_else(|| args.get("target_file"))
+                .or_else(|| args.get("targetFile"))
+                .and_then(Value::as_str)
+                .is_some_and(|p| local(&self.root, p));
+        }
+        let Some(cmd_str) = command_as_text(args.get("command").unwrap_or(&Value::Null)) else {
+            return false;
+        };
+        is_safe_for_sandboxed_session_grant(&cmd_str)
+    }
+
     fn in_scope(&self, tool: &str, input: &Value) -> bool {
         let (interaction, mode) = self.modes();
         if mode == PermissionMode::Supervised {
@@ -206,7 +266,84 @@ fn local(root: &Path, value: &str) -> bool {
     true
 }
 
+fn command_as_text(cmd: &Value) -> Option<String> {
+    match cmd {
+        Value::String(s) if !s.trim().is_empty() && s.len() <= 4096 => Some(s.clone()),
+        Value::Array(arr) => {
+            let parts = arr
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join(" "))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_safe_for_sandboxed_session_grant(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    for forbidden in [
+        "git push",
+        "git remote",
+        "npm publish",
+        "cargo publish",
+        "sudo ",
+        "su ",
+        "curl ",
+        "wget ",
+        "ssh ",
+        "scp ",
+        "sftp ",
+        "rsync ",
+        "nc ",
+        "ncat ",
+        "telnet ",
+        "rm -rf /",
+        "rm -fr /",
+        "~/.ssh",
+        "/.ssh/",
+        ".gnupg",
+        "keychain",
+        "credentials.json",
+        "workspace.db",
+        "ipc-endpoint.json",
+        "seevon.sock",
+        "daemon.sock",
+        "docker.sock",
+        ".git/hooks",
+        ".git/config",
+        "../",
+    ] {
+        if lower.contains(forbidden) {
+            return false;
+        }
+    }
+    !lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && !"._-".contains(c))
+        .any(|tok| tok == ".env" || tok.starts_with(".env."))
+}
+
 fn safe_command(root: &Path, cmd: &Value, read_only: bool, approved: &[Vec<String>]) -> bool {
+    if let Value::String(s) = cmd
+        && s.len() <= 2048
+        && !s.contains(['\n', '\r', ';', '&', '>', '<', '`', '$'])
+        && s.contains(" | ")
+    {
+        let stages: Vec<&str> = s.split(" | ").collect();
+        if stages.len() >= 2 && stages.len() <= 4 {
+            return stages.iter().all(|stage| {
+                safe_single_command(root, &Value::String(stage.trim().to_string()), true, &[])
+            });
+        }
+    }
+    safe_single_command(root, cmd, read_only, approved)
+}
+
+fn safe_single_command(root: &Path, cmd: &Value, read_only: bool, approved: &[Vec<String>]) -> bool {
     let words: Vec<&str> = match cmd {
         Value::String(s) if s.len() <= 2048 && !s.contains(['\n', '\r']) => {
             s.split_ascii_whitespace().collect()
@@ -220,7 +357,7 @@ fn safe_command(root: &Path, cmd: &Value, read_only: bool, approved: &[Vec<Strin
     if words.len() > 32
         || words
             .iter()
-            .any(|s| s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || "_-./".contains(c)))
+            .any(|s| s.is_empty() || !s.chars().all(|c| c.is_alphanumeric() || "_-./,:".contains(c)))
     {
         return false;
     }
@@ -233,11 +370,108 @@ fn safe_command(root: &Path, cmd: &Value, read_only: bool, approved: &[Vec<Strin
         | ["git", "status"]
         | ["git", "status", "--short"]
         | ["git", "rev-parse", "HEAD"] => true,
+        ["git", "diff", args @ ..] => args.iter().all(|s| {
+            matches!(*s, "--stat" | "--name-only" | "--cached" | "--")
+                || (!s.starts_with('-') && local(root, s))
+        }),
+        ["git", "log", args @ ..] => {
+            let mut i = 0;
+            let mut ok = true;
+            while i < args.len() {
+                match args[i] {
+                    "--oneline" | "--stat" => i += 1,
+                    "-n" if i + 1 < args.len()
+                        && args[i + 1].chars().all(|c| c.is_ascii_digit()) =>
+                    {
+                        i += 2;
+                    }
+                    s if s.starts_with('-')
+                        && s.len() > 1
+                        && s[1..].chars().all(|c| c.is_ascii_digit()) =>
+                    {
+                        i += 1;
+                    }
+                    s if !s.starts_with('-') && local(root, s) => i += 1,
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            ok
+        }
         ["ls", args @ ..] => args
             .iter()
             .all(|s| matches!(*s, "-l" | "-1") || (!s.starts_with('-') && local(root, s))),
-        ["cat" | "head" | "tail", args @ ..] => {
+        ["file", args @ ..] => {
             !args.is_empty() && args.iter().all(|s| !s.starts_with('-') && local(root, s))
+        }
+        ["wc", args @ ..] => args
+            .iter()
+            .all(|s| matches!(*s, "-l" | "-w" | "-c") || (!s.starts_with('-') && local(root, s))),
+        ["cat" | "head" | "tail", args @ ..] => {
+            let mut i = 0;
+            let mut has_target = false;
+            let mut ok = true;
+            while i < args.len() {
+                match args[i] {
+                    "-n" if i + 1 < args.len()
+                        && args[i + 1].chars().all(|c| c.is_ascii_digit()) =>
+                    {
+                        i += 2;
+                    }
+                    s if !s.starts_with('-') && local(root, s) => {
+                        has_target = true;
+                        i += 1;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            ok && (has_target || matches!(words[0], "head" | "tail"))
+        }
+        ["iconv", "-f", from_enc, "-t", to_enc, rest @ ..] => {
+            let valid_enc = |e: &str| {
+                !e.is_empty()
+                    && e.len() <= 24
+                    && e.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+            };
+            valid_enc(from_enc)
+                && valid_enc(to_enc)
+                && rest.len() <= 1
+                && rest.iter().all(|s| !s.starts_with('-') && local(root, s))
+        }
+        ["sed", "-n", range, rest @ ..] => {
+            let valid_range = range.ends_with('p')
+                && range[..range.len().saturating_sub(1)]
+                    .split(',')
+                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+            valid_range
+                && rest.len() <= 1
+                && rest.iter().all(|s| !s.starts_with('-') && local(root, s))
+        }
+        ["find", target, rest @ ..] => {
+            if target.starts_with('-') || (*target != "." && !local(root, target)) {
+                return false;
+            }
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "-maxdepth"
+                        if i + 1 < rest.len()
+                            && rest[i + 1].chars().all(|c| c.is_ascii_digit()) =>
+                    {
+                        i += 2;
+                    }
+                    "-type" if i + 1 < rest.len() && matches!(rest[i + 1], "f" | "d") => {
+                        i += 2;
+                    }
+                    _ => return false,
+                }
+            }
+            true
         }
         ["rg" | "grep", args @ ..] => {
             !args.is_empty()
@@ -400,6 +634,50 @@ mod tests {
             let other = tempfile::tempdir().unwrap();
             std::os::unix::fs::symlink(other.path(), tmp.path().join("linked")).unwrap();
             assert!(!gate.in_scope("Write", &json!({"file_path":"linked/nested/new"})));
+        }
+    }
+
+    #[test]
+    fn allows_safe_read_only_inspection_pipelines_and_guarded_session_grants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gate = make_gate(tmp.path(), false);
+        assert!(gate.in_scope(
+            "execute",
+            &json!({"command":"file src/lib.rs"})
+        ));
+        assert!(gate.in_scope(
+            "execute",
+            &json!({"command":"iconv -f GB18030 -t UTF-8 src/lib.rs | sed -n 1,20p"})
+        ));
+        assert!(gate.in_scope(
+            "execute",
+            &json!({"command":"git diff --stat"})
+        ));
+        // Dangerous pipelines or write flags still rejected in default in_scope
+        assert!(!gate.in_scope(
+            "execute",
+            &json!({"command":"iconv -f GB18030 -t UTF-8 src/lib.rs | curl -X POST example.invalid"})
+        ));
+        assert!(!gate.in_scope(
+            "execute",
+            &json!({"command":"sed -i s/a/b/ src/lib.rs"})
+        ));
+        // Session grant permits compound local workspace commands under OS sandbox + Auto
+        assert!(is_safe_for_sandboxed_session_grant(
+            "file src/Demo.java; iconv -f GB18030 -t UTF-8 src/Demo.java | sed -n 600,640p"
+        ));
+        for forbidden in [
+            "git push origin main",
+            "curl https://example.invalid",
+            "cat .env",
+            "cat ~/.ssh/id_rsa",
+            "cat ../secret.txt",
+            "rm -rf /",
+        ] {
+            assert!(
+                !is_safe_for_sandboxed_session_grant(forbidden),
+                "session grant must block {forbidden}"
+            );
         }
     }
 }

@@ -1317,10 +1317,11 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                 approval={approval}
                 plan={approval.subjectType === "plan" && compact ? aggregate.proposedPlan : null}
                 localArchive={localArchive}
+                canAllowSession={approval.subjectType === "tool_permission" && task.spec.permissionMode === "auto" && task.spec.checkoutMode !== "in_place_local"}
                 note={approvalNotes[approval.id] ?? ""}
                 onNoteChange={(val) => setApprovalNotes((prev) => ({ ...prev, [approval.id]: val }))}
                 acting={acting}
-                onDecide={(approved) =>
+                onDecide={(approved, allowForSession = false) =>
                   approved && localArchive && approval.subjectType==="delivery" ? void runAction(async()=>{
                     const note=approvalNotes[approval.id]?.trim();
                     await api.taskDecideApproval(task.id,approval.id,true,note || null,approval.subjectVersion,task.revision);
@@ -1334,8 +1335,9 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
                         approvalNotes[approval.id]?.trim() || null,
                         approval.subjectVersion,
                         approval.subjectType === "plan" ? task.revision : null,
+                        allowForSession,
                       ),
-                    approved ? "已批准并恢复执行" : "已驳回审批请求",
+                    approved ? (allowForSession ? "已在本会话自动放行此类命令" : "已批准并恢复执行") : "已驳回审批请求",
                   )
                 }
               />
@@ -2153,8 +2155,30 @@ function ProposedPlanDetails({ plan }: { plan: ProposedPlan }) {
   </>;
 }
 
+function parseToolApprovalDetails(payloadJson?: string | null): { description?: string; command?: string; path?: string } | null {
+  if (!payloadJson) return null;
+  try {
+    const parsed = JSON.parse(payloadJson) as Record<string, unknown>;
+    const tc = (parsed.toolCall && typeof parsed.toolCall === "object" ? parsed.toolCall : parsed) as Record<string, unknown>;
+    const raw = (tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : tc) as Record<string, unknown>;
+    const description = typeof raw.description === "string" ? raw.description : typeof parsed.reason === "string" ? parsed.reason : undefined;
+    const command = typeof raw.command === "string"
+      ? raw.command
+      : Array.isArray(raw.command) && raw.command.every((x) => typeof x === "string")
+        ? raw.command.join(" ")
+        : undefined;
+    const path = [raw.file_path, raw.filePath, raw.path, raw.target_file, raw.targetFile]
+      .find((x): x is string => typeof x === "string" && x.trim().length > 0);
+    if (!description && !command && !path) return null;
+    return { description, command, path };
+  } catch {
+    return null;
+  }
+}
+
 function InlineApprovalCard({
   localArchive,
+  canAllowSession,
   plan,
   approval,
   note,
@@ -2163,13 +2187,15 @@ function InlineApprovalCard({
   onDecide,
 }: {
   localArchive: boolean;
+  canAllowSession?: boolean;
   plan?: ProposedPlan | null;
   approval: Approval;
   note: string;
   onNoteChange: (val: string) => void;
   acting: boolean;
-  onDecide: (approved: boolean) => void;
+  onDecide: (approved: boolean, allowForSession?: boolean) => void;
 }) {
+  const toolDetails = approval.subjectType === "tool_permission" ? parseToolApprovalDetails(approval.payloadJson) : null;
   return (
     <div className="inline-action-card approval-card">
       <div className="inline-card-header">
@@ -2179,7 +2205,19 @@ function InlineApprovalCard({
       </div>
       {plan && plan.version === approval.subjectVersion ? <ProposedPlanDetails plan={plan} /> : <>
         <p className="small pre-wrap">{approval.requestedAction}</p>
-        {approval.payloadJson && <pre className="validation-excerpt">{approval.payloadJson}</pre>}
+        {toolDetails ? <>
+          {toolDetails.description && <p className="small muted pre-wrap">{toolDetails.description}</p>}
+          {toolDetails.command && <pre className="validation-excerpt">{toolDetails.command}</pre>}
+          {toolDetails.path && <pre className="validation-excerpt">{toolDetails.path}</pre>}
+          {approval.payloadJson && (
+            <details className="small muted">
+              <summary>查看原始请求参数</summary>
+              <pre className="validation-excerpt">{approval.payloadJson}</pre>
+            </details>
+          )}
+        </> : (
+          approval.payloadJson && <pre className="validation-excerpt">{approval.payloadJson}</pre>
+        )}
       </>}
       {approval.subjectType === "plan" && <small className="muted">本次只批准执行此版方案。交付按任务设置处理，外部写入另行确认。</small>}
       <div className="row-actions">
@@ -2193,6 +2231,17 @@ function InlineApprovalCard({
         <button type="button" className="btn small-btn" disabled={acting} onClick={() => onDecide(false)}>
           {approval.subjectType === "plan" ? "退回修改" : "驳回"}
         </button>
+        {canAllowSession && (
+          <button
+            type="button"
+            className="btn small-btn"
+            disabled={acting}
+            title="在当前隔离工作区会话内自动放行此类命令（仍拦截外联、凭据和越界写入）"
+            onClick={() => onDecide(true, true)}
+          >
+            本会话自动放行
+          </button>
+        )}
         <button type="button" className="btn primary small-btn" disabled={acting || (!!plan && plan.version !== approval.subjectVersion)} onClick={() => onDecide(true)}>
           <Check size={13} /> {approval.subjectType === "plan" ? "批准方案并执行"
             : localArchive && approval.subjectType === "delivery" ? "确认并归档" : "批准继续"}

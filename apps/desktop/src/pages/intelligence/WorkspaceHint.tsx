@@ -60,12 +60,24 @@ export function WorkspaceHint({ state, mode, onSelect, onGroup }: Props) {
     {preview.container ? <>
       <strong>发现 {preview.repositories.length} 个子仓库</strong>
       <span>{preview.repositories.length === 1
-        ? "所选目录本身不是 Git 仓库，请点击下方切换到唯一子仓库。"
+        ? "当前选中的是外层目录，切换到唯一子仓库后即可启动："
         : onGroup ? "选择一个仓库，或勾选多个仓库分别执行。" : "请选择一个仓库。跨仓任务请使用多仓库任务组。"}</span>
-      {preview.repositories.map(r => <button type="button" key={r.root} disabled={!r.head}
-        className="btn small-btn" title={r.root} onClick={() => onSelect(r)}>
-        {repoName(r.root)} · {repoStatus(r)}
-      </button>)}
+      {preview.repositories.length === 1 ? (
+        <>
+          <button type="button" disabled={!repo.head}
+            className="btn on small-btn" title={repo.root} onClick={() => onSelect(repo)}>
+            切换到 {repoName(repo.root)}
+          </button>
+          <span className="muted">
+            {repoStatus(repo)}{repo.dirty ? "（不影响隔离副本启动）" : ""}
+          </span>
+        </>
+      ) : (
+        preview.repositories.map(r => <button type="button" key={r.root} disabled={!r.head}
+          className="btn small-btn" title={r.root} onClick={() => onSelect(r)}>
+          {repoName(r.root)} · {repoStatus(r)}
+        </button>)
+      )}
       {onGroup && preview.repositories.length > 1 && <button type="button" className="btn on small-btn" onClick={() => onGroup(preview)}>选择多仓库任务组…</button>}
     </> : <>
       {repo && <span>{repoName(repo.root)} · {repoStatus(repo)}</span>}

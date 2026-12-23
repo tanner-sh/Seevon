@@ -1163,6 +1163,34 @@ impl IntelligenceRuntime {
         note: Option<String>,
         expected_revision: Option<u32>,
     ) -> Result<Task> {
+        self.decide_approval_with_options(
+            caller,
+            task_id,
+            approval_id,
+            subject_version,
+            approved,
+            note,
+            expected_revision,
+            false,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "与现有 RPC 审批参数及版本检查保持一致"
+    )]
+    pub async fn decide_approval_with_options(
+        self: &Arc<Self>,
+        caller: &CallerInfo,
+        task_id: &str,
+        approval_id: String,
+        subject_version: Option<u32>,
+        approved: bool,
+        note: Option<String>,
+        expected_revision: Option<u32>,
+        allow_for_session: bool,
+    ) -> Result<Task> {
         let ctx = self.upgrade_ctx()?;
         let tid_lookup = task_id.to_string();
         let aid_lookup = approval_id.clone();
@@ -1217,6 +1245,12 @@ impl IntelligenceRuntime {
 
         ctx.publish_task_events(&envs);
 
+        let effective_session_grant = allow_for_session
+            && approved
+            && approval_record.subject_type == "tool_permission"
+            && task.spec.effective_checkout_mode() != CheckoutMode::InPlaceLocal
+            && task.spec.permission_mode == PermissionMode::Auto;
+
         let live_ctl = self.active.lock().await.get(task_id).cloned();
         if let Some(ctl) = live_ctl {
             if approval_record.subject_type == "tool_permission"
@@ -1227,7 +1261,7 @@ impl IntelligenceRuntime {
                     .respond_permission(PermissionDecision {
                         request_id: req_id,
                         approved,
-                        allow_for_session: false,
+                        allow_for_session: effective_session_grant,
                         note,
                     })
                     .await;

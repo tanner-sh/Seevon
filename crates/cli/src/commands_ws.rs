@@ -335,6 +335,8 @@ pub enum TaskCmd {
         #[arg(long)]
         reject: bool,
         #[arg(long)]
+        allow_session: bool,
+        #[arg(long)]
         note: Option<String>,
     },
     /// 提交结构化澄清问题回答（JSON Map）
@@ -1386,6 +1388,7 @@ pub async fn run_task(
             id,
             approval_id,
             reject,
+            allow_session,
             note,
         } => {
             let v = b
@@ -1396,6 +1399,7 @@ pub async fn run_task(
                         "id": id,
                         "approvalId": approval_id,
                         "approved": !reject,
+                        "allowForSession": allow_session,
                         "note": note,
                     }),
                 )

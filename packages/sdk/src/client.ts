@@ -294,7 +294,8 @@ export function createSeevonClient(transport: SeevonTransport) {
       note: string | null = null,
       subjectVersion: number | null = null,
       expectedRevision: number | null = null,
-    ) => call<Task>("task_decide_approval", { id, approvalId, approved, note, subjectVersion, expectedRevision }),
+      allowForSession = false,
+    ) => call<Task>("task_decide_approval", { id, approvalId, approved, note, subjectVersion, expectedRevision, allowForSession }),
     taskPause: (id: string, expectedRevision: number | null = null) =>
       call<Task>("task_pause", { id, expectedRevision }),
     taskResume: (id: string, expectedRevision: number | null = null) =>

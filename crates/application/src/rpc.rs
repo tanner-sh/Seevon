@@ -2656,6 +2656,10 @@ fn dispatch_intelligence_exec<'a>(
                 .ok_or_else(|| Error::Other("缺少布尔参数 approved".into()))?;
             let note = opt_str(&params, "note");
             let expected_revision = opt_u64(&params, "expectedRevision").map(|v| v as u32);
+            let allow_for_session = params
+                .get("allowForSession")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if let Some(res) = crate::intelligence::try_forward_to_external_daemon(
                 ctx,
                 caller,
@@ -2668,7 +2672,7 @@ fn dispatch_intelligence_exec<'a>(
             }
             out(ctx
                 .intelligence()
-                .decide_approval(
+                .decide_approval_with_options(
                     caller,
                     &id,
                     approval_id,
@@ -2676,6 +2680,7 @@ fn dispatch_intelligence_exec<'a>(
                     approved,
                     note,
                     expected_revision,
+                    allow_for_session,
                 )
                 .await?)
         }),

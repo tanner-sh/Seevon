@@ -111,6 +111,7 @@ struct PendingAcpPermission {
     allow_once_option: String,
     allow_always_option: String,
     reject_option: String,
+    tool_kind: String,
 }
 
 #[derive(Default)]
@@ -138,6 +139,7 @@ struct AcpSession {
     turn_counter: AtomicU64,
     pending_rpc: PendingRpc,
     pending_perms: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
+    session_allowed_tools: Arc<StdMutex<std::collections::HashSet<String>>>,
     active_turn: Arc<StdMutex<Option<String>>>,
     turn_accumulated: Arc<StdMutex<String>>,
     ev_tx: mpsc::Sender<SessionEvent>,
@@ -222,6 +224,8 @@ impl AcpSession {
         let pending_rpc: PendingRpc = Arc::new(StdMutex::new(HashMap::new()));
         let pending_perms: Arc<StdMutex<HashMap<String, PendingAcpPermission>>> =
             Arc::new(StdMutex::new(HashMap::new()));
+        let session_allowed_tools: Arc<StdMutex<std::collections::HashSet<String>>> =
+            Arc::new(StdMutex::new(std::collections::HashSet::new()));
         let active_turn: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
         let turn_accumulated = Arc::new(StdMutex::new(String::new()));
         let redactor = Arc::new(SecretRedactor::with_secret(req.api_key.as_deref()));
@@ -230,6 +234,7 @@ impl AcpSession {
         let reader_stdin = stdin_arc.clone();
         let reader_rpc = pending_rpc.clone();
         let reader_perms = pending_perms.clone();
+        let reader_session_grants = session_allowed_tools.clone();
         let reader_turn = active_turn.clone();
         let reader_acc = turn_accumulated.clone();
         let reader_ev = ev_tx.clone();
@@ -319,10 +324,11 @@ impl AcpSession {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.trim().is_empty())
                                 .unwrap_or("ACP 工具权限确认");
-                            let kind = merged_tool_call
+                            let raw_kind = merged_tool_call
                                 .get("kind")
                                 .and_then(Value::as_str)
                                 .unwrap_or("tool");
+                            let kind = infer_acp_tool_kind(raw_kind, &merged_tool_call);
                             let mut enriched_params = params.clone();
                             if let Some(obj) = enriched_params.as_object_mut() {
                                 obj.insert("toolCall".into(), merged_tool_call.clone());
@@ -336,9 +342,14 @@ impl AcpSession {
                                             && !allow_once.is_empty()
                                     })
                                 });
+                            let session_granted = reader_session_grants
+                                .lock()
+                                .unwrap()
+                                .contains(kind)
+                                && reader_gate.allows_session_grant(kind, &merged_tool_call);
                             if once_offered
                                 && merged_tool_call["rawInput"].is_object()
-                                && reader_gate.allows(kind, &merged_tool_call)
+                                && (reader_gate.allows(kind, &merged_tool_call) || session_granted)
                             {
                                 let _ = write_acp_line(
                                     &reader_stdin,
@@ -362,6 +373,7 @@ impl AcpSession {
                                         allow_once_option: allow_once,
                                         allow_always_option: allow_always,
                                         reject_option: reject_opt,
+                                        tool_kind: kind.to_string(),
                                     },
                                 );
                                 let _ = reader_ev
@@ -684,6 +696,7 @@ impl AcpSession {
             turn_counter: AtomicU64::new(1),
             pending_rpc,
             pending_perms,
+            session_allowed_tools,
             active_turn,
             turn_accumulated,
             ev_tx,
@@ -1005,7 +1018,15 @@ impl AgentSession for AcpSession {
             })?;
         let chosen = if decision.approved {
             if decision.allow_for_session {
-                pending.allow_always_option
+                self.session_allowed_tools
+                    .lock()
+                    .unwrap()
+                    .insert(pending.tool_kind);
+                if !pending.allow_always_option.is_empty() {
+                    pending.allow_always_option
+                } else {
+                    pending.allow_once_option
+                }
             } else {
                 pending.allow_once_option
             }
@@ -1040,6 +1061,36 @@ impl AgentSession for AcpSession {
         self.supervisor.kill_all_and_cleanup();
         Ok(())
     }
+}
+
+fn infer_acp_tool_kind<'a>(kind: &'a str, tool_call: &Value) -> &'a str {
+    if !matches!(kind, "other" | "tool" | "") {
+        return kind;
+    }
+    let Some(raw) = tool_call.get("rawInput").and_then(Value::as_object) else {
+        return kind;
+    };
+    if raw.contains_key("command") {
+        return "execute";
+    }
+    if raw.contains_key("content")
+        || raw.contains_key("old_string")
+        || raw.contains_key("new_string")
+    {
+        return "edit";
+    }
+    if raw.contains_key("pattern") || raw.contains_key("query") {
+        return "search";
+    }
+    if raw.contains_key("file_path")
+        || raw.contains_key("filePath")
+        || raw.contains_key("path")
+        || raw.contains_key("target_file")
+        || raw.contains_key("targetFile")
+    {
+        return "read";
+    }
+    kind
 }
 
 fn extract_acp_permission_options(params: &Value) -> (String, String, String) {
