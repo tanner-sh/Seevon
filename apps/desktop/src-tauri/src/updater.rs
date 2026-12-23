@@ -1071,6 +1071,13 @@ pub async fn install_and_restart(app: &AppHandle, force: bool) -> Result<()> {
     // 放行 tray 退出确认守卫，避免安装器退出进程时二次弹窗
     crate::tray::EXIT_CONFIRMED.store(true, Ordering::SeqCst);
 
+    // 在原地替换 .app bundle 之前捕获当前包路径，避免 swap 后重新解析路径失效
+    #[cfg(target_os = "macos")]
+    let macos_relaunch_bundle = tauri::process::current_binary(&app.env())
+        .ok()
+        .or_else(|| std::env::current_exe().ok())
+        .and_then(|exe| resolve_macos_relaunch_bundle(Some(&exe)));
+
     if let Err(err) = update.install(&bytes) {
         crate::tray::EXIT_CONFIRMED.store(false, Ordering::SeqCst);
         let friendly = format_updater_error(&err.to_string());
@@ -1082,7 +1089,105 @@ pub async fn install_and_restart(app: &AppHandle, force: bool) -> Result<()> {
         return Err(Error::Other(friendly));
     }
 
+    // macOS：规避 Tauri 2.12.x `app.restart()` 在旧进程未退出时执行 `open -n -g` 导致 Dock 出现第二个未固定图标的问题
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = macos_relaunch_bundle {
+        let extra_args = filter_macos_relaunch_args(app.env().args_os.iter().skip(1));
+        if spawn_macos_relaunch_helper(std::process::id(), &bundle, &extra_args).is_ok() {
+            app.exit(0);
+            return Ok(());
+        }
+    }
+
     app.restart();
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_macos_relaunch_bundle(exe: Option<&Path>) -> Option<PathBuf> {
+    let exe = exe?;
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name() != Some(std::ffi::OsStr::new("MacOS")) {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name() != Some(std::ffi::OsStr::new("Contents")) {
+        return None;
+    }
+    let bundle = contents_dir.parent()?;
+    if bundle.extension() != Some(std::ffi::OsStr::new("app")) {
+        return None;
+    }
+    Some(bundle.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn filter_macos_relaunch_args<I, S>(args: I) -> Vec<std::ffi::OsString>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .map(|a| a.as_ref().to_os_string())
+        .filter(|a| !a.to_string_lossy().starts_with("-psn_"))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_RELAUNCH_SCRIPT: &str = r#"
+pid="$1"
+opener="$2"
+bundle="$3"
+shift 3
+i=0
+while kill -0 "$pid" 2>/dev/null; do
+  i=$((i + 1))
+  if [ "$i" -ge 100 ]; then
+    break
+  fi
+  sleep 0.1
+done
+sleep 0.2
+if [ "$#" -gt 0 ]; then
+  exec "$opener" "$bundle" --args "$@"
+else
+  exec "$opener" "$bundle"
+fi
+"#;
+
+#[cfg(target_os = "macos")]
+fn build_macos_relaunch_command(
+    pid: u32,
+    opener: &Path,
+    bundle: &Path,
+    extra_args: &[std::ffi::OsString],
+) -> std::process::Command {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(MACOS_RELAUNCH_SCRIPT)
+        .arg("seevon-relaunch")
+        .arg(pid.to_string())
+        .arg(opener)
+        .arg(bundle)
+        .args(extra_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_macos_relaunch_helper(
+    pid: u32,
+    bundle: &Path,
+    extra_args: &[std::ffi::OsString],
+) -> std::io::Result<()> {
+    build_macos_relaunch_command(pid, Path::new("/usr/bin/open"), bundle, extra_args)
+        .spawn()
+        .map(|_| ())
 }
 
 fn format_updater_error(raw: &str) -> String {
@@ -1268,6 +1373,118 @@ mod tests {
             "/private/var/folders/xx/AppTranslocation/ABC/d/Seevon.app/Contents/MacOS/seevon-desktop",
         )));
         assert!(trans_err.is_some());
+    }
+
+    #[test]
+    fn resolves_macos_relaunch_bundle_and_filters_psn_args() {
+        assert_eq!(
+            resolve_macos_relaunch_bundle(Some(Path::new(
+                "/Applications/Seevon.app/Contents/MacOS/seevon-desktop"
+            ))),
+            Some(PathBuf::from("/Applications/Seevon.app"))
+        );
+        assert_eq!(
+            resolve_macos_relaunch_bundle(Some(Path::new(
+                "/Users/demo/My Apps/Seevon Beta.app/Contents/MacOS/seevon-desktop"
+            ))),
+            Some(PathBuf::from("/Users/demo/My Apps/Seevon Beta.app"))
+        );
+        assert_eq!(
+            resolve_macos_relaunch_bundle(Some(Path::new("/tmp/target/debug/seevon-desktop"))),
+            None
+        );
+        assert_eq!(
+            resolve_macos_relaunch_bundle(Some(Path::new("/tmp/Fake.app/seevon-desktop"))),
+            None
+        );
+
+        let filtered = filter_macos_relaunch_args([
+            "-psn_0_123456",
+            "--profile",
+            "work",
+            "--flag=1",
+        ]);
+        assert_eq!(
+            filtered,
+            vec![
+                std::ffi::OsString::from("--profile"),
+                std::ffi::OsString::from("work"),
+                std::ffi::OsString::from("--flag=1"),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_relaunch_helper_waits_for_pid_exit_and_opens_without_new_instance_flag() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("seevon-relaunch-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let opener = dir.join("fake-open.sh");
+        let log_file = dir.join("open-args.txt");
+        let bundle = dir.join("My 'Seevon' App.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+
+        let script = format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  printf '%s\\n' \"$arg\"\ndone > \"{}\"\n",
+            log_file.display()
+        );
+        std::fs::write(&opener, script).unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 模拟旧进程：存活约 250ms 后退出，验证 helper 会等待其退出再拉起新实例
+        let mut old_proc = std::process::Command::new("/bin/sleep")
+            .arg("0.25")
+            .spawn()
+            .unwrap();
+        let old_pid = old_proc.id();
+        let started = Instant::now();
+
+        let mut helper = build_macos_relaunch_command(
+            old_pid,
+            &opener,
+            &bundle,
+            &[std::ffi::OsString::from("--open-settings")],
+        )
+        .spawn()
+        .unwrap();
+
+        // 立刻回收旧进程，确保不会以僵尸态阻塞 kill -0
+        let old_status = old_proc.wait().unwrap();
+        assert!(old_status.success());
+
+        let helper_status = helper.wait().unwrap();
+        assert!(helper_status.success());
+        assert!(
+            started.elapsed() >= Duration::from_millis(350),
+            "helper should wait for old PID exit plus LaunchServices settle delay"
+        );
+
+        let recorded = std::fs::read_to_string(&log_file).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                bundle.to_string_lossy().as_ref(),
+                "--args",
+                "--open-settings",
+            ]
+        );
+        assert!(!lines.contains(&"-n"));
+        assert!(!lines.contains(&"-g"));
+
+        // 无额外参数时不附带 `--args`
+        let _ = std::fs::remove_file(&log_file);
+        let status_no_args = build_macos_relaunch_command(999_999_999, &opener, &bundle, &[])
+            .status()
+            .unwrap();
+        assert!(status_no_args.success());
+        let recorded_no_args = std::fs::read_to_string(&log_file).unwrap();
+        let lines_no_args: Vec<&str> = recorded_no_args.lines().collect();
+        assert_eq!(lines_no_args, vec![bundle.to_string_lossy().as_ref()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
