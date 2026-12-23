@@ -202,6 +202,7 @@ pub fn is_intelligence_rpc_method(method: &str) -> bool {
             | "agent_providers_discover"
             | "agent_profiles"
             | "agent_profile_probe"
+            | "agent_provider_models"
             | "agent_profile_save"
             | "agent_profile_delete"
             | "task_approvals"
@@ -2188,6 +2189,15 @@ async fn dispatch_inner(
             guard(RiskLevel::ReadOnly, "profiles", "")?;
             dispatch_intelligence_exec(ctx, caller, method, params).await
         }
+        "agent_provider_models" => {
+            if caller.channel == crate::policy::Channel::Mcp {
+                return Err(Error::PolicyDenied(
+                    "MCP 不允许直接探测本机 Agent 模型目录".into(),
+                ));
+            }
+            guard(RiskLevel::ReadOnly, "profiles", "")?;
+            dispatch_intelligence_exec(ctx, caller, method, params).await
+        }
         "agent_profile_save" => {
             let input: SaveAgentProfileInput = parse_field(&params, "input")?;
             guard(
@@ -2824,6 +2834,15 @@ fn dispatch_intelligence_exec<'a>(
             let id = req_str(&params, "id")?;
             out(ctx.intelligence().probe_profile(&id).await?)
         }),
+        "agent_provider_models" => Box::pin(async move {
+            let input: crate::intelligence::ProviderModelsInput =
+                if let Some(v) = params.get("input") {
+                    serde_json::from_value(v.clone())?
+                } else {
+                    serde_json::from_value(params)?
+                };
+            out(ctx.intelligence().list_provider_models(input).await?)
+        }),
         "agent_profile_save" => Box::pin(async move {
             let input: SaveAgentProfileInput = parse_field(&params, "input")?;
             out(ctx.intelligence().save_profile(input).await?)
@@ -2993,6 +3012,7 @@ pub const READ_ONLY_METHODS: &[&str] = &[
     "agent_providers_discover",
     "agent_profiles",
     "agent_profile_probe",
+    "agent_provider_models",
     "task_approvals",
     "artifact_list",
     "artifact_get",
@@ -3317,6 +3337,7 @@ mod tests {
             "agent_providers_discover",
             "agent_profiles",
             "agent_profile_probe",
+            "agent_provider_models",
             "agent_profile_save",
             "agent_profile_delete",
             "task_approvals",

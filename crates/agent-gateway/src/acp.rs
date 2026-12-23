@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use seevon_core::AppPaths;
 use seevon_domain::{InteractionMode, PermissionMode, ProposedPlan, ProviderType};
 use seevon_execution::{ProcessGroupSupervisor, SandboxPolicy};
 use serde_json::{Value, json};
@@ -21,8 +22,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::adapter::{
     AgentAdapter, AgentCapabilities, AgentSession, EventStream, GatewayError, GatewayResult,
-    PermissionDecision, ProviderStatus, SessionEvent, SessionOpenRequest, SessionResumeRequest,
-    SteerInput, TurnId, TurnRequest, UserInputResponse, format_prompt_with_annotations,
+    PermissionDecision, ProviderModelCatalog, ProviderModelOption, ProviderStatus,
+    ReasoningEffortOption, SessionEvent, SessionOpenRequest, SessionResumeRequest, SteerInput,
+    TurnId, TurnRequest, UserInputResponse, format_prompt_with_annotations,
 };
 use crate::discovery::capabilities_for;
 use crate::redact::SecretRedactor;
@@ -84,7 +86,7 @@ impl AgentAdapter for AcpAdapter {
         request: SessionOpenRequest,
     ) -> GatewayResult<Box<dyn AgentSession>> {
         let args = self.default_acp_subcommand_args();
-        let sess =
+        let (sess, _settings) =
             AcpSession::spawn(self.provider_type, &self.binary_path, &args, request, None).await?;
         Ok(Box::new(sess))
     }
@@ -94,7 +96,7 @@ impl AgentAdapter for AcpAdapter {
         request: SessionResumeRequest,
     ) -> GatewayResult<Box<dyn AgentSession>> {
         let args = self.default_acp_subcommand_args();
-        let sess = AcpSession::spawn(
+        let (sess, _settings) = AcpSession::spawn(
             self.provider_type,
             &self.binary_path,
             &args,
@@ -156,7 +158,7 @@ impl AcpSession {
         base_args: &[String],
         req: SessionOpenRequest,
         load_session_id: Option<String>,
-    ) -> GatewayResult<Self> {
+    ) -> GatewayResult<(Self, Value)> {
         let supervisor = Arc::new(
             ProcessGroupSupervisor::new(&req.app_paths.cache_dir, &format!("acp-{}", req.task_id))
                 .map_err(|e| GatewayError::Other(e.to_string()))?,
@@ -777,7 +779,7 @@ impl AcpSession {
             }
             err
         };
-        let (session_id, settings) = match load_session_id {
+        let (session_id, mut settings) = match load_session_id {
             Some(existing_sid) => {
                 let settings = sess
                     .rpc_call_bounded(
@@ -815,6 +817,16 @@ impl AcpSession {
                 (sid, res)
             }
         };
+
+        settings = apply_acp_session_preferences(
+            &sess,
+            &session_id,
+            settings,
+            req.model.as_deref(),
+            req.reasoning_effort.as_deref(),
+        )
+        .await;
+
         if let Some(model) = acp_model(&settings) {
             let _ = sess
                 .ev_tx
@@ -836,7 +848,7 @@ impl AcpSession {
 
         sess.session_id = session_id;
         sess.events_rx = Some(ev_rx);
-        Ok(sess)
+        Ok((sess, settings))
     }
 
     async fn rpc_call_bounded(
@@ -1244,4 +1256,462 @@ fn cancelled_request_removes_waiter() {
     pending.lock().unwrap().insert("42".into(), tx);
     drop(RpcGuard(pending.clone(), "42".into()));
     assert!(pending.lock().unwrap().is_empty());
+}
+
+fn unwrap_acp_model_tuple(raw: &str) -> Option<String> {
+    serde_json::from_str::<(String, String)>(raw)
+        .ok()
+        .map(|(_, m)| m)
+        .filter(|s| !s.trim().is_empty())
+}
+
+struct RawAcpSelectOption {
+    value: String,
+    name: String,
+    description: Option<String>,
+    group: Option<String>,
+}
+
+fn flatten_acp_select_options(opt: &Value) -> Vec<RawAcpSelectOption> {
+    let Some(arr) = opt.get("options").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(nested) = item.get("options").and_then(Value::as_array) {
+            let group = item
+                .get("name")
+                .or_else(|| item.get("group"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            for child in nested {
+                if let Some(value) = child
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let name = child
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(value)
+                        .to_string();
+                    let description = child
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    out.push(RawAcpSelectOption {
+                        value: value.to_string(),
+                        name,
+                        description,
+                        group: group.clone(),
+                    });
+                }
+            }
+        } else if let Some(value) = item
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(value)
+                .to_string();
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            out.push(RawAcpSelectOption {
+                value: value.to_string(),
+                name,
+                description,
+                group: None,
+            });
+        }
+    }
+    out
+}
+
+fn find_acp_model_option(settings: &Value) -> Option<&Value> {
+    settings
+        .get("configOptions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|o| o["category"] == "model" || o["id"] == "model")
+}
+
+fn find_acp_effort_option(settings: &Value) -> Option<&Value> {
+    settings
+        .get("configOptions")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|o| {
+            matches!(
+                o.get("category").and_then(Value::as_str),
+                Some("thought_level" | "reasoning_effort")
+            ) || matches!(
+                o.get("id").and_then(Value::as_str),
+                Some("reasoning_effort" | "thought_level" | "thinking")
+            )
+        })
+}
+
+fn resolve_acp_option_value(opt: &Value, requested: &str, allow_tuple_unwrap: bool) -> String {
+    let trimmed = requested.trim();
+    let choices = flatten_acp_select_options(opt);
+    if let Some(exact) = choices.iter().find(|c| c.value == trimmed) {
+        return exact.value.clone();
+    }
+    if allow_tuple_unwrap
+        && let Some(by_tuple) = choices.iter().find(|c| {
+            unwrap_acp_model_tuple(&c.value)
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case(trimmed))
+        })
+    {
+        return by_tuple.value.clone();
+    }
+    if let Some(by_ci_value) = choices
+        .iter()
+        .find(|c| c.value.eq_ignore_ascii_case(trimmed))
+    {
+        return by_ci_value.value.clone();
+    }
+    if let Some(by_name) = choices
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case(trimmed))
+    {
+        return by_name.value.clone();
+    }
+    trimmed.to_string()
+}
+
+fn merge_acp_settings(mut base: Value, update: Value) -> Value {
+    if let Some(opts) = update.get("configOptions").filter(|v| v.is_array()) {
+        base["configOptions"] = opts.clone();
+    }
+    if let Some(models) = update.get("models").filter(|v| v.is_object()) {
+        base["models"] = models.clone();
+    }
+    base
+}
+
+async fn apply_acp_session_preferences(
+    sess: &AcpSession,
+    session_id: &str,
+    mut settings: Value,
+    requested_model: Option<&str>,
+    requested_effort: Option<&str>,
+) -> Value {
+    if let Some(model_req) = requested_model.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(opt) = find_acp_model_option(&settings).cloned() {
+            let config_id = opt
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("model")
+                .to_string();
+            let resolved = resolve_acp_option_value(&opt, model_req, true);
+            let current = opt.get("currentValue").and_then(Value::as_str);
+            if current != Some(resolved.as_str()) {
+                match sess
+                    .rpc_call_bounded(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": session_id,
+                            "configId": config_id,
+                            "value": resolved,
+                        }),
+                        ACP_HANDSHAKE_TIMEOUT,
+                    )
+                    .await
+                {
+                    Ok(resp) => {
+                        settings = merge_acp_settings(settings, resp);
+                    }
+                    Err(err) => {
+                        let _ = sess
+                            .ev_tx
+                            .send(SessionEvent::ToolCompleted {
+                                turn_id: None,
+                                tool_name: "acp_config".into(),
+                                summary: sess.redactor.redact(&format!(
+                                    "未能切换 ACP 模型至 `{model_req}`，已沿用会话默认模型：{err}"
+                                )),
+                                ok: false,
+                            })
+                            .await;
+                    }
+                }
+            }
+        } else if settings.get("models").is_some() {
+            let current = settings
+                .pointer("/models/currentModelId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if current.as_deref() != Some(model_req) {
+                match sess
+                    .rpc_call_bounded(
+                        "session/set_model",
+                        json!({
+                            "sessionId": session_id,
+                            "modelId": model_req,
+                        }),
+                        ACP_HANDSHAKE_TIMEOUT,
+                    )
+                    .await
+                {
+                    Ok(resp) => {
+                        settings = merge_acp_settings(settings, resp);
+                        if settings.pointer("/models/currentModelId").is_none()
+                            || settings.pointer("/models/currentModelId").and_then(Value::as_str)
+                                == current.as_deref()
+                        {
+                            settings["models"]["currentModelId"] = json!(model_req);
+                        }
+                    }
+                    Err(err) => {
+                        let _ = sess
+                            .ev_tx
+                            .send(SessionEvent::ToolCompleted {
+                                turn_id: None,
+                                tool_name: "acp_config".into(),
+                                summary: sess.redactor.redact(&format!(
+                                    "未能切换 ACP 模型至 `{model_req}`，已沿用会话默认模型：{err}"
+                                )),
+                                ok: false,
+                            })
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(effort_req) = requested_effort.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(opt) = find_acp_effort_option(&settings).cloned()
+    {
+        let config_id = opt
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("reasoning_effort")
+            .to_string();
+        let resolved = resolve_acp_option_value(&opt, effort_req, false);
+        let current = opt.get("currentValue").and_then(Value::as_str);
+        if current != Some(resolved.as_str()) {
+            match sess
+                .rpc_call_bounded(
+                    "session/set_config_option",
+                    json!({
+                        "sessionId": session_id,
+                        "configId": config_id,
+                        "value": resolved,
+                    }),
+                    ACP_HANDSHAKE_TIMEOUT,
+                )
+                .await
+            {
+                Ok(resp) => {
+                    settings = merge_acp_settings(settings, resp);
+                }
+                Err(err) => {
+                    let _ = sess
+                        .ev_tx
+                        .send(SessionEvent::ToolCompleted {
+                            turn_id: None,
+                            tool_name: "acp_config".into(),
+                            summary: sess.redactor.redact(&format!(
+                                "未能设置 ACP 思考深度为 `{effort_req}`，已沿用默认设置：{err}"
+                            )),
+                            ok: false,
+                        })
+                        .await;
+                }
+            }
+        }
+    }
+
+    settings
+}
+
+/// 从 ACP `session/new` 返回的 `configOptions` / `models` 提取模型与思考深度目录。
+pub(crate) fn parse_acp_catalog(
+    provider: ProviderType,
+    profile_id: Option<String>,
+    settings: &Value,
+    redactor: &SecretRedactor,
+) -> ProviderModelCatalog {
+    let mut models: Vec<ProviderModelOption> = Vec::new();
+    let mut current_model: Option<String> = None;
+
+    if let Some(opt) = find_acp_model_option(settings) {
+        let raw_choices = flatten_acp_select_options(opt);
+        let mut unwrapped_counts: HashMap<String, usize> = HashMap::new();
+        for c in &raw_choices {
+            if let Some(m) = unwrap_acp_model_tuple(&c.value) {
+                *unwrapped_counts.entry(m).or_default() += 1;
+            }
+        }
+        let current_raw = opt.get("currentValue").and_then(Value::as_str);
+        let to_clean_id = |raw: &str| -> String {
+            if let Some(m) = unwrap_acp_model_tuple(raw)
+                && unwrapped_counts.get(&m).copied().unwrap_or(0) <= 1
+            {
+                return m;
+            }
+            raw.to_string()
+        };
+        current_model = current_raw.map(to_clean_id);
+        for c in raw_choices {
+            let id = to_clean_id(&c.value);
+            let is_default = current_raw == Some(c.value.as_str());
+            if !models.iter().any(|m| m.id == id) {
+                models.push(ProviderModelOption {
+                    id,
+                    label: redactor.redact(&c.name),
+                    description: c.description.as_deref().map(|d| redactor.redact(d)),
+                    group: c.group.as_deref().map(|g| redactor.redact(g)),
+                    is_default,
+                    default_reasoning_effort: None,
+                    supported_reasoning_efforts: Vec::new(),
+                });
+            }
+        }
+    } else if let Some(m_obj) = settings.get("models") {
+        let cur = m_obj
+            .get("currentModelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        current_model = cur.clone();
+        if let Some(arr) = m_obj.get("availableModels").and_then(Value::as_array) {
+            for item in arr {
+                let id = item
+                    .get("modelId")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(id) = id else { continue };
+                let label = item
+                    .get("name")
+                    .or_else(|| item.get("displayName"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(id);
+                let description = item
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|d| redactor.redact(d));
+                if !models.iter().any(|m| m.id == id) {
+                    models.push(ProviderModelOption {
+                        id: id.to_string(),
+                        label: redactor.redact(label),
+                        description,
+                        group: None,
+                        is_default: cur.as_deref() == Some(id),
+                        default_reasoning_effort: None,
+                        supported_reasoning_efforts: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut reasoning_efforts = Vec::new();
+    let mut current_reasoning_effort = None;
+    if let Some(opt) = find_acp_effort_option(settings) {
+        current_reasoning_effort = opt
+            .get("currentValue")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        for c in flatten_acp_select_options(opt) {
+            reasoning_efforts.push(ReasoningEffortOption {
+                value: c.value,
+                label: redactor.redact(&c.name),
+                description: c.description.as_deref().map(|d| redactor.redact(d)),
+            });
+        }
+    }
+
+    ProviderModelCatalog {
+        provider_type: provider,
+        profile_id,
+        source: if models.is_empty() && reasoning_efforts.is_empty() {
+            "unavailable".into()
+        } else {
+            "dynamic".into()
+        },
+        models,
+        reasoning_efforts,
+        current_model,
+        current_reasoning_effort,
+        fetched_at: chrono::Utc::now().timestamp_millis(),
+        message: None,
+    }
+}
+
+struct AcpProbeTempDir(PathBuf);
+
+impl Drop for AcpProbeTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 在沙箱临时只读目录中拉起 ACP 会话完成握手后提取可用模型与思考深度目录，并立即安全退出。
+pub async fn probe_acp_models(
+    provider: ProviderType,
+    binary: &Path,
+    app_paths: AppPaths,
+    custom_args: &[String],
+    api_key: Option<&str>,
+    profile_id: Option<String>,
+) -> GatewayResult<ProviderModelCatalog> {
+    let probe_id = format!("probe-{}", uuid::Uuid::new_v4().simple());
+    let probe_dir = app_paths.cache_dir.join("model-probes").join(&probe_id);
+    std::fs::create_dir_all(&probe_dir).map_err(|e| GatewayError::Other(e.to_string()))?;
+    let _cleanup = AcpProbeTempDir(probe_dir.clone());
+
+    let adapter = AcpAdapter::new(provider, binary.to_path_buf(), custom_args.to_vec());
+    let base_args = adapter.default_acp_subcommand_args();
+    let req = SessionOpenRequest {
+        task_id: probe_id,
+        app_paths,
+        workspace_root: probe_dir,
+        git_common_dir: None,
+        interaction_mode: InteractionMode::Plan,
+        permission_mode: PermissionMode::Supervised,
+        model: None,
+        reasoning_effort: None,
+        system_instructions: None,
+        api_key: api_key.map(str::to_string),
+        extra_args: Vec::new(),
+        allow_network: true,
+        read_only_workspace: true,
+        approved_commands: Vec::new(),
+        restricted_paths: true,
+    };
+
+    let (sess, settings) = AcpSession::spawn(provider, binary, &base_args, req, None).await?;
+    let catalog = parse_acp_catalog(provider, profile_id, &settings, &sess.redactor);
+    let _ = sess.close().await;
+    Ok(catalog)
 }

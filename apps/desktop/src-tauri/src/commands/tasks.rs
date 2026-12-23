@@ -433,6 +433,19 @@ pub async fn agent_profile_probe(state: State<'_, AppState>, id: String) -> Resu
 }
 
 #[tauri::command]
+pub async fn agent_provider_models(
+    state: State<'_, AppState>,
+    input: Option<Value>,
+) -> Result<Value> {
+    desk_rpc(
+        &state,
+        "agent_provider_models",
+        json!({ "input": input.unwrap_or_else(|| json!({})) }),
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn agent_profile_save(
     state: State<'_, AppState>,
     input: SaveAgentProfileInput,

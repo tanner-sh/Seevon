@@ -21,8 +21,9 @@ use uuid::Uuid;
 
 use crate::adapter::{
     AgentAdapter, AgentCapabilities, AgentSession, EventStream, GatewayError, GatewayResult,
-    PermissionDecision, ProviderStatus, SessionEvent, SessionOpenRequest, SessionResumeRequest,
-    SteerInput, TurnId, TurnRequest, UserInputResponse, format_prompt_with_annotations,
+    PermissionDecision, ProviderModelCatalog, ProviderModelOption, ProviderStatus,
+    ReasoningEffortOption, SessionEvent, SessionOpenRequest, SessionResumeRequest, SteerInput,
+    TurnId, TurnRequest, UserInputResponse, format_prompt_with_annotations,
 };
 use crate::discovery::capabilities_for;
 use crate::redact::SecretRedactor;
@@ -149,6 +150,20 @@ impl ClaudeSession {
         if let Some(ref model) = req.model {
             args.push("--model".into());
             args.push(model.clone());
+        }
+        if let Some(effort) = req
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 48
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            })
+        {
+            args.push("--effort".into());
+            args.push(effort.to_string());
         }
         if let Some(ref sys) = req.system_instructions
             && !sys.trim().is_empty()
@@ -685,6 +700,72 @@ fn parse_claude_questions(input: &Value) -> Vec<UserQuestion> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Claude Code 常用模型别名与思考深度预设（同时支持用户手填完整模型 ID 或兼容网关模型名）。
+pub fn claude_preset_model_catalog(profile_id: Option<String>) -> ProviderModelCatalog {
+    let efforts = vec![
+        ReasoningEffortOption {
+            value: "low".into(),
+            label: "低 (low)".into(),
+            description: Some("常规改动与快速响应".into()),
+        },
+        ReasoningEffortOption {
+            value: "medium".into(),
+            label: "中 (medium)".into(),
+            description: Some("日常开发与平衡质量".into()),
+        },
+        ReasoningEffortOption {
+            value: "high".into(),
+            label: "高 (high)".into(),
+            description: Some("复杂推理与跨文件重构".into()),
+        },
+        ReasoningEffortOption {
+            value: "max".into(),
+            label: "最大 (max)".into(),
+            description: Some("高难度定位与深度方案评审".into()),
+        },
+    ];
+    let models = vec![
+        ProviderModelOption {
+            id: "sonnet".into(),
+            label: "Claude Sonnet（官方别名）".into(),
+            description: Some("均衡开发与代码理解主力模型".into()),
+            group: Some("官方别名".into()),
+            is_default: true,
+            default_reasoning_effort: Some("medium".into()),
+            supported_reasoning_efforts: efforts.clone(),
+        },
+        ProviderModelOption {
+            id: "opus".into(),
+            label: "Claude Opus（官方别名）".into(),
+            description: Some("复杂架构设计与高难度推理".into()),
+            group: Some("官方别名".into()),
+            is_default: false,
+            default_reasoning_effort: Some("high".into()),
+            supported_reasoning_efforts: efforts.clone(),
+        },
+        ProviderModelOption {
+            id: "haiku".into(),
+            label: "Claude Haiku（官方别名）".into(),
+            description: Some("轻量快速检索与低成本任务".into()),
+            group: Some("官方别名".into()),
+            is_default: false,
+            default_reasoning_effort: Some("low".into()),
+            supported_reasoning_efforts: efforts.clone(),
+        },
+    ];
+    ProviderModelCatalog {
+        provider_type: ProviderType::ClaudeCode,
+        profile_id,
+        source: "preset".into(),
+        models,
+        reasoning_efforts: efforts,
+        current_model: None,
+        current_reasoning_effort: None,
+        fetched_at: chrono::Utc::now().timestamp_millis(),
+        message: Some("Claude Code 提供官方别名预设，也可直接输入完整模型 ID 或兼容网关模型名。".into()),
+    }
 }
 
 async fn write_claude_line(stdin: &Mutex<ChildStdin>, val: &Value) -> GatewayResult<()> {

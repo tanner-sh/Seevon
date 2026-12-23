@@ -19,5 +19,6 @@ pub use deliverable::{
     render_validation_markdown,
 };
 pub use orchestrator::{
-    IntelligenceRuntime, IntelligenceSettingsView, SteerOutcome, TaskWorkbenchView,
+    IntelligenceRuntime, IntelligenceSettingsView, ProviderModelsInput, SteerOutcome,
+    TaskWorkbenchView,
 };

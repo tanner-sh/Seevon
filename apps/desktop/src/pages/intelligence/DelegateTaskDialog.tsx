@@ -19,6 +19,12 @@ import {
 } from "./taskLaunch";
 import { confirmTaskStart } from "./taskPermissions";
 import { DELIVERABLE_LABELS, PERMISSION_MODE_LABELS } from "./taskPresentation";
+import { formatEffortLabel, resolveEffectiveProfile } from "./modelOptions";
+import {
+  ModelCombobox,
+  ReasoningEffortSelect,
+  useProviderModelCatalog,
+} from "./ModelOptionPicker";
 
 export type { DelegateSeed };
 
@@ -189,11 +195,23 @@ export function DelegateTaskDialog({ seed, draft, onClose, onSaved, inline }: De
   </div>;
 
   const profile = profiles.find(p => p.id === form.profile);
+  const effectiveProfile = resolveEffectiveProfile(profiles, form.profile);
+  const modelCatalog = useProviderModelCatalog(
+    effectiveProfile
+      ? { profileId: effectiveProfile.id, providerType: effectiveProfile.providerType }
+      : null,
+    active && !compact && !!effectiveProfile,
+  );
   const special = workflowId !== FAST && !research;
   const refs = form.refs.map(item => item.ref);
   const settings = advanced && !compact;
   const idle = compact && !dirty && !local && !agentError && !problem && !launch.workspaceBlocked;
   const mode = config && launch.missing ? "missing" : workflowId === REVIEW ? REVIEW : form.intent;
+  const activeModelLabel = form.model.trim() || effectiveProfile?.model || "";
+  const activeEffortLabel = formatEffortLabel(
+    form.reasoningEffort.trim() || effectiveProfile?.reasoningEffort,
+    modelCatalog.catalog?.reasoningEfforts,
+  );
   const body = <div className={"delegate-form launch-form" + (compact ? " compact" : "") + (idle ? " idle" : "")} aria-busy={busy}>
     <fieldset className="launch-fields" disabled={busy || !!uncertain}>
       {source.kind !== "manual" && <div className="delegate-source" title={source.refTitle || source.refId || ""}>
@@ -223,8 +241,63 @@ export function DelegateTaskDialog({ seed, draft, onClose, onSaved, inline }: De
               </option>)}
             </select>
           </label>
-          <span className="muted small ellipsis">{form.profile ? profile?.name ?? "原 Agent 不可用" : "自动选择 Agent"}</span>
+          <span className="muted small ellipsis">
+            {form.profile ? profile?.name ?? "原 Agent 不可用" : effectiveProfile ? `自动 · ${effectiveProfile.name}` : "自动选择 Agent"}
+            {compact && activeModelLabel ? ` · ${activeModelLabel}` : ""}
+            {compact && activeEffortLabel ? ` · 思考 ${activeEffortLabel}` : ""}
+          </span>
         </div>
+        {!compact && !settings && effectiveProfile && (
+          <div className="launch-model-bar">
+            {profiles.length > 1 && (
+              <label className="launch-model-item">
+                <span className="muted small">Agent</span>
+                <select
+                  aria-label="执行 Agent"
+                  value={form.profile}
+                  onChange={e => update({ profile: e.target.value, model: "", reasoningEffort: "" })}
+                >
+                  <option value="">自动（{effectiveProfile.name}）</option>
+                  {profiles.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+            )}
+            <div className="launch-model-item launch-model-grow">
+              <span className="muted small">模型</span>
+              <ModelCombobox
+                compact
+                value={form.model}
+                onChange={v => update({ model: v })}
+                catalog={modelCatalog.catalog}
+                loading={modelCatalog.loading}
+                error={modelCatalog.error}
+                onRefresh={() => void modelCatalog.refresh()}
+                emptyOptionLabel={
+                  effectiveProfile.model
+                    ? `继承默认（${effectiveProfile.model}）`
+                    : "跟随 Agent 默认"
+                }
+                placeholder={effectiveProfile.model || modelCatalog.catalog?.currentModel || "跟随默认"}
+                ariaLabel="指定本次任务模型"
+              />
+            </div>
+            <label className="launch-model-item">
+              <span className="muted small">思考深度</span>
+              <ReasoningEffortSelect
+                value={form.reasoningEffort}
+                onChange={v => update({ reasoningEffort: v })}
+                catalog={modelCatalog.catalog}
+                selectedModel={form.model || effectiveProfile.model}
+                emptyOptionLabel={
+                  effectiveProfile.reasoningEffort
+                    ? `默认（${formatEffortLabel(effectiveProfile.reasoningEffort)}）`
+                    : "默认"
+                }
+                ariaLabel="指定本次任务思考深度"
+              />
+            </label>
+          </div>
+        )}
         {!config && !loadError && <small className="muted">正在读取执行设置…</small>}
         {config && <>
           {special && <div>{launch.template?.name ?? workflowId}
@@ -262,7 +335,8 @@ export function DelegateTaskDialog({ seed, draft, onClose, onSaved, inline }: De
       {loadError && <ErrorBox message={loadError} compact onRetry={() => setAttempt(n => n + 1)} />}
       {config && agentError && <ErrorBox message={agentError} compact onRetry={() => setAttempt(n => n + 1)} />}
       {settings && <TaskLaunchOptions form={form} launch={launch} update={update}
-        profiles={profiles} templates={templates} defaultPermission={config?.defaultPermissionMode}
+        profiles={profiles} effectiveProfile={effectiveProfile} modelCatalog={modelCatalog}
+        templates={templates} defaultPermission={config?.defaultPermissionMode}
         onDefault={permission => setDefaults(prev => prev && ({ ...prev, config: { ...prev.config, defaultPermissionMode: permission } }))} />}
     </fieldset>
     {error && <ErrorBox message={error} compact />}

@@ -76,6 +76,8 @@ import type {
   PipelineJob,
   Priority,
   Project,
+  ProviderModelCatalog,
+  ProviderModelsInput,
   ProviderProbeResult,
   RelatedIssue,
   ReminderIssueChange,
@@ -316,6 +318,8 @@ export function createSeevonClient(transport: SeevonTransport) {
     agentProvidersDiscover: () => call<DiscoveredProvider[]>("agent_providers_discover"),
     agentProfiles: () => call<AgentProfile[]>("agent_profiles"),
     agentProfileProbe: (id: string) => call<ProviderProbeResult>("agent_profile_probe", { id }),
+    agentProviderModels: (input: ProviderModelsInput = {}) =>
+      call<ProviderModelCatalog>("agent_provider_models", { input }),
     agentProfileSave: (input: SaveAgentProfileInput) => call<AgentProfile>("agent_profile_save", { input }),
     agentProfileDelete: (id: string) => call<void>("agent_profile_delete", { id }),
     taskApprovals: (taskId: string | null = null) => call<Approval[]>("task_approvals", { taskId }),

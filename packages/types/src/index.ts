@@ -162,6 +162,8 @@ export interface TaskSpec {
   projectId?: string | null;
   workflowId: string;
   defaultProfileId?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
   roleProfiles: Record<string, string>;
   acceptanceCriteria: string[];
   contextRefs: string[];
@@ -242,6 +244,7 @@ export interface AgentProfile {
   providerType: ProviderType;
   roleDefault: string | null;
   model: string | null;
+  reasoningEffort?: string | null;
   executablePath: string | null;
   defaultInteractionMode?: InteractionMode;
   defaultPermissionMode?: PermissionMode;
@@ -257,6 +260,7 @@ export interface SaveAgentProfileInput {
   providerType: ProviderType;
   roleDefault?: string | null;
   model?: string | null;
+  reasoningEffort?: string | null;
   executablePath?: string | null;
   defaultInteractionMode?: InteractionMode;
   defaultPermissionMode?: PermissionMode;
@@ -649,6 +653,42 @@ export interface DiscoveredProvider {
   executablePath: string | null;
   version: string | null;
   capabilities: AgentCapabilities;
+}
+
+export interface ReasoningEffortOption {
+  value: string;
+  label: string;
+  description?: string | null;
+}
+
+export interface ProviderModelOption {
+  id: string;
+  label: string;
+  description?: string | null;
+  group?: string | null;
+  isDefault: boolean;
+  defaultReasoningEffort?: string | null;
+  supportedReasoningEfforts: ReasoningEffortOption[];
+}
+
+export interface ProviderModelCatalog {
+  providerType: ProviderType;
+  profileId?: string | null;
+  source: "dynamic" | "preset" | "unavailable" | string;
+  models: ProviderModelOption[];
+  reasoningEfforts: ReasoningEffortOption[];
+  currentModel?: string | null;
+  currentReasoningEffort?: string | null;
+  fetchedAt: number;
+  message?: string | null;
+}
+
+export interface ProviderModelsInput {
+  profileId?: string | null;
+  providerType?: ProviderType | null;
+  executablePath?: string | null;
+  apiKey?: string | null;
+  refresh?: boolean;
 }
 
 export interface ProviderProbeResult {

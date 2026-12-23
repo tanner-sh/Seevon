@@ -10,18 +10,19 @@ use std::time::Duration;
 
 use seevon_agent_gateway::{
     AgentCapabilities, AgentSession, DiscoveredProvider, GatewayError, PermissionDecision,
-    ProviderProbeResult, SessionEvent, SessionOpenRequest, SessionResumeRequest, SteerInput,
-    TurnRequest, UserInputResponse, create_adapter_for_profile, discover_local_providers,
-    format_prompt_with_annotations, probe_agent_profile, resolve_profile_runtime,
+    ProviderModelCatalog, ProviderProbeResult, SessionEvent, SessionOpenRequest,
+    SessionResumeRequest, SteerInput, TurnRequest, UserInputResponse, create_adapter_for_profile,
+    discover_local_providers, discover_provider_models, format_prompt_with_annotations,
+    probe_agent_profile, resolve_profile_runtime,
 };
 use seevon_core::IntelligenceConfig;
 use seevon_core::{Error, Result};
 use seevon_domain::{
     AgentProfile, Approval, ApprovalStatus, Artifact, CheckoutMode, DeliverableKind,
     ExecutionTrack, InteractionMode, LineAnnotation, NodeAttempt, ObjectLink, PermissionMode, Plan,
-    PlanNode, ProposedPlan, QueuedFollowup, QueuedFollowupStatus, RoleKind, Task, TaskAggregate,
-    TaskCheckpoint, TaskCommand, TaskSpec, TaskStatus, ValidationResult, WorkflowRun,
-    builtin_workflow_templates, synthesize_fast_thread_plan,
+    PlanNode, ProposedPlan, ProviderType, QueuedFollowup, QueuedFollowupStatus, RoleKind, Task,
+    TaskAggregate, TaskCheckpoint, TaskCommand, TaskSpec, TaskStatus, ValidationResult,
+    WorkflowRun, builtin_workflow_templates, synthesize_fast_thread_plan,
 };
 use seevon_execution::{
     CheckpointStore, DiffScopeKind, IndependentValidator, IntegrationOutcome, PreparedWorkspace,
@@ -49,6 +50,79 @@ mod schedule;
 use coordination::*;
 pub use groups::{CreateTaskGroupInput, CreateTaskGroupOutput, GroupRepoInput, RetryGroupOutput};
 const WORKSPACE_LEASE_TTL_MS: i64 = 60_000;
+const MODEL_CATALOG_CACHE_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// 查询单个 Provider / Profile 可用模型与思考深度目录的请求参数（`agent_provider_models`）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelsInput {
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub provider_type: Option<ProviderType>,
+    #[serde(default)]
+    pub executable_path: Option<String>,
+    /// 仅用于编辑尚未保存 Profile 时的临时探测，绝不落盘或写入日志。
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+fn model_catalog_cache_path(paths: &seevon_core::AppPaths) -> PathBuf {
+    paths.cache_dir.join("agent-model-catalogs.json")
+}
+
+fn read_model_catalog_cache(paths: &seevon_core::AppPaths) -> HashMap<String, ProviderModelCatalog> {
+    let path = model_catalog_cache_path(paths);
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_model_catalog_cache(
+    paths: &seevon_core::AppPaths,
+    cache: &HashMap<String, ProviderModelCatalog>,
+) {
+    let path = model_catalog_cache_path(paths);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(cache) {
+        let _ = std::fs::write(&path, bytes);
+    }
+}
+
+fn effective_model(spec: &TaskSpec, profile: &AgentProfile) -> Option<String> {
+    spec.model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            profile
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string)
+}
+
+fn effective_reasoning_effort(spec: &TaskSpec, profile: &AgentProfile) -> Option<String> {
+    spec.reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            profile
+                .reasoning_effort
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_string)
+}
 
 struct LeaseRelease {
     ctx: Arc<AppContext>,
@@ -300,6 +374,10 @@ impl IntelligenceRuntime {
         let pid = id.to_string();
         ctx.run_ws(move |ws| ws.delete_agent_profile(&pid)).await?;
         let _ = ctx.delete_agent_secret(id);
+        let mut cache = read_model_catalog_cache(&ctx.paths);
+        if cache.remove(&format!("profile:{id}")).is_some() {
+            write_model_catalog_cache(&ctx.paths, &cache);
+        }
         ctx.emit_empty(SETTINGS_CHANGED_EVENT);
         Ok(())
     }
@@ -312,6 +390,100 @@ impl IntelligenceRuntime {
             .await?
             .ok_or_else(|| Error::Other(format!("Agent Profile 不存在：{profile_id}")))?;
         Ok(probe_agent_profile(&profile).await)
+    }
+
+    pub async fn list_provider_models(
+        &self,
+        input: ProviderModelsInput,
+    ) -> Result<ProviderModelCatalog> {
+        let ctx = self.upgrade_ctx()?;
+        let profile = if let Some(ref pid) = input
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let id = (*pid).to_string();
+            ctx.run_ws(move |ws| ws.get_agent_profile(&id)).await?
+        } else {
+            None
+        };
+
+        let provider_type = input
+            .provider_type
+            .or_else(|| profile.as_ref().map(|p| p.provider_type))
+            .ok_or_else(|| Error::Other("请指定 profileId 或 providerType".into()))?;
+
+        let explicit_exec = input
+            .executable_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let executable_path = explicit_exec
+            .clone()
+            .or_else(|| profile.as_ref().and_then(|p| p.executable_path.clone()));
+        let custom_args = profile
+            .as_ref()
+            .map(|p| p.custom_args.clone())
+            .unwrap_or_default();
+        let explicit_key = input
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let api_key = explicit_key.clone().or_else(|| {
+            profile
+                .as_ref()
+                .and_then(|p| ctx.agent_secret(&p.id).ok().flatten())
+        });
+
+        let cache_key = if let Some(ref p) = profile
+            && explicit_exec.is_none()
+            && explicit_key.is_none()
+            && input.provider_type.is_none_or(|pt| pt == p.provider_type)
+        {
+            format!("profile:{}", p.id)
+        } else {
+            format!(
+                "provider:{:?}:{}",
+                provider_type,
+                executable_path.as_deref().unwrap_or("")
+            )
+        };
+
+        let now = chrono::Utc::now().timestamp_millis();
+        if !input.refresh {
+            let cache = read_model_catalog_cache(&ctx.paths);
+            if let Some(cached) = cache.get(&cache_key)
+                && cached.provider_type == provider_type
+                && now.saturating_sub(cached.fetched_at) <= MODEL_CATALOG_CACHE_TTL_MS
+                && (!cached.models.is_empty() || !cached.reasoning_efforts.is_empty())
+            {
+                return Ok(cached.clone());
+            }
+        }
+
+        let catalog = discover_provider_models(
+            provider_type,
+            executable_path.as_deref(),
+            &custom_args,
+            api_key.as_deref(),
+            profile.as_ref().map(|p| p.id.clone()),
+            ctx.paths.clone(),
+        )
+        .await;
+
+        if catalog.source != "unavailable"
+            && (!catalog.models.is_empty() || !catalog.reasoning_efforts.is_empty())
+        {
+            let mut cache = read_model_catalog_cache(&ctx.paths);
+            cache.insert(cache_key, catalog.clone());
+            write_model_catalog_cache(&ctx.paths, &cache);
+        }
+
+        Ok(catalog)
     }
 
     // ==================== 工作台聚合查询、三态 Diff、打开终端 ====================
@@ -2652,7 +2824,8 @@ impl IntelligenceRuntime {
                 },
                 approved_commands: ctx.config().intelligence.approved_validation_commands,
                 restricted_paths: !task.spec.execution.allowed_paths.is_empty(),
-                model: profile.model.clone(),
+                model: effective_model(&task.spec, &profile),
+                reasoning_effort: effective_reasoning_effort(&task.spec, &profile),
                 system_instructions: Some(format!(
                     "当前执行工作流节点 [{}] ({})，职责角色：{}。",
                     node.id,
@@ -3483,7 +3656,8 @@ async fn open_or_resume_agent_session(
         },
         approved_commands: ctx.config().intelligence.approved_validation_commands,
         restricted_paths: !spec.execution.allowed_paths.is_empty(),
-        model: profile.model.clone(),
+        model: effective_model(spec, profile),
+        reasoning_effort: effective_reasoning_effort(spec, profile),
         system_instructions: None,
         api_key,
         extra_args: Vec::new(),

@@ -76,6 +76,58 @@ pub struct DiscoveredProvider {
     pub capabilities: AgentCapabilities,
 }
 
+/// 思考深度档位元数据（来自 Codex `supportedReasoningEfforts` 或 ACP `thought_level` 选项）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReasoningEffortOption {
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// 单个 Provider 可用模型条目。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub supported_reasoning_efforts: Vec<ReasoningEffortOption>,
+}
+
+/// 针对单个 Provider / Profile 探测得到的可用模型与思考深度目录（仅本机缓存，不参与同步）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelCatalog {
+    pub provider_type: ProviderType,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// `"dynamic"` | `"preset"` | `"unavailable"`
+    pub source: String,
+    #[serde(default)]
+    pub models: Vec<ProviderModelOption>,
+    /// 会话级统一思考深度选项（例如 ACP `thought_level` / Claude 预设）。
+    #[serde(default)]
+    pub reasoning_efforts: Vec<ReasoningEffortOption>,
+    #[serde(default)]
+    pub current_model: Option<String>,
+    #[serde(default)]
+    pub current_reasoning_effort: Option<String>,
+    pub fetched_at: i64,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// 针对单个 `AgentProfile` 的无副作用连接与健康探测回执（`agent_profile_probe`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +150,7 @@ pub struct SessionOpenRequest {
     pub interaction_mode: InteractionMode,
     pub permission_mode: PermissionMode,
     pub model: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub system_instructions: Option<String>,
     /// 从 `credentials:agent:<profile_id>` 读取的隔离 BYOK 密钥，仅注入本次子进程环境变量，绝不落盘。
     pub api_key: Option<String>,

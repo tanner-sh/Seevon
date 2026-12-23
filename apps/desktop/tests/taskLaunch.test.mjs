@@ -143,3 +143,18 @@ test("可构造草稿，启动前拒绝无可用 Agent、已停用角色和已�
   assert.equal(unavailableAgent(spec, [active, { id: "audit", enabled: true }]), null);
   assert.match(unavailableAgent({ ...spec, roleProfiles: {}, defaultProfileId: "gone" }, [active]), /不存在/);
 });
+
+test("任务创建与草稿往返保留单次模型与思考深度覆盖", () => {
+  const created = launch({ objective: "排查性能", model: " deepseek-v4-pro ", reasoningEffort: " max " });
+  assert.equal(created.input.spec.model, "deepseek-v4-pro");
+  assert.equal(created.input.spec.reasoningEffort, "max");
+
+  const draft = { spec: created.input.spec, objective: created.input.spec.objective, title: "性能排查" };
+  const reopened = initialLaunch(undefined, draft, config);
+  assert.equal(reopened.model, "deepseek-v4-pro");
+  assert.equal(reopened.reasoningEffort, "max");
+
+  const cleared = resolveLaunch({ ...reopened, model: "  ", reasoningEffort: "" }, templates, repo, draft);
+  assert.equal(cleared.input.spec.model, null);
+  assert.equal(cleared.input.spec.reasoningEffort, null);
+});

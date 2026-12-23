@@ -30,6 +30,8 @@ export interface LaunchForm {
   path: string;
   baseline?: string | null;
   profile: string;
+  model: string;
+  reasoningEffort: string;
   roles: Record<string, string>;
   parallel: number;
   allowed: string;
@@ -89,6 +91,8 @@ export function initialLaunch(seed?: DelegateSeed, draft?: Task, config?: Intell
     path: mode === "scratch_workspace" ? "" : path ?? "",
     baseline: exec?.baseCommit,
     profile: spec?.defaultProfileId ?? seed?.defaultProfileId ?? "",
+    model: spec?.model ?? seed?.model ?? "",
+    reasoningEffort: spec?.reasoningEffort ?? seed?.reasoningEffort ?? "",
     roles: spec?.roleProfiles ?? {},
     parallel: exec?.maxParallelNodes ?? (team ? 2 : 1),
     allowed: exec?.allowedPaths?.join("\n") ?? "",
@@ -180,6 +184,8 @@ export function resolveLaunch(
     interactionMode: form.interaction,
     checkoutMode: checkout, permissionMode: access.permissionMode,
     defaultProfileId: form.profile || null,
+    model: form.model.trim() || null,
+    reasoningEffort: form.reasoningEffort.trim() || null,
     roleProfiles: team || keepWorkflow ? Object.fromEntries(Object.entries(form.roles).filter(([,id]) => id)) : {},
     acceptanceCriteria: form.criteria === old?.acceptanceCriteria.join("\n") ? old.acceptanceCriteria : lines(form.criteria),
     contextRefs: form.refs.map(item => item.ref),

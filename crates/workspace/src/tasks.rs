@@ -41,6 +41,8 @@ pub struct SaveAgentProfileInput {
     pub provider_type: ProviderType,
     pub role_default: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub executable_path: Option<String>,
     #[serde(default)]
     pub default_interaction_mode: InteractionMode,
@@ -64,6 +66,7 @@ impl Default for SaveAgentProfileInput {
             provider_type: ProviderType::CodexCli,
             role_default: None,
             model: None,
+            reasoning_effort: None,
             executable_path: None,
             default_interaction_mode: InteractionMode::Build,
             default_permission_mode: PermissionMode::AutoEdit,
@@ -888,7 +891,11 @@ impl Workspace {
             name,
             provider_type: input.provider_type,
             role_default: input.role_default.filter(|s| !s.is_empty()),
-            model: input.model.filter(|s| !s.is_empty()),
+            model: input.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            reasoning_effort: input
+                .reasoning_effort
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             executable_path: input.executable_path.filter(|s| !s.is_empty()),
             default_interaction_mode: input.default_interaction_mode,
             default_permission_mode: input.default_permission_mode,
@@ -902,6 +909,7 @@ impl Workspace {
             .to_string();
         let config_json = serde_json::to_string(&serde_json::json!({
             "model": profile.model,
+            "reasoningEffort": profile.reasoning_effort,
             "executablePath": profile.executable_path,
             "defaultInteractionMode": profile.default_interaction_mode,
             "defaultPermissionMode": profile.default_permission_mode,
@@ -1680,6 +1688,12 @@ fn profile_from_row(row: &Row<'_>) -> rusqlite::Result<AgentProfile> {
         model: cfg
             .get("model")
             .and_then(|v| v.as_str())
+            .map(str::to_string),
+        reasoning_effort: cfg
+            .get("reasoningEffort")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(str::to_string),
         executable_path: cfg
             .get("executablePath")

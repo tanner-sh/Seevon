@@ -4,11 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use seevon_core::AppPaths;
 use seevon_domain::{AgentProfile, ProviderType};
 use tokio::process::Command;
 
 use crate::adapter::{
-    AgentCapabilities, DiscoveredProvider, GatewayError, GatewayResult, ProviderProbeResult,
+    AgentCapabilities, DiscoveredProvider, GatewayError, GatewayResult, ProviderModelCatalog,
+    ProviderProbeResult,
 };
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -257,6 +259,110 @@ pub async fn probe_agent_profile(profile: &AgentProfile) -> ProviderProbeResult 
         capabilities,
         ready_for_execution: ready,
         message,
+    }
+}
+
+/// 探测单个 Provider / Profile 的可用模型与思考深度目录（无副作用，仅沙箱内握手，绝不改写全局配置）。
+pub async fn discover_provider_models(
+    provider: ProviderType,
+    executable_path: Option<&str>,
+    custom_args: &[String],
+    api_key: Option<&str>,
+    profile_id: Option<String>,
+    app_paths: AppPaths,
+) -> ProviderModelCatalog {
+    let fetched_at = chrono::Utc::now().timestamp_millis();
+    let unavailable = |message: String| ProviderModelCatalog {
+        provider_type: provider,
+        profile_id: profile_id.clone(),
+        source: "unavailable".into(),
+        models: Vec::new(),
+        reasoning_efforts: Vec::new(),
+        current_model: None,
+        current_reasoning_effort: None,
+        fetched_at,
+        message: Some(message),
+    };
+
+    if provider == ProviderType::ClaudeCode {
+        return crate::claude::claude_preset_model_catalog(profile_id);
+    }
+
+    let Some(bin_path) = resolve_binary(executable_path, default_binary_names(provider)) else {
+        return unavailable("未检测到可执行程序，无法探测可用模型；仍可手动输入模型标识或留空跟随默认。".into());
+    };
+
+    let has_byok = api_key.is_some_and(|k| !k.trim().is_empty());
+    if cfg!(target_os = "macos")
+        && provider == ProviderType::Antigravity
+        && !has_byok
+        && std::env::var("GEMINI_API_KEY")
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
+        && matches!(
+            seevon_execution::SandboxPolicy::available_os_sandbox_backend(),
+            Some("macos-seatbelt")
+        )
+    {
+        return unavailable(
+            "Antigravity 在 macOS 沙箱下无法读取系统钥匙串，请先配置隔离 Gemini API Key（BYOK）后再刷新模型列表，或手动输入模型名称。".into(),
+        );
+    }
+
+    match provider {
+        ProviderType::CodexCli => {
+            let app_srv = probe_subcommand_help(&bin_path, &["app-server", "--help"]).await;
+            if !app_srv {
+                return unavailable(
+                    "当前 Codex CLI 不支持 `app-server` 模型列表探测，请手动输入模型标识或升级 Codex CLI。".into(),
+                );
+            }
+            match crate::codex::probe_codex_models(
+                &bin_path,
+                app_paths,
+                custom_args,
+                api_key,
+                profile_id.clone(),
+            )
+            .await
+            {
+                Ok(mut cat) => {
+                    if cat.models.is_empty() && cat.message.is_none() {
+                        cat.message = Some("Codex 未返回可用模型列表，可手动输入模型标识。".into());
+                    }
+                    cat
+                }
+                Err(e) => unavailable(format!("探测 Codex 模型列表失败：{e}")),
+            }
+        }
+        ProviderType::Antigravity
+        | ProviderType::GeminiCli
+        | ProviderType::OpenCode
+        | ProviderType::DeepseekHarness
+        | ProviderType::AcpGeneric
+        | ProviderType::Custom => {
+            match crate::acp::probe_acp_models(
+                provider,
+                &bin_path,
+                app_paths,
+                custom_args,
+                api_key,
+                profile_id.clone(),
+            )
+            .await
+            {
+                Ok(mut cat) => {
+                    if cat.models.is_empty() && cat.message.is_none() {
+                        cat.message = Some(
+                            "该 ACP Agent 未返回可选模型列表，仍可手动输入模型标识或留空跟随默认。".into(),
+                        );
+                    }
+                    cat
+                }
+                Err(e) => unavailable(format!("探测 ACP 模型列表失败：{e}")),
+            }
+        }
+        ProviderType::ClaudeCode => crate::claude::claude_preset_model_catalog(profile_id),
     }
 }
 

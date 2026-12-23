@@ -3073,3 +3073,206 @@ for line in sys.stdin:
     );
     assert!(!repo.join("approved.txt").exists());
 }
+
+#[tokio::test]
+async fn agent_provider_models_caches_blocks_mcp_and_task_overrides_model_and_effort() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app_home = tmp.path().join("app");
+    let paths = AppPaths::from_home(app_home.clone());
+    let ctx = AppContext::open(
+        paths.clone(),
+        Store::File(paths.dev_credentials_file()),
+        Arc::new(NoopEventSink),
+        false,
+    )
+    .unwrap();
+    let mut cfg = ctx.config();
+    cfg.intelligence.enabled = true;
+    ctx.update_config(cfg).unwrap();
+    ctx.mark_as_daemon_host();
+
+    let mock_acp = make_executable_python(
+        tmp.path(),
+        "mock-acp-catalog",
+        r#"
+import sys, json
+
+def send(**kwargs):
+    print(json.dumps({"jsonrpc":"2.0",**kwargs}), flush=True)
+
+model_val = '["p","demo-flash"]'
+effort_val = 'low'
+def cfg():
+    return [
+        {
+            "id": "model",
+            "category": "model",
+            "type": "select",
+            "currentValue": model_val,
+            "options": [{
+                "group": "p",
+                "name": "Demo API",
+                "options": [
+                    {"value": '["p","demo-flash"]', "name": "Demo Flash"},
+                    {"value": '["p","demo-pro"]', "name": "Demo Pro"}
+                ]
+            }]
+        },
+        {
+            "id": "reasoning_effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": effort_val,
+            "options": [
+                {"value": "low", "name": "Low"},
+                {"value": "max", "name": "Max"}
+            ]
+        }
+    ]
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1})
+    elif method == "session/new":
+        send(id=mid, result={"sessionId": "cat-s1", "configOptions": cfg()})
+    elif method == "session/set_config_option":
+        if msg["params"]["configId"] == "model":
+            model_val = msg["params"]["value"]
+        elif msg["params"]["configId"] == "reasoning_effort":
+            effort_val = msg["params"]["value"]
+        send(id=mid, result={"configOptions": cfg()})
+    elif method == "session/prompt":
+        open("report.md", "w").write(f"override={model_val}|{effort_val}\n")
+        send(method="session/update", params={
+            "sessionId": "cat-s1",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"override={model_val}|{effort_val}"}}
+        })
+        send(id=mid, result={"stopReason": "end_turn"})
+"#,
+    );
+
+    let desktop = CallerInfo::desktop();
+    let saved = dispatch(
+        &ctx,
+        &desktop,
+        "agent_profile_save",
+        json!({
+            "input": {
+                "name": "Mock ACP",
+                "providerType": "acp_generic",
+                "roleDefault": "developer",
+                "model": "demo-flash",
+                "reasoningEffort": "low",
+                "executablePath": mock_acp.to_string_lossy(),
+                "enabled": true
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let profile_id = saved["id"].as_str().unwrap().to_string();
+    assert_eq!(saved["model"], "demo-flash");
+    assert_eq!(saved["reasoningEffort"], "low");
+
+    // 1. MCP must be denied from invoking agent_provider_models
+    let mcp_err = dispatch(
+        &ctx,
+        &CallerInfo::mcp("test-mcp", None),
+        "agent_provider_models",
+        json!({ "input": { "profileId": profile_id } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        mcp_err.to_string().contains("MCP 不允许"),
+        "expected MCP denial, got {mcp_err}"
+    );
+
+    // 2. First Desktop call probes the CLI and caches locally under cache_dir
+    let cat1 = dispatch(
+        &ctx,
+        &desktop,
+        "agent_provider_models",
+        json!({ "input": { "profileId": profile_id } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cat1["source"], "dynamic", "catalog: {cat1}");
+    assert_eq!(cat1["models"].as_array().unwrap().len(), 2);
+    assert_eq!(cat1["reasoningEfforts"].as_array().unwrap().len(), 2);
+    assert!(paths.cache_dir.join("agent-model-catalogs.json").is_file());
+
+    // 3. Second call without refresh hits local cache (exact same fetchedAt)
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let cat2 = dispatch(
+        &ctx,
+        &desktop,
+        "agent_provider_models",
+        json!({ "input": { "profileId": profile_id } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cat2["models"], cat1["models"]);
+    assert_eq!(cat2["fetchedAt"], cat1["fetchedAt"]);
+
+    // 4. Refresh forces re-probe (newer fetchedAt)
+    let cat3 = dispatch(
+        &ctx,
+        &desktop,
+        "agent_provider_models",
+        json!({ "input": { "profileId": profile_id, "refresh": true } }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cat3["source"], "dynamic");
+    assert!(cat3["fetchedAt"].as_i64().unwrap() > cat1["fetchedAt"].as_i64().unwrap());
+
+    // 5. Task-level model & reasoningEffort override profile defaults at execution time
+    let created = dispatch(
+        &ctx,
+        &desktop,
+        "task_create",
+        json!({
+            "input": {
+                "title": "模型覆盖实测",
+                "submit": true,
+                "spec": TaskSpec {
+                    objective: "验证任务级模型与思考深度覆盖".into(),
+                    checkout_mode: CheckoutMode::ScratchWorkspace,
+                    permission_mode: PermissionMode::Auto,
+                    default_profile_id: Some(profile_id.clone()),
+                    model: Some("demo-pro".into()),
+                    reasoning_effort: Some("max".into()),
+                    deliverables: vec![DeliverableKind::Summary],
+                    approval: TaskApprovalPolicy {
+                        plan_required: false,
+                        delivery_required: true,
+                    },
+                    ..Default::default()
+                }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let tid = created["id"].as_str().unwrap();
+    assert_eq!(created["spec"]["model"], "demo-pro");
+    assert_eq!(created["spec"]["reasoningEffort"], "max");
+
+    wait_for_status(&ctx, tid, &[TaskStatus::AwaitingApproval, TaskStatus::Delivered]).await;
+    let events = ctx.run_ws({
+        let tid = tid.to_string();
+        move |ws| ws.list_task_events(Some(&tid), 0, 200)
+    }).await.unwrap();
+    let combined: String = events
+        .iter()
+        .filter_map(|e| e.payload.get("delta").and_then(Value::as_str))
+        .collect();
+    assert!(
+        combined.contains(r#"override=["p","demo-pro"]|max"#),
+        "expected task-level model/effort override to reach ACP session, got: {combined}"
+    );
+}

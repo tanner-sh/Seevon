@@ -13,18 +13,19 @@ use std::path::PathBuf;
 
 use seevon_domain::{AgentProfile, ProviderType};
 
-pub use acp::{AcpAdapter, resolve_jailed_workspace_path};
+pub use acp::{AcpAdapter, probe_acp_models, resolve_jailed_workspace_path};
 pub use adapter::{
     AgentAdapter, AgentCapabilities, AgentSession, DiscoveredProvider, EventStream, GatewayError,
-    GatewayResult, PermissionDecision, ProviderProbeResult, ProviderStatus, SessionEvent,
-    SessionOpenRequest, SessionResumeRequest, SteerInput, TurnId, TurnRequest, UserInputResponse,
+    GatewayResult, PermissionDecision, ProviderModelCatalog, ProviderModelOption,
+    ProviderProbeResult, ProviderStatus, ReasoningEffortOption, SessionEvent, SessionOpenRequest,
+    SessionResumeRequest, SteerInput, TurnId, TurnRequest, UserInputResponse,
     format_prompt_with_annotations,
 };
-pub use claude::ClaudeStreamJsonAdapter;
-pub use codex::{CodexAppServerAdapter, CodexExecAdapter};
+pub use claude::{ClaudeStreamJsonAdapter, claude_preset_model_catalog};
+pub use codex::{CodexAppServerAdapter, CodexExecAdapter, probe_codex_models};
 pub use discovery::{
     augmented_search_dirs, capabilities_for, default_binary_names, discover_local_providers,
-    probe_agent_profile, resolve_binary, resolve_profile_runtime,
+    discover_provider_models, probe_agent_profile, resolve_binary, resolve_profile_runtime,
 };
 pub use redact::{SecretRedactor, redact_common_token_patterns};
 
@@ -145,6 +146,7 @@ for line in sys.stdin:
                 interaction_mode: InteractionMode::Build,
                 permission_mode: PermissionMode::Auto,
                 model: None,
+                reasoning_effort: None,
                 system_instructions: None,
                 api_key: None,
                 extra_args: vec![],
@@ -298,6 +300,7 @@ while True:
                 interaction_mode: InteractionMode::Build,
                 permission_mode: PermissionMode::Supervised,
                 model: Some("gpt-5-codex".into()),
+                reasoning_effort: None,
                 system_instructions: Some("遵守项目规范".into()),
                 api_key: Some("sk-my-custom-key-00001111".into()),
                 extra_args: vec![],
@@ -412,6 +415,7 @@ while True:
                 interaction_mode: InteractionMode::Build,
                 permission_mode: PermissionMode::AutoEdit,
                 model: None,
+                reasoning_effort: None,
                 system_instructions: None,
                 api_key: None,
                 extra_args: vec![],
@@ -484,6 +488,7 @@ while True:
                 interaction_mode: InteractionMode::Build,
                 permission_mode: PermissionMode::AutoEdit,
                 model: None,
+                reasoning_effort: None,
                 system_instructions: None,
                 api_key: Some("sk-ant-testkey1234567890".into()),
                 extra_args: vec![],
@@ -626,6 +631,7 @@ while True:
                 interaction_mode: InteractionMode::Build,
                 permission_mode: PermissionMode::Supervised,
                 model: None,
+                reasoning_effort: None,
                 system_instructions: None,
                 api_key: None,
                 extra_args: vec![],
@@ -711,6 +717,7 @@ else:
             provider_type: ProviderType::CodexCli,
             role_default: Some("developer".into()),
             model: None,
+            reasoning_effort: None,
             executable_path: Some(mock_codex.to_string_lossy().to_string()),
             default_interaction_mode: InteractionMode::Build,
             default_permission_mode: PermissionMode::AutoEdit,
@@ -824,6 +831,7 @@ for line in sys.stdin:
                 workspace_root: ws.clone(),
                 git_common_dir: None,
                 model: None,
+                reasoning_effort: None,
                 api_key: None,
                 interaction_mode: InteractionMode::Build,
                 permission_mode: PermissionMode::Auto,
@@ -905,5 +913,264 @@ for line in sys.stdin:
         let (decoded, enc) = seevon_execution::decode_source_text(&saved_bytes).unwrap();
         assert_eq!(enc, seevon_execution::TextEncoding::Gb18030);
         assert!(decoded.contains("中文注释已更新"));
+    }
+
+    #[tokio::test]
+    async fn codex_model_discovery_and_turn_effort_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let app_paths = AppPaths::from_home(tmp.path().join("app"));
+        let mock = make_executable_python_script(
+            tmp.path(),
+            "mock-codex-models",
+            r#"
+import sys, json
+if "--help" in sys.argv:
+    print("app-server help")
+    sys.exit(0)
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"id": mid, "result": {"serverInfo": {"name": "mock"}}}), flush=True)
+    elif method == "model/list":
+        print(json.dumps({"id": mid, "result": {
+            "data": [
+                {
+                    "id": "gpt-test-1",
+                    "model": "gpt-test-1",
+                    "displayName": "GPT Test 1",
+                    "description": "Primary test model",
+                    "hidden": False,
+                    "isDefault": True,
+                    "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [
+                        {"reasoningEffort": "low", "description": "Fast"},
+                        {"reasoningEffort": "medium", "description": "Balanced"},
+                        {"reasoningEffort": "high", "description": "Deep"}
+                    ]
+                },
+                {
+                    "id": "gpt-hidden",
+                    "model": "gpt-hidden",
+                    "displayName": "Hidden",
+                    "description": "",
+                    "hidden": True,
+                    "isDefault": False,
+                    "defaultReasoningEffort": "low",
+                    "supportedReasoningEfforts": []
+                }
+            ],
+            "nextCursor": None
+        }}), flush=True)
+    elif method == "thread/start":
+        print(json.dumps({"id": mid, "result": {"thread": {"id": "th-eff-1"}}}), flush=True)
+    elif method == "turn/start":
+        effort = msg["params"].get("effort")
+        model = msg["params"].get("model")
+        print(json.dumps({"id": mid, "result": {"turn": {"id": "turn-eff-1"}}}), flush=True)
+        print(json.dumps({"method": "item/agentMessage/delta", "params": {"delta": f"used:{model}:{effort}"}}), flush=True)
+        print(json.dumps({"method": "turn/completed", "params": {"turn": {"id": "turn-eff-1", "status": "completed"}}}), flush=True)
+"#,
+        );
+
+        let cat = discover_provider_models(
+            ProviderType::CodexCli,
+            Some(mock.to_str().unwrap()),
+            &[],
+            None,
+            Some("p-codex".into()),
+            app_paths.clone(),
+        )
+        .await;
+        assert_eq!(cat.source, "dynamic");
+        assert_eq!(cat.models.len(), 1);
+        assert_eq!(cat.models[0].id, "gpt-test-1");
+        assert_eq!(cat.models[0].default_reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(cat.models[0].supported_reasoning_efforts.len(), 3);
+
+        let adapter = CodexAppServerAdapter::new(mock, vec![]);
+        let mut sess = adapter
+            .open_session(SessionOpenRequest {
+                task_id: "t-eff".into(),
+                app_paths,
+                workspace_root: ws,
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::Supervised,
+                model: Some("gpt-test-1".into()),
+                reasoning_effort: Some("high".into()),
+                system_instructions: None,
+                api_key: None,
+                extra_args: vec![],
+                allow_network: false,
+                read_only_workspace: true,
+                approved_commands: vec![],
+                restricted_paths: false,
+            })
+            .await
+            .unwrap();
+        let mut events = sess.take_events().unwrap();
+        sess.start_turn(TurnRequest {
+            prompt: "hi".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let mut saw = String::new();
+        while let Some(ev) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+        {
+            match ev {
+                SessionEvent::MessageDelta { delta, .. } => saw.push_str(&delta),
+                SessionEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(saw, "used:gpt-test-1:high");
+        let _ = sess.close().await;
+    }
+
+    #[tokio::test]
+    async fn acp_model_discovery_and_set_config_option_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let app_paths = AppPaths::from_home(tmp.path().join("app"));
+        let mock = make_executable_python_script(
+            tmp.path(),
+            "mock-acp-models",
+            r#"
+import sys, json
+def send(**kwargs):
+    print(json.dumps({"jsonrpc":"2.0",**kwargs}), flush=True)
+model_val = '["deepseek-official","deepseek-v4-flash"]'
+effort_val = 'high'
+def cfg():
+    return [
+        {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": model_val,
+            "options": [{
+                "group": "deepseek-official",
+                "name": "DeepSeek API",
+                "options": [
+                    {"value": '["deepseek-official","deepseek-v4-flash"]', "name": "DeepSeek Flash"},
+                    {"value": '["deepseek-official","deepseek-v4-pro"]', "name": "DeepSeek Pro", "description": "Deep reasoning"}
+                ]
+            }]
+        },
+        {
+            "id": "reasoning_effort",
+            "name": "Reasoning effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": effort_val,
+            "options": [
+                {"value": "off", "name": "Off"},
+                {"value": "low", "name": "Low"},
+                {"value": "high", "name": "High"},
+                {"value": "max", "name": "Max"}
+            ]
+        }
+    ]
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send(id=mid, result={"protocolVersion": 1})
+    elif method == "session/new":
+        send(id=mid, result={"sessionId": "acp-s1", "configOptions": cfg()})
+    elif method == "session/set_config_option":
+        cid = msg["params"]["configId"]
+        val = msg["params"]["value"]
+        if cid == "model":
+            model_val = val
+        elif cid == "reasoning_effort":
+            effort_val = val
+        send(id=mid, result={"configOptions": cfg()})
+    elif method == "session/prompt":
+        send(method="session/update", params={
+            "sessionId": "acp-s1",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"{model_val}|{effort_val}"}}
+        })
+        send(id=mid, result={"stopReason": "end_turn"})
+"#,
+        );
+
+        let cat = discover_provider_models(
+            ProviderType::AcpGeneric,
+            Some(mock.to_str().unwrap()),
+            &[],
+            None,
+            Some("p-acp".into()),
+            app_paths.clone(),
+        )
+        .await;
+        assert_eq!(cat.source, "dynamic");
+        assert_eq!(cat.models.len(), 2);
+        assert_eq!(cat.models[0].id, "deepseek-v4-flash");
+        assert_eq!(cat.models[1].id, "deepseek-v4-pro");
+        assert_eq!(cat.models[1].group.as_deref(), Some("DeepSeek API"));
+        assert_eq!(cat.reasoning_efforts.len(), 4);
+        assert_eq!(cat.current_model.as_deref(), Some("deepseek-v4-flash"));
+        assert_eq!(cat.current_reasoning_effort.as_deref(), Some("high"));
+
+        let adapter = AcpAdapter::new(ProviderType::AcpGeneric, mock, vec![]);
+        let mut sess = adapter
+            .open_session(SessionOpenRequest {
+                task_id: "t-acp-cfg".into(),
+                app_paths,
+                workspace_root: ws,
+                git_common_dir: None,
+                interaction_mode: InteractionMode::Build,
+                permission_mode: PermissionMode::Supervised,
+                model: Some("deepseek-v4-pro".into()),
+                reasoning_effort: Some("max".into()),
+                system_instructions: None,
+                api_key: None,
+                extra_args: vec![],
+                allow_network: false,
+                read_only_workspace: true,
+                approved_commands: vec![],
+                restricted_paths: false,
+            })
+            .await
+            .unwrap();
+        let mut events = sess.take_events().unwrap();
+        sess.start_turn(TurnRequest {
+            prompt: "check".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let mut saw_text = String::new();
+        let mut saw_model = None;
+        while let Some(ev) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+        {
+            match ev {
+                SessionEvent::ContextUsage { model: Some(m), .. } => saw_model = Some(m),
+                SessionEvent::MessageDelta { delta, .. } => saw_text.push_str(&delta),
+                SessionEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(saw_model.as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(saw_text, r#"["deepseek-official","deepseek-v4-pro"]|max"#);
+        let _ = sess.close().await;
     }
 }

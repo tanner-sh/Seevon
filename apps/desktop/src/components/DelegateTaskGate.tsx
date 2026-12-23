@@ -23,6 +23,8 @@ export interface DelegateSeed {
   checkoutMode?: CheckoutMode;
   workspacePath?: string;
   defaultProfileId?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
   customNodes?: PlanNode[];
 }
 

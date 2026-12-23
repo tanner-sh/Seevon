@@ -35,6 +35,12 @@ import {
   PROVIDER_LABELS,
   ROLE_LABELS,
 } from "./taskPresentation";
+import { formatEffortLabel } from "./modelOptions";
+import {
+  ModelCombobox,
+  ReasoningEffortSelect,
+  useProviderModelCatalog,
+} from "./ModelOptionPicker";
 
 const PROFILE_ROLES = ["developer", "planner", "qa", "reviewer"] as const;
 
@@ -52,6 +58,7 @@ export function AgentsPage() {
   const [providerType, setProviderType] = useState<ProviderType>("codex_cli");
   const [roleDefault, setRoleDefault] = useState("developer");
   const [model, setModel] = useState("");
+  const [reasoningEffort, setReasoningEffort] = useState("");
   const [executablePath, setExecutablePath] = useState("");
   const [defaultInteractionMode, setDefaultInteractionMode] = useState<InteractionMode>("build");
   const [defaultPermissionMode, setDefaultPermissionMode] = useState<PermissionMode>("auto_edit");
@@ -61,6 +68,16 @@ export function AgentsPage() {
   const [enabled, setEnabled] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const modelCatalog = useProviderModelCatalog(
+    {
+      profileId: editingId,
+      providerType,
+      executablePath: executablePath.trim() || null,
+      apiKey: apiKey.trim() || null,
+    },
+    true,
+  );
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -99,6 +116,7 @@ export function AgentsPage() {
     setProviderType("codex_cli");
     setRoleDefault("developer");
     setModel("");
+    setReasoningEffort("");
     setExecutablePath("");
     setDefaultInteractionMode("build");
     setDefaultPermissionMode("auto_edit");
@@ -114,6 +132,7 @@ export function AgentsPage() {
     setProviderType(p.providerType);
     setRoleDefault(p.roleDefault ?? "developer");
     setModel(p.model ?? "");
+    setReasoningEffort(p.reasoningEffort ?? "");
     setExecutablePath(p.executablePath ?? "");
     setDefaultInteractionMode(p.defaultInteractionMode ?? "build");
     setDefaultPermissionMode(p.defaultPermissionMode ?? "auto_edit");
@@ -159,6 +178,7 @@ export function AgentsPage() {
         providerType,
         roleDefault: roleDefault || null,
         model: model.trim() || null,
+        reasoningEffort: reasoningEffort.trim() || null,
         executablePath: executablePath.trim() || null,
         defaultInteractionMode,
         defaultPermissionMode,
@@ -183,6 +203,7 @@ export function AgentsPage() {
         providerType: p.providerType,
         roleDefault: p.roleDefault,
         model: p.model,
+        reasoningEffort: p.reasoningEffort ?? null,
         executablePath: p.executablePath,
         defaultInteractionMode: p.defaultInteractionMode,
         defaultPermissionMode: p.defaultPermissionMode,
@@ -315,7 +336,17 @@ export function AgentsPage() {
             </label>
             <label className="form-field">
               <span>Provider 类型</span>
-              <select value={providerType} onChange={(e) => setProviderType(e.target.value as ProviderType)}>
+              <select
+                value={providerType}
+                onChange={(e) => {
+                  const next = e.target.value as ProviderType;
+                  setProviderType(next);
+                  if (!editingId) {
+                    setModel("");
+                    setReasoningEffort("");
+                  }
+                }}
+              >
                 {(Object.keys(PROVIDER_LABELS) as ProviderType[]).map((k) => (
                   <option key={k} value={k}>{PROVIDER_LABELS[k]}</option>
                 ))}
@@ -332,9 +363,30 @@ export function AgentsPage() {
           </div>
 
           <div className="agents-form-grid">
+            <div className="form-field">
+              <span>指定模型 <small className="muted">可选，下拉选择或直接输入</small></span>
+              <ModelCombobox
+                value={model}
+                onChange={setModel}
+                catalog={modelCatalog.catalog}
+                loading={modelCatalog.loading}
+                error={modelCatalog.error}
+                onRefresh={() => void modelCatalog.refresh()}
+                emptyOptionLabel="跟随 Agent 默认（留空）"
+                placeholder="例如：gpt-5-codex / deepseek-v4-pro"
+                ariaLabel="指定默认模型"
+              />
+            </div>
             <label className="form-field">
-              <span>指定模型 <small className="muted">可选</small></span>
-              <input value={model} placeholder="例如：gpt-5-codex / claude-sonnet-4-5" onChange={(e) => setModel(e.target.value)} />
+              <span>默认思考深度 <small className="muted">可选</small></span>
+              <ReasoningEffortSelect
+                value={reasoningEffort}
+                onChange={setReasoningEffort}
+                catalog={modelCatalog.catalog}
+                selectedModel={model}
+                emptyOptionLabel="跟随 Agent 默认（留空）"
+                ariaLabel="默认思考深度"
+              />
             </label>
             <label className="form-field">
               <span>可执行文件路径 <small className="muted">留空自动按 PATH 查找</small></span>
@@ -424,6 +476,9 @@ export function AgentsPage() {
                     <span className="pill small">{PROVIDER_LABELS[p.providerType]}</span>
                     {p.roleDefault && <span className="pill small">{ROLE_LABELS[p.roleDefault] ?? p.roleDefault}</span>}
                     {p.model && <span className="muted small">{p.model}</span>}
+                    {p.reasoningEffort && (
+                      <span className="pill small">思考：{formatEffortLabel(p.reasoningEffort)}</span>
+                    )}
                     {p.hasApiKey && (
                       <span className="tone-chip ok" title="已绑定隔离 BYOK 官方 API Key">
                         <KeyRound size={11} /> 已配专属密钥

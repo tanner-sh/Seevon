@@ -4,6 +4,8 @@ import { SettingsDisclosure } from "../../components/common";
 import { toast } from "../../components/Toast";
 import { DELIVERABLE_LABELS, PERMISSION_MODE_LABELS, ROLE_LABELS } from "./taskPresentation";
 import { changeDirectory, chooseIntent, RESEARCH, REVIEW, TEAM, type Launch, type LaunchForm } from "./taskLaunch";
+import { formatEffortLabel } from "./modelOptions";
+import { ModelCombobox, ReasoningEffortSelect, type CatalogState } from "./ModelOptionPicker";
 import { availableDeliverables } from "./workspacePreview";
 
 interface Props {
@@ -11,12 +13,16 @@ interface Props {
   launch: Launch;
   update: (changes: Partial<LaunchForm>) => void;
   profiles: AgentProfile[];
+  effectiveProfile?: AgentProfile;
+  modelCatalog: CatalogState;
   templates: WorkflowTemplate[];
   defaultPermission?: string;
   onDefault: (permission: PermissionMode) => void;
 }
 
-export function TaskLaunchOptions({ form, launch, update, profiles, templates, defaultPermission, onDefault }: Props) {
+export function TaskLaunchOptions({
+  form, launch, update, profiles, effectiveProfile, modelCatalog, templates, defaultPermission, onDefault,
+}: Props) {
   const [saving, setSaving] = useState(false);
   const { team, research, checkout, local, scratch, outputs, approval, access, mr, workflowId } = launch;
   const roles = new Set(team ? ["planner", "developer", "qa", "reviewer", ...Object.keys(form.roles)] : Object.keys(form.roles));
@@ -51,9 +57,42 @@ export function TaskLaunchOptions({ form, launch, update, profiles, templates, d
         </label>
         <label className="form-field">
           <span>执行 Agent</span>
-          <select value={form.profile} onChange={e => update({ profile: e.target.value })}>
+          <select value={form.profile} onChange={e => update({ profile: e.target.value, model: "", reasoningEffort: "" })}>
             {agentOptions(form.profile, "自动选择")}
           </select>
+        </label>
+        <div className="form-field">
+          <span>本次模型 <small className="muted">可选</small></span>
+          <ModelCombobox
+            value={form.model}
+            onChange={v => update({ model: v })}
+            catalog={modelCatalog.catalog}
+            loading={modelCatalog.loading}
+            error={modelCatalog.error}
+            onRefresh={() => void modelCatalog.refresh()}
+            emptyOptionLabel={
+              effectiveProfile?.model
+                ? `继承 Agent 默认（${effectiveProfile.model}）`
+                : "跟随 Agent 默认（留空）"
+            }
+            placeholder={effectiveProfile?.model ? `默认：${effectiveProfile.model}` : "选择或输入模型标识"}
+            ariaLabel="本次任务模型"
+          />
+        </div>
+        <label className="form-field">
+          <span>思考深度 <small className="muted">可选</small></span>
+          <ReasoningEffortSelect
+            value={form.reasoningEffort}
+            onChange={v => update({ reasoningEffort: v })}
+            catalog={modelCatalog.catalog}
+            selectedModel={form.model || effectiveProfile?.model}
+            emptyOptionLabel={
+              effectiveProfile?.reasoningEffort
+                ? `继承 Agent 默认（${formatEffortLabel(effectiveProfile.reasoningEffort)}）`
+                : "跟随 Agent 默认"
+            }
+            ariaLabel="本次任务思考深度"
+          />
         </label>
         <label className="form-field">
           <span>工作位置</span>

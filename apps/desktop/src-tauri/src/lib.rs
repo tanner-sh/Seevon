@@ -344,6 +344,7 @@ pub fn run() {
         tasks::agent_providers_discover,
         tasks::agent_profiles,
         tasks::agent_profile_probe,
+        tasks::agent_provider_models,
         tasks::agent_profile_save,
         tasks::agent_profile_delete,
         tasks::task_approvals,

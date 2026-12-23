@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use seevon_core::AppPaths;
 use seevon_domain::{
     InteractionMode, PermissionMode, ProposedPlan, ProviderType, UserQuestion, UserQuestionOption,
 };
@@ -21,8 +22,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::adapter::{
     AgentAdapter, AgentCapabilities, AgentSession, EventStream, GatewayError, GatewayResult,
-    PermissionDecision, ProviderStatus, SessionEvent, SessionOpenRequest, SessionResumeRequest,
-    SteerInput, TurnId, TurnRequest, UserInputResponse, format_prompt_with_annotations,
+    PermissionDecision, ProviderModelCatalog, ProviderModelOption, ProviderStatus,
+    ReasoningEffortOption, SessionEvent, SessionOpenRequest, SessionResumeRequest, SteerInput,
+    TurnId, TurnRequest, UserInputResponse, format_prompt_with_annotations,
 };
 use crate::discovery::capabilities_for;
 use crate::redact::SecretRedactor;
@@ -101,6 +103,7 @@ struct CodexAppServerSession {
     pending_rpc: PendingRpc,
     pending_callbacks: Arc<StdMutex<HashMap<String, PendingServerCallback>>>,
     model: Option<String>,
+    reasoning_effort: Option<String>,
     active_turn: Arc<StdMutex<Option<String>>>,
     events_rx: Option<EventStream>,
     _child: Mutex<Child>,
@@ -505,6 +508,7 @@ impl CodexAppServerSession {
             pending_rpc,
             pending_callbacks,
             model: req.model.clone(),
+            reasoning_effort: sanitize_effort(req.reasoning_effort.as_deref()),
             active_turn,
             events_rx: None,
             _child: Mutex::new(child),
@@ -639,17 +643,16 @@ impl AgentSession for CodexAppServerSession {
                 "[PLAN MODE - 只读分析，请勿修改任何文件，输出结构化实施方案与验证步骤]\n\n{text}"
             );
         }
-        let resp = self
-            .rpc_call(
-                "turn/start",
-                json!({
-                    "threadId": self.thread_id,
-                    "input": [{ "type": "text", "text": text, "text_elements": [] }],
-                    "approvalPolicy": codex_approval_policy(permission),
-                    "model": self.model,
-                }),
-            )
-            .await?;
+        let mut turn_params = json!({
+            "threadId": self.thread_id,
+            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+            "approvalPolicy": codex_approval_policy(permission),
+            "model": self.model,
+        });
+        if let Some(ref effort) = self.reasoning_effort {
+            turn_params["effort"] = json!(effort);
+        }
+        let resp = self.rpc_call("turn/start", turn_params).await?;
 
         let turn_id = resp
             .pointer("/turn/id")
@@ -897,6 +900,10 @@ impl AgentSession for CodexExecSession {
             args.push("-m".into());
             args.push(m.clone());
         }
+        if let Some(effort) = sanitize_effort(self.req.reasoning_effort.as_deref()) {
+            args.push("-c".into());
+            args.push(format!("model_reasoning_effort=\"{effort}\""));
+        }
         args.extend(self.custom_args.iter().cloned());
         if let Some(existing_id) = self.thread_id.lock().unwrap().clone() {
             args.push("resume".into());
@@ -1103,4 +1110,294 @@ fn parse_codex_questions(params: &Value) -> Vec<UserQuestion> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn sanitize_effort(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 48
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+        .map(str::to_string)
+}
+
+fn effort_display_label(value: &str) -> String {
+    match value {
+        "none" | "off" => "关闭".into(),
+        "minimal" => "极低".into(),
+        "low" => "低".into(),
+        "medium" => "中".into(),
+        "high" => "高".into(),
+        "xhigh" => "极高".into(),
+        "max" => "最大".into(),
+        "ultra" => "超高".into(),
+        "persistent" => "持久深度".into(),
+        other => other.to_string(),
+    }
+}
+
+struct ProbeTempDir(PathBuf);
+
+impl Drop for ProbeTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 通过 `codex app-server` 的 `model/list` RPC 无副作用探测可用模型与思考深度档位。
+pub async fn probe_codex_models(
+    binary: &Path,
+    app_paths: AppPaths,
+    custom_args: &[String],
+    api_key: Option<&str>,
+    profile_id: Option<String>,
+) -> GatewayResult<ProviderModelCatalog> {
+    let probe_id = format!("probe-{}", uuid::Uuid::new_v4().simple());
+    let probe_dir = app_paths.cache_dir.join("model-probes").join(&probe_id);
+    std::fs::create_dir_all(&probe_dir).map_err(|e| GatewayError::Other(e.to_string()))?;
+    let _cleanup = ProbeTempDir(probe_dir.clone());
+
+    let supervisor = Arc::new(
+        ProcessGroupSupervisor::new(&app_paths.cache_dir, &format!("codex-{probe_id}"))
+            .map_err(|e| GatewayError::Other(e.to_string()))?,
+    );
+    let mut policy = SandboxPolicy::for_workspace(app_paths, probe_dir);
+    policy.allow_network = true;
+    policy.read_only_workspace = true;
+    if let Some(home) = dirs::home_dir() {
+        let codex_dir = home.join(".codex");
+        if codex_dir.exists() {
+            policy.extra_write_paths.push(codex_dir);
+        }
+    }
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        policy
+            .env_overrides
+            .insert("OPENAI_API_KEY".into(), key.to_string());
+    }
+
+    let mut args = vec![
+        "app-server".to_string(),
+        "--listen".to_string(),
+        "stdio://".to_string(),
+    ];
+    args.extend(custom_args.iter().cloned());
+
+    let mut child = supervisor
+        .spawn_sandboxed(binary, &args, &policy, true)
+        .map_err(|e| GatewayError::ProcessExited(e.to_string()))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| GatewayError::ProcessExited("无法获取 codex app-server stdin".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| GatewayError::ProcessExited("无法获取 codex app-server stdout".into()))?;
+
+    let stdin_arc = Arc::new(Mutex::new(stdin));
+    let redactor = SecretRedactor::with_secret(api_key);
+    let mut lines = BufReader::new(stdout).lines();
+
+    async fn rpc_wait(
+        stdin: &Arc<Mutex<ChildStdin>>,
+        lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+        redactor: &SecretRedactor,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> GatewayResult<Value> {
+        write_json_line(
+            stdin,
+            &json!({ "id": id, "method": method, "params": params }),
+        )
+        .await?;
+        let id_str = id.to_string();
+        let fut = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                if frame.get("method").and_then(Value::as_str).is_some() {
+                    continue;
+                }
+                if frame.get("id").map(rpc_id_to_string).as_deref() == Some(id_str.as_str()) {
+                    if let Some(err) = frame.get("error").filter(|v| !v.is_null()) {
+                        let msg = err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Codex model/list 失败");
+                        return Err(GatewayError::Protocol(redactor.redact(msg)));
+                    }
+                    return Ok(frame.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+            Err(GatewayError::ProcessExited(format!(
+                "等待 codex `{method}` 响应时进程退出"
+            )))
+        };
+        tokio::time::timeout(Duration::from_secs(12), fut)
+            .await
+            .map_err(|_| GatewayError::Protocol(format!("调用 codex `{method}` 超时")))?
+    }
+
+    let res: GatewayResult<ProviderModelCatalog> = async {
+        rpc_wait(
+            &stdin_arc,
+            &mut lines,
+            &redactor,
+            1,
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": "seevon-probe",
+                    "title": "Seevon",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": null
+            }),
+        )
+        .await?;
+        write_json_line(&stdin_arc, &json!({ "method": "initialized" })).await?;
+
+        let mut models = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut next_id = 2u64;
+        for _ in 0..5 {
+            let params = match &cursor {
+                Some(c) => json!({ "cursor": c }),
+                None => json!({}),
+            };
+            let page = rpc_wait(
+                &stdin_arc,
+                &mut lines,
+                &redactor,
+                next_id,
+                "model/list",
+                params,
+            )
+            .await?;
+            next_id += 1;
+            if let Some(arr) = page.get("data").and_then(Value::as_array) {
+                for item in arr {
+                    if item.get("hidden").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    let id = item
+                        .get("model")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let Some(id) = id else { continue };
+                    let label = item
+                        .get("displayName")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&id)
+                        .to_string();
+                    let description = item
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| redactor.redact(s));
+                    let is_default = item
+                        .get("isDefault")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let default_reasoning_effort = item
+                        .get("defaultReasoningEffort")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let supported_reasoning_efforts = item
+                        .get("supportedReasoningEfforts")
+                        .and_then(Value::as_array)
+                        .map(|efforts| {
+                            efforts
+                                .iter()
+                                .filter_map(|e| {
+                                    let val = e
+                                        .get("reasoningEffort")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())?;
+                                    Some(ReasoningEffortOption {
+                                        value: val.to_string(),
+                                        label: effort_display_label(val),
+                                        description: e
+                                            .get("description")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .map(|s| redactor.redact(s)),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !models.iter().any(|m: &ProviderModelOption| m.id == id) {
+                        models.push(ProviderModelOption {
+                            id,
+                            label,
+                            description,
+                            group: None,
+                            is_default,
+                            default_reasoning_effort,
+                            supported_reasoning_efforts,
+                        });
+                    }
+                }
+            }
+            cursor = page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+
+        let current_model = models
+            .iter()
+            .find(|m| m.is_default)
+            .map(|m| m.id.clone());
+        let current_reasoning_effort = models
+            .iter()
+            .find(|m| m.is_default)
+            .and_then(|m| m.default_reasoning_effort.clone());
+
+        Ok(ProviderModelCatalog {
+            provider_type: ProviderType::CodexCli,
+            profile_id,
+            source: if models.is_empty() {
+                "unavailable".into()
+            } else {
+                "dynamic".into()
+            },
+            models,
+            reasoning_efforts: Vec::new(),
+            current_model,
+            current_reasoning_effort,
+            fetched_at: chrono::Utc::now().timestamp_millis(),
+            message: None,
+        })
+    }
+    .await;
+
+    let _ = child.kill().await;
+    drop(supervisor);
+    res
 }

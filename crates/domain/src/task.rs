@@ -301,6 +301,12 @@ pub struct TaskSpec {
     pub workflow_id: String,
     #[serde(default)]
     pub default_profile_id: Option<String>,
+    /// 单次任务覆盖模型（留空则继承所选 Agent Profile 的默认模型）。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 单次任务覆盖思考深度（留空则继承所选 Agent Profile 的默认思考深度）。
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub role_profiles: HashMap<String, String>,
     #[serde(default)]
@@ -351,6 +357,8 @@ impl Default for TaskSpec {
             project_id: None,
             workflow_id: default_workflow_id(),
             default_profile_id: None,
+            model: None,
+            reasoning_effort: None,
             role_profiles: HashMap::new(),
             acceptance_criteria: Vec::new(),
             context_refs: Vec::new(),
@@ -747,6 +755,8 @@ pub struct AgentProfile {
     pub provider_type: ProviderType,
     pub role_default: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub executable_path: Option<String>,
     #[serde(default)]
     pub default_interaction_mode: InteractionMode,

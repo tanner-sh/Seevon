@@ -287,6 +287,10 @@ pub enum TaskCmd {
         #[arg(long)]
         profile_id: Option<String>,
         #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        reasoning_effort: Option<String>,
+        #[arg(long)]
         submit: bool,
         #[arg(long, value_delimiter = ';')]
         accept: Vec<String>,
@@ -387,9 +391,17 @@ pub enum TaskCmd {
         #[arg(long)]
         model: Option<String>,
         #[arg(long)]
+        reasoning_effort: Option<String>,
+        #[arg(long)]
         executable: Option<String>,
         #[arg(long)]
         api_key: Option<String>,
+    },
+    /// 探测指定 Agent Profile 的可用模型与思考深度目录
+    ProfileModels {
+        id: String,
+        #[arg(long)]
+        refresh: bool,
     },
     /// 删除指定 Agent Profile 及其隔离密钥
     ProfileRm { id: String },
@@ -1167,6 +1179,8 @@ pub async fn run_task(
             workspace,
             project,
             profile_id,
+            model,
+            reasoning_effort,
             submit,
             accept,
             from_todo,
@@ -1217,6 +1231,8 @@ pub async fn run_task(
                 project_id: project,
                 workflow_id: workflow,
                 default_profile_id: profile_id,
+                model,
+                reasoning_effort,
                 acceptance_criteria: accept,
                 execution: TaskExecutionConfig {
                     workspace_path: workspace,
@@ -1507,6 +1523,7 @@ pub async fn run_task(
             provider,
             role,
             model,
+            reasoning_effort,
             executable,
             api_key,
         } => {
@@ -1521,6 +1538,7 @@ pub async fn run_task(
                             "providerType": provider,
                             "roleDefault": role,
                             "model": model,
+                            "reasoningEffort": reasoning_effort,
                             "executablePath": executable,
                             "apiKey": api_key,
                             "enabled": true,
@@ -1534,6 +1552,14 @@ pub async fn run_task(
                 println!("✓ 已保存 Agent Profile {}：{}", s(&v, "id"), s(&v, "name"));
             }
         }
+        TaskCmd::ProfileModels { id, refresh } => print_json(
+            &b.call(
+                c,
+                "agent_provider_models",
+                json!({ "input": { "profileId": id, "refresh": refresh } }),
+            )
+            .await?,
+        ),
         TaskCmd::ProfileRm { id } => {
             b.call(c, "agent_profile_delete", json!({ "id": id }))
                 .await?;

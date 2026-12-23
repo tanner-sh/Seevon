@@ -1121,7 +1121,8 @@ export function TaskWorkbench({ taskId, profiles, onEditDraft, onDeleteTask, onT
               </div>
               <p className="pre-wrap timeline-objective-text">{task.objective}</p>
               <div className="answer-meta muted small">
-                {usage?.model && <span>{usage.model}</span>}
+                {(usage?.model || task.spec.model) && <span>{usage?.model || task.spec.model}</span>}
+                {task.spec.reasoningEffort && <span>思考深度 {task.spec.reasoningEffort}</span>}
                 {elapsed>0 && !sessionLive && <span>执行 {elapsed} 秒</span>}
                 {usage?.contextUsed!=null && <span>上下文 {usage.contextUsed.toLocaleString()}{usage.contextSize ? " / "+usage.contextSize.toLocaleString() : ""} tokens</span>}
                 {usage && usage.inputTokens+usage.outputTokens>0 && <span>用量 {(usage.inputTokens+usage.outputTokens).toLocaleString()} tokens</span>}
