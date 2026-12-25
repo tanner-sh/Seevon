@@ -528,6 +528,27 @@ fn escape_xml(s: &str) -> String {
 /// 本地图片 `ws://asset/<id>` 会转换为附件引用 `<ri:attachment ri:filename="ws-asset:<id>" />`，
 /// 并返回按出现顺序去重后的资源 ID 列表 `(storage_xhtml, asset_ids)`。
 pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
+    markdown_to_storage_with_breaks(markdown, false)
+}
+
+/// 将评论中的 GFM Markdown 转换为 Confluence XHTML Storage 格式：
+/// - 保留单换行（`SoftBreak` → `<br />`），符合评论框的输入直觉；
+/// - 自动清理未上传的本地图片占位符；
+/// - 若转换结果为空或未能通过 XML 校验，安全回退为纯文本段落。
+pub fn markdown_comment_to_storage(markdown: &str) -> String {
+    if markdown.trim().is_empty() {
+        return String::new();
+    }
+    let (storage, _) = markdown_to_storage_with_breaks(markdown, true);
+    let (cleaned, _) = strip_ws_asset_placeholders(&storage);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || crate::edit::validate(trimmed).is_err() {
+        return crate::edit::plain_to_storage(markdown);
+    }
+    trimmed.to_string()
+}
+
+fn markdown_to_storage_with_breaks(markdown: &str, soft_break_as_br: bool) -> (String, Vec<String>) {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(markdown, options);
@@ -673,7 +694,7 @@ pub fn markdown_to_storage(markdown: &str) -> (String, Vec<String>) {
                 out.push_str(&escape_xml(&c));
                 out.push_str("</code>");
             }
-            Event::SoftBreak => out.push('\n'),
+            Event::SoftBreak => out.push_str(if soft_break_as_br { "<br />" } else { "\n" }),
             Event::HardBreak => out.push_str("<br />"),
             Event::Rule => out.push_str("<hr />"),
             Event::TaskListMarker(checked) => out.push_str(if checked { "☑ " } else { "☐ " }),
@@ -783,5 +804,18 @@ mod tests {
             )
         );
         assert!(extract_ws_asset_ids(&stripped).is_empty());
+    }
+
+    #[test]
+    fn converts_markdown_comments_preserving_soft_breaks_and_stripping_ws_assets() {
+        let md = "第一行 **加粗** 和 `code`\n第二行\n\n- 要点一\n- 要点二\n\n![临时图](ws://asset/tmp-1)";
+        let storage = markdown_comment_to_storage(md);
+        assert!(
+            storage.contains("<p>第一行 <strong>加粗</strong> 和 <code>code</code><br />第二行</p>"),
+            "{storage}"
+        );
+        assert!(storage.contains("<ul><li>要点一</li><li>要点二</li></ul>"), "{storage}");
+        assert!(!storage.contains("ws-asset:"), "{storage}");
+        assert!(crate::edit::validate(&storage).is_ok());
     }
 }

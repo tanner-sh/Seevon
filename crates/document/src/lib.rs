@@ -15,6 +15,7 @@ pub mod storage;
 pub mod text;
 
 pub use convert::{
-    extract_ws_asset_ids, html_to_markdown, markdown_to_storage, strip_ws_asset_placeholders,
+    extract_ws_asset_ids, html_to_markdown, markdown_comment_to_storage, markdown_to_storage,
+    strip_ws_asset_placeholders,
 };
 pub use jira_markup::markdown_to_jira_markup;

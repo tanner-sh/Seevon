@@ -531,7 +531,8 @@ export function createSeevonClient(transport: SeevonTransport) {
     wikiVersionHtml: (page: string, version: number) => call<string>("wiki_version_html", { page, version }),
     wikiPageVersion: (page: string) => call<{ title: string; version: number; by: string; when: string }>("wiki_page_version", { page }),
     wikiComments: (page: string) => call<WikiComment[]>("wiki_comments", { page }),
-    wikiAddComment: (page: string, parent: string | null, text: string) => call<WikiComment[]>("wiki_add_comment", { page, parent, text }),
+    wikiAddComment: (page: string, parent: string | null, text: string, markdown?: boolean) =>
+      call<WikiComment[]>("wiki_add_comment", { page, parent, text, markdown }),
     wikiSetTask: (page: string, task: string, done: boolean) => call<void>("wiki_set_task", { page, task, done }),
     wikiUsers: (keys: string[]) => call<Record<string, string>>("wiki_users", { keys }),
     wikiSearch: (query: WikiQuery, server = false, start = 0) => call<WikiSearchResult>("wiki_search", { query: { limit: 50, ...query }, server, start }),

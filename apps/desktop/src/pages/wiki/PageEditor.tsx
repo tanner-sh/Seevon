@@ -12,6 +12,7 @@ import { copyText } from "../../lib/clipboard";
 import { formatSize, formatTime } from "../../lib/format";
 import { isAmbiguousWriteError } from "../../lib/useExternalMutation";
 import { fetchIssues } from "../../lib/wiki";
+import { looksLikeMarkdown, markdownToCleanHtml, normalizePastedHtml } from "../../lib/richPaste";
 import { usePageActive } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { WikiDiff } from "./HistoryDialog";
@@ -453,9 +454,25 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
     const range = sel.getRangeAt(0);
-    const el = document.createElement(tag);
-    el.appendChild(range.extractContents());
-    range.insertNode(el);
+    const fragment = range.extractContents();
+    const hasBlocks = Boolean(fragment.querySelector("p, div, li, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre, table"));
+    if (hasBlocks) {
+      const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+      const texts: Text[] = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent?.trim()) texts.push(node as Text);
+      }
+      for (const textNode of texts) {
+        const wrapper = document.createElement(tag);
+        textNode.parentNode?.insertBefore(wrapper, textNode);
+        wrapper.appendChild(textNode);
+      }
+      range.insertNode(fragment);
+    } else {
+      const el = document.createElement(tag);
+      el.appendChild(fragment);
+      range.insertNode(el);
+    }
     sel.removeAllRanges();
     changed();
   };
@@ -491,12 +508,19 @@ export function PageEditor({ target, onClose, onSaved }: { target: Target; onClo
     }
     const html = e.clipboardData.getData("text/html");
     if (html) {
+      // 规范化外部 HTML：将 <div> 转为段落、style 样式转为语义标签，避免直接剥离 <div> 导致段落黏连与样式丢失
+      const clean = normalizePastedHtml(html, { target: "confluence" });
+      if (clean) {
+        e.preventDefault();
+        document.execCommand("insertHTML", false, clean);
+        changed();
+        return;
+      }
+    }
+    const plain = e.clipboardData.getData("text/plain");
+    if (plain && looksLikeMarkdown(plain)) {
       e.preventDefault();
-      // 只保留结构和基本格式，去掉网页、Office 带来的样式和脚本
-      const clean = DOMPurify.sanitize(html, {
-        ALLOWED_TAGS: ["p", "br", "b", "strong", "i", "em", "u", "s", "del", "sup", "sub", "code", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "blockquote", "hr"],
-        ALLOWED_ATTR: ["href", "colspan", "rowspan"],
-      });
+      const clean = markdownToCleanHtml(plain, { target: "confluence", breaks: true });
       document.execCommand("insertHTML", false, clean);
       changed();
     }

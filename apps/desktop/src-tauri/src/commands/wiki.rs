@@ -106,8 +106,16 @@ pub async fn wiki_add_comment(
     page: String,
     parent: Option<String>,
     text: String,
+    markdown: Option<bool>,
 ) -> Result<Vec<WikiComment>> {
-    wiki_ops::wiki_add_comment(&state.ctx, &page, parent.as_deref(), &text).await
+    wiki_ops::wiki_add_comment(
+        &state.ctx,
+        &page,
+        parent.as_deref(),
+        &text,
+        markdown.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]

@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Send } from "lucide-react";
 import { errorMessage } from "../api";
+import { handleMarkdownTextareaPaste } from "../lib/richPaste";
 import { ErrorBox } from "./common";
 
-/** 评论输入框：⌘↵ 发送，Esc 取消（有取消按钮时）。 */
-export function CommentBox({ placeholder, onSubmit, onCancel, initial = "", submitLabel = "发送" }: { placeholder: string; onSubmit: (text: string) => Promise<void>; onCancel?: () => void; initial?: string; submitLabel?: string }) {
+/** 评论输入框：⌘↵ 发送，Esc 取消（有取消按钮时）；粘贴富文本 HTML 时自动转为 Markdown。 */
+export function CommentBox({ placeholder, onSubmit, onCancel, initial = "", submitLabel = "发送", markdownPaste = true }: { placeholder: string; onSubmit: (text: string) => Promise<void>; onCancel?: () => void; initial?: string; submitLabel?: string; markdownPaste?: boolean }) {
   const [text, setText] = useState(initial);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +32,9 @@ export function CommentBox({ placeholder, onSubmit, onCancel, initial = "", subm
         autoFocus={Boolean(onCancel)}
         disabled={sending}
         onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => {
+          if (markdownPaste) handleMarkdownTextareaPaste(e, setText);
+        }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {

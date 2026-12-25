@@ -267,6 +267,9 @@ pub enum WikiCmd {
         body: String,
         #[arg(long)]
         parent: Option<String>,
+        /// 将评论正文按 GFM Markdown 转为 Confluence Storage 格式
+        #[arg(long)]
+        markdown: bool,
     },
     TaskCheck {
         page: String,
@@ -953,8 +956,8 @@ pub async fn run_wiki(
             let md = read_body_input(body, body_file)?;
             print_json(&b.call(c, "wiki_create_markdown", json!({ "space": space, "parent": parent, "title": title, "markdown": md })).await?);
         }
-        WikiCmd::Comment { page, body, parent } => {
-            print_json(&b.call(c, "wiki_add_comment", json!({ "page": page, "parent": parent, "text": body })).await?);
+        WikiCmd::Comment { page, body, parent, markdown } => {
+            print_json(&b.call(c, "wiki_add_comment", json!({ "page": page, "parent": parent, "text": body, "markdown": markdown })).await?);
         }
         WikiCmd::TaskCheck { page, task_id, undo } => {
             let done = !undo;

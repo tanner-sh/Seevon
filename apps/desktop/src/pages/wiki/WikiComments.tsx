@@ -63,10 +63,10 @@ export function WikiComments({ pageId }: { pageId: string }) {
               <RichHtml service="confluence" html={c.html} />
               {replyTo === c.id && (
                 <CommentBox
-                  placeholder={`回复 ${c.author}`}
+                  placeholder={`回复 ${c.author}，支持 Markdown（⌘↵ 发送，Esc 取消）`}
                   onCancel={() => setReplyTo(null)}
                   onSubmit={async (text) => {
-                    setComments(await api.wikiAddComment(pageId, c.id, text));
+                    setComments(await api.wikiAddComment(pageId, c.id, text, true));
                     setReplyTo(null);
                   }}
                 />
@@ -76,7 +76,7 @@ export function WikiComments({ pageId }: { pageId: string }) {
         </ul>
       )}
       {comments && comments.length === 0 && <p className="muted small">还没有评论</p>}
-      <CommentBox placeholder="发表评论（⌘↵ 发送）" onSubmit={async (text) => setComments(await api.wikiAddComment(pageId, null, text))} />
+      <CommentBox placeholder="发表评论，支持 Markdown（⌘↵ 发送）" onSubmit={async (text) => setComments(await api.wikiAddComment(pageId, null, text, true))} />
     </section>
   );
 }

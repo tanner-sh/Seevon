@@ -1,5 +1,18 @@
 // 可视化编辑器的 HTML → Jira wiki 标记转换。
-// 输入是 Jira 渲染出的 HTML（经编辑器修改后），也可能是从网页、Office 粘贴进来的 HTML。
+// 输入是 Jira 渲染出的 HTML（经编辑器修改后），也可能是从网页、Office、IDE、终端或 AI 客户端粘贴进来的 HTML。
+import {
+  extractPreformattedText,
+  isBoldWeight,
+  isHorizontalFlex,
+  isInlineDisplay,
+  isItalicStyle,
+  isMeaningfulTextColor,
+  isMonospaceFont,
+  markdownToCleanHtml,
+  parseCssColorToHex,
+  preservesNewlines,
+  styleProp,
+} from "../../../lib/richPaste.ts";
 
 const BLOCK_TAGS = new Set(["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "TABLE", "BLOCKQUOTE", "PRE", "HR"]);
 
@@ -30,17 +43,56 @@ const EMOTICONS: Record<string, string> = {
 };
 
 // 行内格式标记先用占位符表示，最后根据前后字符决定写成 *x* 还是 {*}x{*}（等宽为 {{{}x{}}}）：
-// Jira 只在标记两侧不是字母、数字（含汉字）时识别简写形式。
-const OPEN = "";
-const CLOSE = "";
+// Jira Server 的 PhraseRendererComponent 仅将 ASCII 空白与 ASCII 标点视为词边界；
+// 两侧紧邻汉字、字母、数字、全角中文标点（如 （），：。）、NBSP 或 Emoji 时均须升级为花括号形式。
+const OPEN = "\uE000";
+const CLOSE = "\uE001";
 
 interface Ctx {
   inTable: boolean;
+  preserveNewlines: boolean;
+  parentHorizontalFlex: boolean;
 }
 
+const DEFAULT_CTX: Ctx = { inTable: false, preserveNewlines: false, parentHorizontalFlex: false };
+
 export function htmlToWiki(root: Node): string {
-  const blocks = convertBlocks(root, { inTable: false });
+  const blocks = convertBlocks(root, DEFAULT_CTX);
   return resolveMarks(blocks.join("\n\n")).replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** 将 GFM Markdown 直接转为 Jira Server / Data Center Wiki Markup（供待办/笔记创建 Jira 问题复用）。 */
+export function markdownToJiraWiki(markdown: string): string {
+  if (!markdown.trim()) return "";
+  const cleanHtml = markdownToCleanHtml(markdown, { target: "jira", breaks: false });
+  const container = document.createElement("div");
+  container.innerHTML = cleanHtml;
+  return htmlToWiki(container);
+}
+
+function isElement(node: Node): node is HTMLElement {
+  return node.nodeType === 1;
+}
+
+function isJiraSpecialDiv(el: HTMLElement): boolean {
+  const cls = el.classList;
+  if (!cls) return false;
+  return (cls.contains("code") && cls.contains("panel")) || (cls.contains("preformatted") && cls.contains("panel")) || cls.contains("panel");
+}
+
+function isBlockElement(el: HTMLElement, ctx: Ctx): boolean {
+  const tag = el.tagName;
+  if (!BLOCK_TAGS.has(tag)) {
+    const display = styleProp(el, "display", "display").toLowerCase();
+    return display === "block" || display === "list-item" || display === "table";
+  }
+  if (tag === "DIV" || tag === "P") {
+    if (isJiraSpecialDiv(el)) return true;
+    const display = styleProp(el, "display", "display");
+    if (isInlineDisplay(display)) return false;
+    if (ctx.parentHorizontalFlex && !display) return false;
+  }
+  return true;
 }
 
 function convertBlocks(parent: Node, ctx: Ctx): string[] {
@@ -52,7 +104,7 @@ function convertBlocks(parent: Node, ctx: Ctx): string[] {
     inline = "";
   };
   parent.childNodes.forEach((child) => {
-    if (child instanceof HTMLElement && BLOCK_TAGS.has(child.tagName)) {
+    if (isElement(child) && isBlockElement(child, ctx)) {
       flush();
       blocks.push(...blockToWiki(child, ctx));
     } else {
@@ -63,59 +115,127 @@ function convertBlocks(parent: Node, ctx: Ctx): string[] {
   return blocks;
 }
 
+function codeLangOf(el: Element | null): string | undefined {
+  if (!el) return undefined;
+  const from = (node: Element | null): string | undefined => {
+    if (!node) return undefined;
+    for (const cls of Array.from(node.classList ?? [])) {
+      if (cls.startsWith("code-") && cls !== "code-object") return cls.slice(5) || undefined;
+      if (cls.startsWith("language-")) return cls.slice(9) || undefined;
+      if (cls.startsWith("lang-")) return cls.slice(5) || undefined;
+    }
+    return undefined;
+  };
+  return from(el) ?? from(el.querySelector("code"));
+}
+
 function blockToWiki(el: HTMLElement, ctx: Ctx): string[] {
   const tag = el.tagName;
+  const preserve = ctx.preserveNewlines || preservesNewlines(styleProp(el, "whiteSpace", "white-space"));
+  const horizontalFlex = isHorizontalFlex(styleProp(el, "display", "display"), styleProp(el, "flexDirection", "flex-direction"));
+  const childCtx: Ctx = { ...ctx, preserveNewlines: preserve, parentHorizontalFlex: horizontalFlex };
+
   if (/^H[1-6]$/.test(tag)) {
-    const text = inlineChildren(el, ctx).trim();
-    return text ? [`h${tag[1]}. ${text}`] : [];
+    const text = inlineChildren(el, childCtx).trim();
+    return text ? [`h${tag[1]}. ${styled(el, text, { skipBold: true })}`] : [];
   }
   switch (tag) {
     case "HR":
       return ["----"];
     case "UL":
     case "OL":
-      return [listToWiki(el, "", ctx)];
+      return [listToWiki(el, "", { ...childCtx, parentHorizontalFlex: false })];
     case "TABLE":
       return [tableToWiki(el)];
-    case "PRE":
-      return [`{noformat}\n${preText(el)}\n{noformat}`];
+    case "PRE": {
+      const lang = codeLangOf(el);
+      const body = extractPreformattedText(el);
+      return lang ? [`{code:${lang}}\n${body}\n{code}`] : [`{noformat}\n${body}\n{noformat}`];
+    }
     case "BLOCKQUOTE": {
-      const inner = convertBlocks(el, ctx).join("\n\n");
+      const inner = convertBlocks(el, { ...childCtx, parentHorizontalFlex: false }).join("\n\n");
       if (!inner.trim()) return [];
       return inner.includes("\n") ? [`{quote}\n${inner}\n{quote}`] : [`bq. ${inner}`];
     }
     case "DIV": {
       const cls = el.classList;
-      if (cls.contains("code") && cls.contains("panel")) {
+      if (cls?.contains("code") && cls.contains("panel")) {
         const pre = el.querySelector("pre");
-        const lang = [...(pre?.classList ?? [])].find((c) => c.startsWith("code-"))?.slice(5);
-        return [`{code${lang ? `:${lang}` : ""}}\n${pre ? preText(pre) : el.textContent ?? ""}\n{code}`];
+        const lang = codeLangOf(pre ?? el);
+        const body = pre ? extractPreformattedText(pre) : extractPreformattedText(el);
+        return [`{code${lang ? `:${lang}` : ""}}\n${body}\n{code}`];
       }
-      if (cls.contains("preformatted") && cls.contains("panel")) {
+      if (cls?.contains("preformatted") && cls.contains("panel")) {
         const pre = el.querySelector("pre");
-        return [`{noformat}\n${pre ? preText(pre) : el.textContent ?? ""}\n{noformat}`];
+        const body = pre ? extractPreformattedText(pre) : extractPreformattedText(el);
+        return [`{noformat}\n${body}\n{noformat}`];
       }
-      if (cls.contains("panel")) {
+      if (cls?.contains("panel")) {
         const header = el.querySelector(":scope > .panelHeader");
         const content = el.querySelector(":scope > .panelContent") ?? el;
         const title = header?.textContent?.trim();
-        const inner = convertBlocks(content, ctx).join("\n\n");
+        const inner = convertBlocks(content, { ...childCtx, parentHorizontalFlex: false }).join("\n\n");
         return [`{panel${title ? `:title=${title}` : ""}}\n${inner}\n{panel}`];
       }
-      return convertBlocks(el, ctx);
+      const blocks = convertBlocks(el, childCtx);
+      return applyBlockStyles(el, blocks);
     }
-    default:
-      return convertBlocks(el, ctx);
+    default: {
+      const blocks = convertBlocks(el, childCtx);
+      return applyBlockStyles(el, blocks);
+    }
   }
 }
 
-function preText(pre: Element): string {
-  return (pre.textContent ?? "").replace(/\n$/, "");
+function isBlockMacroOrStructure(block: string): boolean {
+  return (
+    /^\{(?:code|noformat|quote|panel)\b/.test(block) ||
+    /^(?:h[1-6]\.|bq\.|\|\||\|)|^----$/.test(block) ||
+    /^(?:\*+|#+|-+)\s/.test(block)
+  );
+}
+
+/** 块级容器（`<div>`/`<p>`）自身携带的 `style` 同样需映射到内容行上，避免粘贴的样式段落退化成纯文本。 */
+function applyBlockStyles(el: HTMLElement, blocks: string[]): string[] {
+  if (blocks.length === 0) return blocks;
+  return blocks.map((block) => (isBlockMacroOrStructure(block) ? block : styled(el, block)));
+}
+
+function extractNestedLists(node: Node, holder: HTMLElement, nested: HTMLElement[]) {
+  node.childNodes.forEach((child) => {
+    if (isElement(child) && (child.tagName === "UL" || child.tagName === "OL")) {
+      nested.push(child);
+      return;
+    }
+    if (isElement(child) && (child.tagName === "DIV" || child.tagName === "P") && !isJiraSpecialDiv(child) && child.querySelector("ul, ol")) {
+      extractNestedLists(child, holder, nested);
+      return;
+    }
+    holder.appendChild(child.cloneNode(true));
+  });
+}
+
+function joinListItemBlocks(blocks: string[]): string {
+  if (blocks.length === 0) return "";
+  let out = "";
+  for (let i = 0; i < blocks.length; i++) {
+    const part = blocks[i];
+    const isCodeLike = /^\{(?:code|noformat)\b/.test(part);
+    const cleaned = isCodeLike ? part : part.replace(/\n\s*\n/g, "\n");
+    if (i === 0) {
+      out = cleaned;
+    } else if (isBlockMacroOrStructure(part) || isBlockMacroOrStructure(blocks[i - 1])) {
+      out += `\n${cleaned}`;
+    } else {
+      out += ` ${cleaned}`;
+    }
+  }
+  return out;
 }
 
 function listToWiki(list: HTMLElement, prefix: string, ctx: Ctx): string {
   // class="alternate" 是用“-”写的列表（显示为短横线）
-  const marker = prefix + (list.tagName === "OL" ? "#" : list.classList.contains("alternate") && !prefix ? "-" : "*");
+  const marker = prefix + (list.tagName === "OL" ? "#" : list.classList?.contains("alternate") && !prefix ? "-" : "*");
   const lines: string[] = [];
   for (const li of Array.from(list.children)) {
     if (li.tagName === "UL" || li.tagName === "OL") {
@@ -124,14 +244,15 @@ function listToWiki(list: HTMLElement, prefix: string, ctx: Ctx): string {
       continue;
     }
     const nested: HTMLElement[] = [];
-    const holder = document.createElement("div");
-    li.childNodes.forEach((child) => {
-      if (child instanceof HTMLElement && (child.tagName === "UL" || child.tagName === "OL")) nested.push(child);
-      else holder.appendChild(child.cloneNode(true));
-    });
-    // 列表项内的换行写成续行；空行会结束列表，多个段落用空格连接
-    const text = convertBlocks(holder, ctx).join(" ").replace(/\n\s*\n/g, "\n");
-    lines.push(`${marker} ${text}`);
+    const ownerDoc = list.ownerDocument ?? document;
+    const holder = ownerDoc.createElement("div");
+    extractNestedLists(li, holder, nested);
+    const liEl = li as HTMLElement;
+    const blocks = applyBlockStyles(liEl, convertBlocks(holder, ctx));
+    const text = joinListItemBlocks(blocks);
+    if (text.trim() || nested.length === 0) {
+      lines.push(`${marker} ${text}`);
+    }
     for (const sub of nested) lines.push(listToWiki(sub, marker, ctx));
   }
   return lines.join("\n");
@@ -147,7 +268,9 @@ function tableToWiki(table: HTMLElement): string {
         if (cell.tagName !== "TD" && cell.tagName !== "TH") continue;
         const sep = cell.tagName === "TH" ? "||" : "|";
         // 单元格内可以续行，但不能有空行（会结束表格）
-        const content = convertBlocks(cell, { inTable: true }).join("\n").replace(/\n\s*\n/g, "\n").trim();
+        const cellEl = cell as HTMLElement;
+        const blocks = applyBlockStyles(cellEl, convertBlocks(cellEl, { inTable: true, preserveNewlines: false, parentHorizontalFlex: false }));
+        const content = blocks.join("\n").replace(/\n\s*\n/g, "\n").trim();
         line += `${sep}${content || " "}`;
         lastSep = sep;
       }
@@ -164,96 +287,131 @@ function inlineChildren(el: Node, ctx: Ctx): string {
 }
 
 function inlineToWiki(node: Node, ctx: Ctx): string {
-  if (node.nodeType === Node.TEXT_NODE) {
+  if (node.nodeType === 3) {
+    const raw = node.textContent ?? "";
+    if (ctx.preserveNewlines) {
+      const normalized = raw.replace(/\r\n?/g, "\n").replace(/[ \t\f]+/g, " ");
+      return escapeText(normalized, ctx);
+    }
     // 只合并普通空白；不间断空格（&nbsp;）原样保留
-    return escapeText((node.textContent ?? "").replace(/[ \t\r\n\f]+/g, " "), ctx);
+    return escapeText(raw.replace(/[ \t\r\n\f]+/g, " "), ctx);
   }
-  if (!(node instanceof HTMLElement)) return "";
+  if (!isElement(node)) return "";
   const el = node;
   const tag = el.tagName;
-  // 块级元素出现在行内上下文（例如列表项里的段落）时按文本处理
-  if (BLOCK_TAGS.has(tag)) return " " + convertBlocks(el, ctx).join(" ") + " ";
+  const preserve = ctx.preserveNewlines || preservesNewlines(styleProp(el, "whiteSpace", "white-space"));
+  const horizontalFlex = isHorizontalFlex(styleProp(el, "display", "display"), styleProp(el, "flexDirection", "flex-direction"));
+  const childCtx: Ctx = { ...ctx, preserveNewlines: preserve, parentHorizontalFlex: horizontalFlex };
+
+  // 块级元素出现在行内上下文时按文本处理；行内显示的 <div>/<p> 直接按行内容器处理并保留其样式
+  if (BLOCK_TAGS.has(tag)) {
+    if (!isBlockElement(el, ctx)) {
+      return styled(el, inlineChildren(el, childCtx));
+    }
+    return " " + applyBlockStyles(el, convertBlocks(el, childCtx)).join(" ") + " ";
+  }
+
   switch (tag) {
     case "BR":
       return "\n";
     case "B":
     case "STRONG":
-      return wrap("*", inlineChildren(el, ctx));
+      return styled(el, wrap("*", inlineChildren(el, childCtx)), { skipBold: true });
     case "EM":
     case "I":
-      return wrap("_", inlineChildren(el, ctx));
+      return styled(el, wrap("_", inlineChildren(el, childCtx)), { skipItalic: true });
     case "INS":
     case "U":
-      return wrap("+", inlineChildren(el, ctx));
+      return styled(el, wrap("+", inlineChildren(el, childCtx)), { skipUnderline: true });
     case "DEL":
     case "S":
     case "STRIKE":
-      return wrap("-", inlineChildren(el, ctx));
+      return styled(el, wrap("-", inlineChildren(el, childCtx)), { skipStrike: true });
     case "SUP":
-      return wrap("^", inlineChildren(el, ctx));
+      return wrap("^", inlineChildren(el, childCtx));
     case "SUB":
-      return wrap("~", inlineChildren(el, ctx));
+      return wrap("~", inlineChildren(el, childCtx));
     case "CITE":
-      return wrap("??", inlineChildren(el, ctx));
+      return wrap("??", inlineChildren(el, childCtx));
     case "TT":
     case "CODE":
-      return wrap("{{", (el.textContent ?? "").replace(/[{}]/g, (c) => `\\${c}`));
+    case "KBD":
+    case "SAMP":
+    case "VAR": {
+      const rawCode = extractPreformattedText(el).replace(/[{}]/g, (c) => `\\${c}`);
+      const safeCode = ctx.inTable ? rawCode.replace(/\|/g, "\\|") : rawCode;
+      return styled(el, wrap("{{", safeCode), { skipCode: true, skipColor: true });
+    }
     case "FONT":
-      return colored(el.getAttribute("color"), inlineChildren(el, ctx));
+      return styled(el, colored(el.getAttribute("color"), inlineChildren(el, childCtx)), { skipColor: true });
     case "IMG":
       return imageToWiki(el as HTMLImageElement);
     case "A":
-      return linkToWiki(el as HTMLAnchorElement, ctx);
+      return linkToWiki(el as HTMLAnchorElement, childCtx);
+    case "INPUT":
+      if (el.getAttribute("type")?.toLowerCase() === "checkbox") {
+        return el.hasAttribute("checked") ? "☑ " : "☐ ";
+      }
+      return "";
     case "SCRIPT":
     case "STYLE":
       return "";
     default:
-      return styled(el, inlineChildren(el, ctx));
+      return styled(el, inlineChildren(el, childCtx));
   }
 }
 
-/** 粘贴进来的内容常用 style 表达格式（如 <span style="font-weight:bold">）。 */
-function styled(el: HTMLElement, inner: string): string {
-  const style = el.style;
+interface StyleSkip {
+  skipBold?: boolean;
+  skipItalic?: boolean;
+  skipUnderline?: boolean;
+  skipStrike?: boolean;
+  skipCode?: boolean;
+  skipColor?: boolean;
+}
+
+/** 粘贴进来的内容常用 style 表达格式（如 `<span style="font-weight:bold">` 或 `<div style="font-family:Menlo">`）。 */
+function styled(el: HTMLElement, inner: string, skip: StyleSkip = {}): string {
+  if (!inner.trim()) return inner;
   let out = inner;
-  if (style.color) out = colored(style.color, out);
-  if (style.fontWeight === "bold" || Number(style.fontWeight) >= 600) out = wrap("*", out);
-  if (style.fontStyle === "italic") out = wrap("_", out);
-  if (style.textDecorationLine?.includes("underline") || style.textDecoration?.includes("underline")) out = wrap("+", out);
-  if (style.textDecorationLine?.includes("line-through") || style.textDecoration?.includes("line-through")) out = wrap("-", out);
+  const fontFamily = styleProp(el, "fontFamily", "font-family");
+  const fontWeight = styleProp(el, "fontWeight", "font-weight");
+  const fontStyle = styleProp(el, "fontStyle", "font-style");
+  const deco = `${styleProp(el, "textDecorationLine", "text-decoration-line")} ${styleProp(el, "textDecoration", "text-decoration")}`.toLowerCase();
+  const color = styleProp(el, "color", "color");
+
+  if (!skip.skipCode && isMonospaceFont(fontFamily)) {
+    out = wrap("{{", out);
+  }
+  if (!skip.skipStrike && deco.includes("line-through")) out = wrap("-", out);
+  if (!skip.skipUnderline && deco.includes("underline")) out = wrap("+", out);
+  if (!skip.skipItalic && isItalicStyle(fontStyle)) out = wrap("_", out);
+  if (!skip.skipBold && isBoldWeight(fontWeight)) out = wrap("*", out);
+  if (!skip.skipColor && color) out = colored(color, out);
   return out;
 }
 
 function colored(color: string | null, inner: string): string {
-  const hex = color ? toHex(color) : null;
-  if (!hex || !inner.trim() || hex === "#000000" || hex === "#333333") return inner;
+  const hex = parseCssColorToHex(color);
+  if (!hex || !inner.trim() || !isMeaningfulTextColor(hex)) return inner;
   return `{color:${hex}}${inner}{color}`;
-}
-
-/** Jira 只接受 #rrggbb 或颜色名，rgb() 需要转换。 */
-function toHex(color: string): string | null {
-  const c = color.trim().toLowerCase();
-  if (/^#[0-9a-f]{6}$/.test(c)) return c;
-  if (/^#[0-9a-f]{3}$/.test(c)) return `#${[...c.slice(1)].map((d) => d + d).join("")}`;
-  const rgb = c.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if (rgb) return `#${rgb.slice(1, 4).map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`;
-  if (/^[a-z]+$/.test(c)) return c;
-  return null;
 }
 
 function linkToWiki(a: HTMLAnchorElement, ctx: Ctx): string {
   // @提及
-  if (a.classList.contains("user-hover") && a.getAttribute("rel")) return `[~${a.getAttribute("rel")}]`;
-  if (a.dataset.username) return `[~${a.dataset.username}]`;
+  if (a.classList?.contains("user-hover") && a.getAttribute("rel")) return `[~${a.getAttribute("rel")}]`;
+  if (a.dataset?.username) return `[~${a.dataset.username}]`;
   // 拖进编辑器、待上传的附件
-  if (a.dataset.attachment) return `[^${a.dataset.attachment}]`;
+  if (a.dataset?.attachment) return `[^${a.dataset.attachment}]`;
   // 问题键会被 Jira 自动链接
-  if (a.classList.contains("issue-link") && a.dataset.issueKey && (a.textContent ?? "").trim() === a.dataset.issueKey) return a.dataset.issueKey;
+  if (a.classList?.contains("issue-link") && a.dataset?.issueKey && (a.textContent ?? "").trim() === a.dataset.issueKey) return a.dataset.issueKey;
   // 附件图片外面包着的预览链接
   if (a.querySelector("img")) return inlineChildren(a, ctx);
   const href = a.getAttribute("href");
   const text = inlineChildren(a, ctx).trim();
-  if (!href || href.startsWith("#")) return text;
+  if (!href || href.startsWith("#") || href.startsWith("ws://")) {
+    return styled(a, text, { skipUnderline: true, skipColor: true });
+  }
   // 自动识别的网址：链接文字就是地址本身
   const raw = (a.textContent ?? "").trim();
   if (!raw || raw === href || safeDecode(raw) === safeDecode(href)) return `[${href}]`;
@@ -269,10 +427,10 @@ function safeDecode(url: string): string {
 }
 
 function imageToWiki(img: HTMLImageElement): string {
-  const filename = img.dataset.filename;
+  const filename = img.dataset?.filename;
   const src = img.getAttribute("src") ?? "";
   // 缩略图，或 !图片|width=…,height=…! 指定的尺寸
-  const params = img.dataset.thumb
+  const params = img.dataset?.thumb
     ? ["thumbnail"]
     : (["width", "height"] as const).flatMap((k) => (img.getAttribute(k) ? [`${k}=${img.getAttribute(k)}`] : []));
   const suffix = params.length ? `|${params.join(",")}` : "";
@@ -283,23 +441,37 @@ function imageToWiki(img: HTMLImageElement): string {
   return "";
 }
 
-function wrap(mark: string, inner: string): string {
-  if (!inner.trim()) return inner;
-  const lead = inner.match(/^\s*/)![0];
-  const trail = inner.match(/\s*$/)![0];
-  const core = inner.slice(lead.length, inner.length - trail.length);
+function wrapSingleLine(mark: string, text: string): string {
+  if (!text.trim()) return text;
+  const lead = text.match(/^\s*/)![0];
+  const trail = text.match(/\s*$/)![0];
+  const core = text.slice(lead.length, text.length - trail.length);
   return `${lead}${OPEN}${mark}${OPEN}${core}${CLOSE}${mark}${CLOSE}${trail}`;
 }
 
-const WORD = /[\p{L}\p{N}]/u;
+function wrap(mark: string, inner: string): string {
+  if (!inner.trim()) return inner;
+  if (!inner.includes("\n")) return wrapSingleLine(mark, inner);
+  // Jira 行内修饰符跨行易失效，按行分别包裹
+  return inner
+    .split("\n")
+    .map((line) => (line.trim() ? wrapSingleLine(mark, line) : line))
+    .join("\n");
+}
+
+/** Jira Server 词边界：仅 ASCII 空白与 ASCII 标点可省略花括号；汉字、全角中文标点、NBSP、Emoji 等均需升级 `{*}`。 */
+const ASCII_BOUNDARY = /^[ \t\r\n\f!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
+
+function needsBracesAdjacent(ch: string): boolean {
+  return ch !== "" && !ASCII_BOUNDARY.test(ch);
+}
 
 /** 起止符号不同的标记：{{等宽}} */
 const CLOSING: Record<string, string> = { "{{": "}}" };
 
-/** 把占位的格式标记落实为 *x*，或在紧挨文字时写成 {*}x{*}。 */
+/** 把占位的格式标记落实为 *x*，或在紧挨非 ASCII 边界字符时写成 {*}x{*}。 */
 function resolveMarks(text: string): string {
   const pattern = new RegExp(`${OPEN}([^${OPEN}]+?)${OPEN}`, "g");
-  // 先找出每对标记，判断两侧字符
   let out = text;
   for (;;) {
     const open = pattern.exec(out);
@@ -314,7 +486,7 @@ function resolveMarks(text: string): string {
     }
     const before = visibleBefore(out, open.index);
     const after = visibleAfter(out, closeAt + closeToken.length);
-    const braces = (before !== "" && WORD.test(before)) || (after !== "" && WORD.test(after));
+    const braces = needsBracesAdjacent(before) || needsBracesAdjacent(after);
     const closing = CLOSING[mark] ?? mark;
     const left = braces ? `{${mark}}` : mark;
     const right = braces ? `{${closing}}` : closing;

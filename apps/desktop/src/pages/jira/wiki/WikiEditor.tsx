@@ -22,6 +22,7 @@ import { assetUrl, systemPath } from "../../../lib/asset";
 import { usePageActive } from "../../../state/nav";
 import { useSettings } from "../../../state/settings";
 import { FILE_DROP_EVENT } from "../../../components/FileDropLayer";
+import { looksLikeMarkdown, markdownToCleanHtml, normalizePastedHtml } from "../../../lib/richPaste";
 import { htmlToWiki } from "./htmlToWiki";
 import { markAttachmentImages, unsupportedContent } from "./prepare";
 
@@ -201,8 +202,11 @@ export function WikiEditor(props: Props) {
     return mode === "text" ? (textRef.current?.value ?? value) : (emitted.current ?? value);
   };
 
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+
   useEffect(() => () => {
-    void flush();
+    void flushRef.current();
   }, []);
 
   useEffect(() => {
@@ -347,9 +351,26 @@ export function WikiEditor(props: Props) {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
     const range = sel.getRangeAt(0);
-    const el = document.createElement(tag);
-    el.appendChild(range.extractContents());
-    range.insertNode(el);
+    const fragment = range.extractContents();
+    // 跨段落选区如果直接塞进 <code> 会把多段压扁，退回按内联片段安全包裹
+    const hasBlocks = Boolean(fragment.querySelector("p, div, li, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre, table"));
+    if (hasBlocks) {
+      const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+      const texts: Text[] = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent?.trim()) texts.push(node as Text);
+      }
+      for (const textNode of texts) {
+        const wrapper = document.createElement(tag);
+        textNode.parentNode?.insertBefore(wrapper, textNode);
+        wrapper.appendChild(textNode);
+      }
+      range.insertNode(fragment);
+    } else {
+      const el = document.createElement(tag);
+      el.appendChild(fragment);
+      range.insertNode(el);
+    }
     sel.removeAllRanges();
     schedule();
   };
@@ -370,12 +391,19 @@ export function WikiEditor(props: Props) {
     }
     const html = e.clipboardData.getData("text/html");
     if (html) {
+      // 规范化外部 HTML（消除行内 <div>、white-space: pre、style 样式失真），让编辑器内所见即最终生成的 Jira wiki 格式
+      const clean = normalizePastedHtml(html, { target: "jira" });
+      if (clean) {
+        e.preventDefault();
+        document.execCommand("insertHTML", false, clean);
+        schedule();
+        return;
+      }
+    }
+    const plain = e.clipboardData.getData("text/plain");
+    if (plain && looksLikeMarkdown(plain)) {
       e.preventDefault();
-      // 只保留结构和基本格式，去掉网页、Office 带来的样式和脚本
-      const clean = DOMPurify.sanitize(html, {
-        ALLOWED_TAGS: ["p", "div", "br", "b", "strong", "i", "em", "u", "ins", "s", "del", "strike", "sup", "sub", "code", "tt", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th", "td", "a", "blockquote", "hr", "span", "font"],
-        ALLOWED_ATTR: ["href", "style", "color"],
-      });
+      const clean = markdownToCleanHtml(plain, { target: "jira", breaks: true });
       document.execCommand("insertHTML", false, clean);
       schedule();
     }

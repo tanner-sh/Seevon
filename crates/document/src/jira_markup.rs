@@ -8,8 +8,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 const OPEN: char = '\u{e000}';
 const CLOSE: char = '\u{e001}';
 
-/// 用内部哨兵包裹待解析的 Jira 行内修饰符（如 `*`、`_`、`+`、`-`、`^`、`~`、`{{`）。
-pub fn wrap_inline_mark(mark: &str, text: &str) -> String {
+fn wrap_single_line(mark: &str, text: &str) -> String {
     let core = text.trim();
     if core.is_empty() {
         return text.to_string();
@@ -19,6 +18,27 @@ pub fn wrap_inline_mark(mark: &str, text: &str) -> String {
     let leading = &text[..lead_len];
     let trailing = &text[text.len() - trail_len..];
     format!("{leading}{OPEN}{mark}{OPEN}{core}{CLOSE}{mark}{CLOSE}{trailing}")
+}
+
+/// 用内部哨兵包裹待解析的 Jira 行内修饰符（如 `*`、`_`、`+`、`-`、`^`、`~`、`{{`）。
+/// 若内容跨越多行，按非空行分别包裹，避免 Jira 行内标记跨行失效。
+pub fn wrap_inline_mark(mark: &str, text: &str) -> String {
+    if text.trim().is_empty() {
+        return text.to_string();
+    }
+    if !text.contains('\n') {
+        return wrap_single_line(mark, text);
+    }
+    text.split('\n')
+        .map(|line| wrap_single_line(mark, line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Jira Server 词边界：仅 ASCII 空白与 ASCII 标点允许省略花括号；
+/// 汉字、字母、数字、全角中文标点（`（` `）` `，` `：` `。` 等）、NBSP 与 Emoji 均需升级为 `{*}`/`{{{}}}`。
+fn needs_braces_adjacent(ch: char) -> bool {
+    !ch.is_ascii_whitespace() && !ch.is_ascii_punctuation()
 }
 
 /// 根据两侧紧邻的可见字符，将哨兵包裹的修饰符自动解析为普通标记或 `{mark}` 花括号形式。
@@ -63,7 +83,7 @@ pub fn resolve_inline_marks(text: &str) -> String {
         let before = first_visible(chars[..start].iter().rev().copied());
         let after = first_visible(chars[close_pos + close_token.len()..].iter().copied());
         let needs_braces =
-            before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric);
+            before.is_some_and(needs_braces_adjacent) || after.is_some_and(needs_braces_adjacent);
         let right = if mark == "{{" { "}}" } else { mark.as_str() };
         let open_rep: Vec<char> = if needs_braces {
             format!("{{{mark}}}")
@@ -439,10 +459,11 @@ fn render_events(events: &[Event<'_>]) -> String {
                 }
             }
             Event::Code(c) => {
+                let escaped_braces = c.replace('{', "\\{").replace('}', "\\}");
                 let code_text = if in_table_cell {
-                    c.replace('|', "\\|")
+                    escaped_braces.replace('|', "\\|")
                 } else {
-                    c.to_string()
+                    escaped_braces
                 };
                 let wrapped = wrap_inline_mark("{{", &code_text);
                 push_inline(&mut inline_buf, &mut inline_stack, &wrapped);
@@ -593,6 +614,25 @@ fn check(a: &str) -> bool {
         assert!(
             jira.contains("{code:rust}\nfn check(a: &str) -> bool {\n    // 代码块内 *不转义* 且保留原样\n    !a.is_empty()\n}\n{code}"),
             "{jira}"
+        );
+    }
+
+    #[test]
+    fn upgrades_cjk_punctuation_adjacent_marks_and_escapes_inline_code_braces() {
+        let md = "1. **完整报错信息**（文档里被截断）：\n2. （`origin/main`）与 `{asset_category}`";
+        let jira = markdown_to_jira_markup(md);
+        assert!(
+            jira.contains("# {*}完整报错信息{*}（文档里被截断）："),
+            "{jira}"
+        );
+        assert!(
+            jira.contains("（{{{}origin/main{}}}）与 {{\\{asset_category\\}}}"),
+            "{jira}"
+        );
+        // 跨行加粗按行分别包裹，避免 Jira 跨行修饰符失效
+        assert_eq!(
+            resolve_inline_marks(&wrap_inline_mark("*", "第一行\n第二行")),
+            "*第一行*\n*第二行*"
         );
     }
 }

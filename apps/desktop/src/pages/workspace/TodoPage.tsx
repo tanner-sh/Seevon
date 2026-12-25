@@ -39,6 +39,7 @@ import {
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
 import { CreateIssueDialog } from "../jira/CreateIssueDialog";
+import { markdownToJiraWiki } from "../jira/wiki/htmlToWiki";
 import { DelegateTaskGate, TaskStatusPillGate } from "../../components/DelegateTaskGate";
 import { Picker } from "../jira/fieldForm";
 import { Backlinks } from "./Backlinks";
@@ -384,7 +385,10 @@ export function TodoPage() {
       )}
       {promoting && (
         <CreateIssueDialog
-          initial={{ summary: promoting.title, description: promoting.notes }}
+          initial={{
+            summary: promoting.title,
+            description: promoting.markdownNotes ? markdownToJiraWiki(promoting.notes) : promoting.notes,
+          }}
           onClose={() => setPromoting(null)}
           onCreated={async (key) => {
             const todo = promoting;
@@ -958,7 +962,10 @@ function TodoDetail({ todo, delegatedTask, onSaved, onDeleted }: { todo: Todo; d
       )}
       {promoting && (
         <CreateIssueDialog
-          initial={{ summary: draft.title, description: draft.notes }}
+          initial={{
+            summary: draft.title,
+            description: draft.markdownNotes ? markdownToJiraWiki(draft.notes) : draft.notes,
+          }}
           onClose={() => setPromoting(false)}
           onCreated={(key) => {
             setPromoting(false);

@@ -211,9 +211,8 @@ export function DocPane({ docId, onDeleted, header, actions, footer }: Props) {
             setActionError(`创建待办失败：${errorMessage(e)}`);
           }
         }}
-        onCreateIssue={(text, insert) => {
-          const [first, ...rest] = text.split("\n");
-          setIssueDraft({ summary: first.trim(), description: rest.join("\n").trim(), insert });
+        onCreateIssue={(draft, insert) => {
+          setIssueDraft({ summary: draft.summary, description: draft.description, insert });
         }}
       />
       {saveError && <ErrorBox message={`保存失败：${saveError}`} onRetry={() => void flush()} />}

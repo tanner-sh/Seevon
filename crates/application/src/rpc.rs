@@ -121,14 +121,98 @@ fn target_page_id_param(params: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn apply_jira_fields_markdown(mut fields: Value, markdown: bool) -> Value {
-    if markdown
-        && let Some(desc) = fields
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    {
-        fields["description"] = Value::String(seevon_document::markdown_to_jira_markup(&desc));
+enum JiraMarkdownFieldsScope<'a> {
+    EditIssue(&'a str),
+    CreateIssue,
+    Transition(&'a str, &'a str),
+}
+
+fn has_custom_string_fields(fields: &Value) -> bool {
+    fields.as_object().is_some_and(|map| {
+        map.iter()
+            .any(|(k, v)| k.starts_with("customfield_") && v.is_string())
+    })
+}
+
+async fn apply_jira_fields_markdown(
+    ctx: &AppContext,
+    mut fields: Value,
+    markdown: bool,
+    scope: JiraMarkdownFieldsScope<'_>,
+) -> Value {
+    if !markdown {
+        return fields;
+    }
+    let Some(map) = fields.as_object_mut() else {
+        return fields;
+    };
+    for key in ["description", "environment"] {
+        if let Some(raw) = map.get(key).and_then(Value::as_str).map(str::to_string) {
+            map.insert(
+                key.to_string(),
+                Value::String(seevon_document::markdown_to_jira_markup(&raw)),
+            );
+        }
+    }
+    if !has_custom_string_fields(&Value::Object(map.clone())) {
+        return fields;
+    }
+    // 仅对字段元数据确认属于 textarea 的自定义多行字段做 Markdown 转换，避免误伤日期、Epic 链接或单行文本
+    let textarea_keys: std::collections::HashSet<String> = match (ctx.jira(), scope) {
+        (Ok(jira), JiraMarkdownFieldsScope::EditIssue(key)) => jira
+            .edit_fields(key)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| f.kind == "textarea")
+            .map(|f| f.key)
+            .collect(),
+        (Ok(jira), JiraMarkdownFieldsScope::CreateIssue) => {
+            let project_key = map
+                .get("project")
+                .and_then(|p| p.get("key"))
+                .and_then(Value::as_str);
+            let issue_type_id = map
+                .get("issuetype")
+                .and_then(|t| t.get("id"))
+                .and_then(Value::as_str);
+            match (project_key, issue_type_id) {
+                (Some(proj), Some(itype)) => jira
+                    .create_fields(proj, itype)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|f| f.kind == "textarea")
+                    .map(|f| f.key)
+                    .collect(),
+                _ => std::collections::HashSet::new(),
+            }
+        }
+        (Ok(jira), JiraMarkdownFieldsScope::Transition(key, transition_id)) => jira
+            .transitions(key)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.id == transition_id)
+            .map(|t| {
+                t.fields
+                    .into_iter()
+                    .filter(|f| f.kind == "textarea")
+                    .map(|f| f.key)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => std::collections::HashSet::new(),
+    };
+    for key in textarea_keys {
+        if key.starts_with("customfield_")
+            && let Some(raw) = map.get(&key).and_then(Value::as_str).map(str::to_string)
+        {
+            map.insert(
+                key,
+                Value::String(seevon_document::markdown_to_jira_markup(&raw)),
+            );
+        }
     }
     fields
 }
@@ -810,10 +894,7 @@ async fn dispatch_inner(
             let key = req_str(&params, "key")?;
             let transition_id = req_str(&params, "transitionId")?;
             let markdown = opt_bool(&params, "markdown", false);
-            let fields = apply_jira_fields_markdown(
-                params.get("fields").cloned().unwrap_or_else(|| json!({})),
-                markdown,
-            );
+            let raw_fields = params.get("fields").cloned().unwrap_or_else(|| json!({}));
             let comment = opt_str(&params, "comment").map(|c| {
                 if markdown && !c.trim().is_empty() {
                     seevon_document::markdown_to_jira_markup(&c)
@@ -832,6 +913,13 @@ async fn dispatch_inner(
                 &key,
                 &format!("流转状态 -> {transition_id}"),
             )?;
+            let fields = apply_jira_fields_markdown(
+                ctx,
+                raw_fields,
+                markdown,
+                JiraMarkdownFieldsScope::Transition(&key, &transition_id),
+            )
+            .await;
             let issue = jira_ops::transition_issue(
                 ctx,
                 &key,
@@ -967,8 +1055,7 @@ async fn dispatch_inner(
                 .get("fields")
                 .cloned()
                 .ok_or_else(|| Error::Other("缺少 fields".into()))?;
-            let fields =
-                apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
+            let markdown = opt_bool(&params, "markdown", false);
             let attachments: Vec<String> = params
                 .get("attachments")
                 .filter(|v| !v.is_null())
@@ -981,6 +1068,13 @@ async fn dispatch_inner(
                 "jira:new",
                 "创建 Jira 问题",
             )?;
+            let fields = apply_jira_fields_markdown(
+                ctx,
+                raw_fields,
+                markdown,
+                JiraMarkdownFieldsScope::CreateIssue,
+            )
+            .await;
             out(jira_ops::create_issue(ctx, fields, &attachments).await?)
         }
         "jira_update_issue" => {
@@ -989,13 +1083,19 @@ async fn dispatch_inner(
                 .get("fields")
                 .cloned()
                 .ok_or_else(|| Error::Other("缺少 fields".into()))?;
-            let fields =
-                apply_jira_fields_markdown(raw_fields, opt_bool(&params, "markdown", false));
+            let markdown = opt_bool(&params, "markdown", false);
             guard(
                 RiskLevel::ExternalWrite(Service::Jira),
                 &key,
                 "更新 Jira 问题字段",
             )?;
+            let fields = apply_jira_fields_markdown(
+                ctx,
+                raw_fields,
+                markdown,
+                JiraMarkdownFieldsScope::EditIssue(&key),
+            )
+            .await;
             let jira = ctx.jira()?;
             jira.update_issue(&key, fields).await?;
             let issue = jira_ops::load_issue(ctx, &jira, &key).await?;
@@ -1294,12 +1394,13 @@ async fn dispatch_inner(
             let id = wiki_ops::resolve_page_id(ctx, &page).await?;
             let parent = opt_str(&params, "parent");
             let text = req_str(&params, "text")?;
+            let markdown = opt_bool(&params, "markdown", false);
             guard(
                 RiskLevel::ExternalWrite(Service::Confluence),
                 &id,
                 "发表 Wiki 评论",
             )?;
-            out(wiki_ops::wiki_add_comment(ctx, &id, parent.as_deref(), &text).await?)
+            out(wiki_ops::wiki_add_comment(ctx, &id, parent.as_deref(), &text, markdown).await?)
         }
         "wiki_set_task" => {
             let page = req_str(&params, "page")?;
@@ -3769,6 +3870,211 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(jobs.as_array().unwrap()[0]["name"], "clippy");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn jira_custom_textarea_and_wiki_markdown_comment_rpc_work() {
+        let captured_bodies = Arc::new(StdMutex::new(Vec::<(String, String)>::new()));
+        let captured_srv = captured_bodies.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                    }
+                    if let Some(hend) = header_end {
+                        let head_str = String::from_utf8_lossy(&buf[..hend]);
+                        let cl = head_str
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= hend + cl {
+                            break;
+                        }
+                    }
+                }
+                let Some(hend) = header_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..hend]).into_owned();
+                let first_line = head.lines().next().unwrap_or("").to_string();
+                let body_str = String::from_utf8_lossy(&buf[hend..]).into_owned();
+                captured_srv
+                    .lock()
+                    .unwrap()
+                    .push((first_line.clone(), body_str));
+
+                let out_json = if first_line.starts_with("GET /rest/api/2/issue/SV-200?expand=editmeta") {
+                    json!({
+                        "key": "SV-200",
+                        "fields": {},
+                        "editmeta": {
+                            "fields": {
+                                "description": { "name": "描述", "required": false, "schema": { "type": "string", "system": "description" } },
+                                "environment": { "name": "环境", "required": false, "schema": { "type": "string", "system": "environment" } },
+                                "customfield_20001": { "name": "根因分析", "required": false, "schema": { "type": "string", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textarea" } },
+                                "customfield_20002": { "name": "分支名", "required": false, "schema": { "type": "string", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:textfield" } }
+                            }
+                        }
+                    })
+                } else if first_line.starts_with("PUT /rest/api/2/issue/SV-200 ") {
+                    json!({})
+                } else if first_line.starts_with("GET /rest/api/2/issue/SV-200/editmeta") {
+                    json!({ "fields": {} })
+                } else if first_line.starts_with("GET /rest/api/2/issue/SV-200?") {
+                    json!({
+                        "id": "200",
+                        "key": "SV-200",
+                        "fields": {
+                            "summary": "测试工单",
+                            "status": { "name": "进行中", "statusCategory": { "key": "indeterminate" } },
+                            "issuetype": { "name": "缺陷" },
+                            "project": { "key": "SV", "name": "Seevon" },
+                            "created": "2026-12-01T10:00:00.000+0800",
+                            "updated": "2026-12-01T10:00:00.000+0800",
+                            "comment": { "comments": [] }
+                        },
+                        "renderedFields": {},
+                        "names": {},
+                        "schema": {}
+                    })
+                } else if first_line.starts_with("GET /rest/api/2/myself") {
+                    json!({ "name": "alice", "displayName": "Alice" })
+                } else if first_line.starts_with("POST /rest/api/content ") {
+                    json!({ "id": "comment-1" })
+                } else if first_line.starts_with("GET /rest/api/content/9001/child/comment") {
+                    json!({ "results": [] })
+                } else {
+                    json!({})
+                };
+                let payload = serde_json::to_string(&out_json).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    payload
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_home(dir.path());
+        let ctx = AppContext::open(
+            paths.clone(),
+            Store::File(paths.dev_credentials_file()),
+            Arc::new(NoopEventSink),
+            false,
+        )
+        .unwrap();
+        let mut cfg = ctx.config();
+        cfg.jira.base_url = base.clone();
+        cfg.confluence.base_url = base;
+        ctx.update_config(cfg).unwrap();
+        ctx.set_secret(Service::Jira, Secret::Token, "pat-jira")
+            .unwrap();
+        ctx.set_secret(Service::Confluence, Secret::Token, "pat-wiki")
+            .unwrap();
+        let cli = CallerInfo::cli(false);
+
+        // 1. jira_update_issue(markdown: true) 转换 description、environment 及自定义 textarea，保留单行自定义字段原值
+        dispatch(
+            &ctx,
+            &cli,
+            "jira_update_issue",
+            json!({
+                "key": "SV-200",
+                "markdown": true,
+                "fields": {
+                    "description": "**主描述**（说明）",
+                    "environment": "环境 `prod_1`",
+                    "customfield_20001": "### 根因\n\n修复**补丁**（v2）",
+                    "customfield_20002": "feature_a_b_c"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+        // 2. wiki_add_comment: markdown=true 转为 Storage HTML；markdown=false 保持纯文本转义
+        dispatch(
+            &ctx,
+            &cli,
+            "wiki_add_comment",
+            json!({
+                "page": "9001",
+                "text": "结论：**已验证**\n细节：`ok`",
+                "markdown": true
+            }),
+        )
+        .await
+        .unwrap();
+        dispatch(
+            &ctx,
+            &cli,
+            "wiki_add_comment",
+            json!({
+                "page": "9001",
+                "text": "原样 **不转换** <tag>"
+            }),
+        )
+        .await
+        .unwrap();
+
+        let sent = captured_bodies.lock().unwrap().clone();
+        let put_req = sent
+            .iter()
+            .find(|(line, _)| line.starts_with("PUT /rest/api/2/issue/SV-200 "))
+            .expect("应发起 PUT 更新请求");
+        let put_json: Value = serde_json::from_str(&put_req.1).unwrap();
+        assert_eq!(put_json["fields"]["description"], "{*}主描述{*}（说明）");
+        assert_eq!(put_json["fields"]["environment"], "环境 {{prod_1}}");
+        assert!(
+            put_json["fields"]["customfield_20001"]
+                .as_str()
+                .unwrap()
+                .contains("h3. 根因")
+        );
+        assert!(
+            put_json["fields"]["customfield_20001"]
+                .as_str()
+                .unwrap()
+                .contains("修复{*}补丁{*}（v2）")
+        );
+        assert_eq!(put_json["fields"]["customfield_20002"], "feature_a_b_c");
+
+        let wiki_posts: Vec<Value> = sent
+            .iter()
+            .filter(|(line, _)| line.starts_with("POST /rest/api/content "))
+            .map(|(_, body)| serde_json::from_str(body).unwrap())
+            .collect();
+        assert_eq!(wiki_posts.len(), 2);
+        let md_storage = wiki_posts[0]["body"]["storage"]["value"].as_str().unwrap();
+        assert!(
+            md_storage.contains("<strong>已验证</strong><br />细节：<code>ok</code>"),
+            "{md_storage}"
+        );
+        let plain_storage = wiki_posts[1]["body"]["storage"]["value"].as_str().unwrap();
+        assert_eq!(plain_storage, "<p>原样 **不转换** &lt;tag&gt;</p>");
 
         srv.abort();
     }

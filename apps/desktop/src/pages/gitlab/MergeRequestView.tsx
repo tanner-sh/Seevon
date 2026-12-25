@@ -16,6 +16,7 @@ import { guarded, toast } from "../../components/Toast";
 import { copyText } from "../../lib/clipboard";
 import { formatTime } from "../../lib/format";
 import { gitlabMarkdown } from "../../lib/gitlabMarkdown";
+import { handleMarkdownTextareaPaste } from "../../lib/richPaste";
 import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useNav } from "../../state/nav";
 import { useSettings } from "../../state/settings";
@@ -900,7 +901,14 @@ function EditDialog({ mr, onClose, onSaved }: { mr: MergeRequest; onClose: () =>
       </label>
       <label className="form-field">
         <span>描述（Markdown）</span>
-        <textarea rows={10} value={description} onChange={(e) => setDescription(e.target.value)} />
+        <textarea
+          rows={10}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          onPaste={(e) => {
+            handleMarkdownTextareaPaste(e, setDescription);
+          }}
+        />
       </label>
       {mutation.error && <ExternalWriteError message={mutation.error} ambiguous={mutation.ambiguous} onVerify={() => void verifyUpdate()} verifyLabel="核对远端状态" />}
     </Modal>

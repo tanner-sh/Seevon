@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { mergeAttributes } from "@tiptap/core";
+import { DOMSerializer } from "@tiptap/pm/model";
 import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
@@ -37,7 +38,9 @@ import { ErrorBox } from "../../../components/common";
 import { FILE_DROP_EVENT } from "../../../components/FileDropLayer";
 import { DELEGATE_SELECTION_EVENT } from "../../../components/menuTargets";
 import { assetUrl, systemPath, wsAssetUrl } from "../../../lib/asset";
+import { looksLikeMarkdown, normalizePastedHtml } from "../../../lib/richPaste";
 import { useSettings } from "../../../state/settings";
+import { htmlToWiki } from "../../jira/wiki/htmlToWiki";
 import { ASSET_PREFIX, DOC_PREFIX } from "./convert";
 import { DocLinks } from "./docLinks";
 import { IssueRefs, setIssueLookupEnabled } from "./issueRefs";
@@ -54,7 +57,7 @@ interface Props {
   /** 选中文字后“转为待办” */
   onCreateTodos?: (lines: string[]) => void;
   /** 选中文字后“创建 Jira 问题” */
-  onCreateIssue?: (text: string, insertKey: (key: string) => void) => void;
+  onCreateIssue?: (draft: { summary: string; description: string }, insertKey: (key: string) => void) => void;
   /** 选中文字后“交给 Seevon 执行” */
   onDelegateSelection?: (text: string) => void;
   /** 拖入非图片文件时追加到通用附件 */
@@ -74,6 +77,7 @@ export function NoteEditor(props: Props) {
   /** 正在编辑的链接地址（工具栏中的输入框） */
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<Editor | null>(null);
   const emitted = useRef(props.value);
   const timer = useRef<number | null>(null);
   const propsRef = useRef(props);
@@ -129,14 +133,42 @@ export function NoteEditor(props: Props) {
     editorProps: {
       handlePaste: (_view, event) => {
         const files = Array.from(event.clipboardData?.files ?? []);
-        if (files.length === 0) return false;
-        const images = files.filter((f) => f.type.startsWith("image/"));
-        const others = files.filter((f) => !f.type.startsWith("image/"));
-        if (images.length === 0 && (others.length === 0 || !propsRef.current.onAttachFiles)) return false;
-        event.preventDefault();
-        if (images.length > 0) void pasteImages(images);
-        if (others.length > 0) propsRef.current.onAttachFiles?.(others);
-        return true;
+        if (files.length > 0) {
+          const images = files.filter((f) => f.type.startsWith("image/"));
+          const others = files.filter((f) => !f.type.startsWith("image/"));
+          if (images.length > 0 || (others.length > 0 && propsRef.current.onAttachFiles)) {
+            event.preventDefault();
+            if (images.length > 0) void pasteImages(images);
+            if (others.length > 0) propsRef.current.onAttachFiles?.(others);
+            return true;
+          }
+        }
+        const ed = editorRef.current;
+        if (!ed) return false;
+        const html = event.clipboardData?.getData("text/html") ?? "";
+        if (html) {
+          // 编辑器内部复制粘贴直接走 ProseMirror 原生切片，保留 [[ 文档链接与本地图片
+          if (html.includes("data-pm-slice")) return false;
+          // 仅对包含外部样式/布局（如等宽字体、white-space: pre、display: inline/flex、border-left、块级 style）的 HTML 做语义规范化
+          const needsStyleNormalize =
+            /style\s*=\s*["'][^"']*(?:font-family|white-space|display\s*:\s*(?:inline|flex)|border-left|font-weight)/i.test(html);
+          if (needsStyleNormalize) {
+            const clean = normalizePastedHtml(html, { target: "tiptap" });
+            if (clean) {
+              event.preventDefault();
+              ed.commands.insertContent(clean);
+              return true;
+            }
+          }
+          return false;
+        }
+        const plain = event.clipboardData?.getData("text/plain") ?? "";
+        if (plain && looksLikeMarkdown(plain)) {
+          event.preventDefault();
+          ed.commands.insertContent(plain, { contentType: "markdown" });
+          return true;
+        }
+        return false;
       },
       handleDrop: (_view, event) => {
         const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
@@ -174,6 +206,8 @@ export function NoteEditor(props: Props) {
       },
     },
   });
+
+  editorRef.current = editor;
 
   const flush = (ed: Editor) => {
     timer.current = null;
@@ -399,7 +433,7 @@ export function NoteEditor(props: Props) {
             type="button"
             className="btn small-btn"
             onClick={() =>
-              props.onCreateIssue!(selectedText, (key) => {
+              props.onCreateIssue!(selectedJiraDraft(editor, selectedText), (key) => {
                 editor.chain().focus().setTextSelection(to).insertContent(` ${key}`).run();
               })
             }
@@ -424,4 +458,37 @@ export function NoteEditor(props: Props) {
       </div>
     </div>
   );
+}
+
+/** 从当前选区提取 Jira 概要（首行纯文本）与格式化描述（保留粗体、列表、代码块、表格与链接的 Jira Wiki 标记）。 */
+function selectedJiraDraft(editor: Editor, selectedText: string): { summary: string; description: string } {
+  const lines = selectedText.split("\n");
+  const firstIdx = lines.findIndex((line) => line.trim().length > 0);
+  const summary = (firstIdx >= 0 ? lines[firstIdx] : "").trim();
+  const hasMoreLines = firstIdx >= 0 && lines.slice(firstIdx + 1).some((line) => line.trim().length > 0);
+  if (!hasMoreLines) return { summary, description: "" };
+
+  const serializer = DOMSerializer.fromSchema(editor.schema);
+  const dom = serializer.serializeFragment(editor.state.selection.content().content);
+  const container = document.createElement("div");
+  container.appendChild(dom);
+  // 去掉已用作概要的首个块元素，避免正文开头重复一行标题
+  const firstEl = container.firstElementChild;
+  if (firstEl && (firstEl.textContent ?? "").trim() === summary && container.childElementCount > 1) {
+    firstEl.remove();
+  } else if (firstEl && firstEl.querySelector("br")) {
+    // 单段内以 Shift+Enter 换行的选区：移除第一个 <br> 之前的首行
+    const br = firstEl.querySelector("br");
+    if (br) {
+      let cur: ChildNode | null = firstEl.firstChild;
+      while (cur && cur !== br) {
+        const next: ChildNode | null = cur.nextSibling;
+        cur.remove();
+        cur = next;
+      }
+      br.remove();
+    }
+  }
+  const description = htmlToWiki(container);
+  return { summary, description };
 }

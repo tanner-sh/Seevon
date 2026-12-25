@@ -748,17 +748,12 @@ async fn land_locked(
                         "Jira 评论正在提交或回执未知，请先核对远端".into(),
                     ));
                 }
-                let mut body = format!(
-                    "{marker} 自主任务 *{}* 已通过 D-10 独立验收并完成交付（候选哈希 `{short_hash}`）。\n",
-                    updated_task.title
+                let body = format_jira_delivery_comment(
+                    &marker,
+                    &updated_task.title,
+                    short_hash,
+                    &landed_artifacts,
                 );
-                for art in &landed_artifacts {
-                    if let Some(ref url) = art.external_url {
-                        body.push_str(&format!("- {}: {}\n", art.title, url));
-                    } else {
-                        body.push_str(&format!("- {}: {}\n", art.title, art.summary));
-                    }
-                }
                 if let Err(error) = jira.add_comment(&issue_key, &body, None).await {
                     if matches!(
                         error,
@@ -1209,9 +1204,105 @@ fn truncate_summary(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn escape_jira_inline(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\\' | '{' | '}' | '[' | ']' | '*') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 构造 Jira 交付回执评论（纯 Jira Wiki Markup，不混用 Markdown 反引号，并按中文标点安全规则升级花括号修饰符）。
+fn format_jira_delivery_comment(
+    marker: &str,
+    task_title: &str,
+    short_hash: &str,
+    artifacts: &[Artifact],
+) -> String {
+    use seevon_document::jira_markup::{resolve_inline_marks, wrap_inline_mark};
+
+    let safe_title = escape_jira_inline(task_title.trim());
+    let title_mark = wrap_inline_mark("*", &safe_title);
+    let hash_mark = wrap_inline_mark("{{", short_hash);
+    let header = resolve_inline_marks(&format!(
+        "{marker} 自主任务 {title_mark} 已通过 D-10 独立验收并完成交付（候选哈希 {hash_mark}）。"
+    ));
+    let mut body = format!("{header}\n");
+    for art in artifacts {
+        if let Some(ref url) = art.external_url {
+            let label = art
+                .title
+                .replace('|', "\\|")
+                .replace(']', "\\]")
+                .trim()
+                .to_string();
+            if label.is_empty() {
+                body.push_str(&format!("* [{url}]\n"));
+            } else {
+                body.push_str(&format!("* [{label}|{url}]\n"));
+            }
+        } else {
+            body.push_str(&format!("* {}: {}\n", art.title, art.summary));
+        }
+    }
+    body
+}
+
 #[cfg(test)]
 mod delivery_lock_tests {
     use super::*;
+
+    #[test]
+    fn formats_jira_delivery_comment_without_markdown_backticks() {
+        let artifacts = vec![
+            Artifact {
+                id: "a1".into(),
+                task_id: "t1".into(),
+                kind: ArtifactKind::MergeRequest,
+                title: "MR !12 [核心]".into(),
+                summary: "修复 SQL".into(),
+                storage_ref: None,
+                external_url: Some("https://git.example.com/group/repo/-/merge_requests/12".into()),
+                candidate_hash: None,
+                idempotency_key: None,
+                receipt_json: None,
+                verified: true,
+                created_at: 0,
+            },
+            Artifact {
+                id: "a2".into(),
+                task_id: "t1".into(),
+                kind: ArtifactKind::Patch,
+                title: "本地补丁".into(),
+                summary: "已应用".into(),
+                storage_ref: None,
+                external_url: None,
+                candidate_hash: None,
+                idempotency_key: None,
+                receipt_json: None,
+                verified: true,
+                created_at: 0,
+            },
+        ];
+        let body = format_jira_delivery_comment(
+            "[Seevon:t1]",
+            "修复 *SQL* 报错",
+            "a1b2c3d4",
+            &artifacts,
+        );
+        assert!(body.starts_with("[Seevon:t1] "));
+        assert!(body.contains("*修复 \\*SQL\\* 报错*"), "{body}");
+        assert!(body.contains("（候选哈希 {{{}a1b2c3d4{}}}）。"), "{body}");
+        assert!(!body.contains('`'), "Jira 评论不应残留 Markdown 反引号：{body}");
+        assert!(
+            body.contains("* [MR !12 [核心\\]|https://git.example.com/group/repo/-/merge_requests/12]"),
+            "{body}"
+        );
+        assert!(body.contains("* 本地补丁: 已应用"), "{body}");
+    }
 
     #[test]
     fn delivery_lock_releases_even_with_a_duplicate_handle() {

@@ -490,6 +490,7 @@ pub fn catalog() -> Vec<ToolDef> {
                     "markdown": { "type": "string", "description": "create_markdown 时的 Markdown 正文" },
                     "page": { "type": "string", "description": "add_comment / set_task 时的页面 ID" },
                     "text": { "type": "string", "description": "add_comment 时的评论正文" },
+                    "as_markdown": { "type": "boolean", "description": "add_comment 时为 true 则将 text 按 GFM Markdown 转为 Confluence Storage 格式（默认 false）" },
                     "task_id": { "type": "string", "description": "set_task 时的内联任务 ID" },
                     "done": { "type": "boolean", "description": "set_task 时的完成状态" }
                 }
@@ -1641,7 +1642,8 @@ async fn execute_tool_inner(
                             json!({
                                 "page": req_str("page")?,
                                 "parent": str_arg("parent"),
-                                "text": req_str("text")?
+                                "text": req_str("text")?,
+                                "markdown": args.get("as_markdown").and_then(Value::as_bool).unwrap_or(false)
                             }),
                         )
                         .await?

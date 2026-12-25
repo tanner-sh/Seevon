@@ -13,7 +13,7 @@ use seevon_confluence::{Ancestor, ConfluenceClient, PageView, diff};
 use seevon_core::config::{WikiToolsConfig, parse_page_id};
 use seevon_core::http::validate_multipart_filename;
 use seevon_core::{Error, Result, Service};
-use seevon_document::convert::{html_to_markdown, markdown_to_storage};
+use seevon_document::convert::{html_to_markdown, markdown_comment_to_storage, markdown_to_storage};
 use seevon_workspace::{AssignedWikiTask, Doc, DocInput};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
@@ -184,13 +184,18 @@ pub async fn wiki_add_comment(
     page: &str,
     parent: Option<&str>,
     text: &str,
+    markdown: bool,
 ) -> Result<Vec<WikiComment>> {
     if text.trim().is_empty() {
         return Err(Error::Other("评论内容为空".into()));
     }
+    let storage = if markdown {
+        markdown_comment_to_storage(text)
+    } else {
+        edit::plain_to_storage(text)
+    };
     let c = ctx.confluence()?;
-    c.add_comment(page, parent, &edit::plain_to_storage(text))
-        .await?;
+    c.add_comment(page, parent, &storage).await?;
     c.comments(page).await
 }
 

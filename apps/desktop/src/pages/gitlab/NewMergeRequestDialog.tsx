@@ -4,6 +4,7 @@ import { api, errorMessage, type Branch, type Comparison, type MergeRequest, typ
 import { ErrorBox, ExternalWriteError, Modal } from "../../components/common";
 import { toast } from "../../components/Toast";
 import { issueKeysIn } from "../../lib/gitlabMarkdown";
+import { handleMarkdownTextareaPaste } from "../../lib/richPaste";
 import { useExternalMutation } from "../../lib/useExternalMutation";
 import { useSettings } from "../../state/settings";
 
@@ -236,6 +237,9 @@ export function NewMergeRequestDialog({ project, branches, initialSource, onClos
           onChange={(e) => {
             setDescription(e.target.value);
             setDescTouched(true);
+          }}
+          onPaste={(e) => {
+            if (handleMarkdownTextareaPaste(e, setDescription)) setDescTouched(true);
           }}
         />
       </label>
